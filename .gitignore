@@ -1,0 +1,4 @@
+/target/
+/lauren.toml
+/.env
+/.env.*

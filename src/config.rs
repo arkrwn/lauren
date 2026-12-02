@@ -1,0 +1,191 @@
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::Url;
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub providers: BTreeMap<String, Provider>,
+    pub profiles: BTreeMap<String, Profile>,
+}
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    OpenaiCompatible,
+    AnthropicCompatible,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub protocol: Protocol,
+    pub base_url: String,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub provider: String,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub soul: String,
+    pub slack: Option<Slack>,
+    pub telegram: Option<Telegram>,
+    #[serde(default)]
+    pub hooks: Hooks,
+}
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hooks {
+    #[serde(default)]
+    pub ignore_prefixes: Vec<String>,
+    pub system_one: Option<SystemOne>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemOne {
+    #[serde(default)]
+    pub enabled: bool,
+    pub endpoint: String,
+    pub token_env: String,
+    pub model: String,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slack {
+    pub app_token_env: String,
+    pub bot_token_env: String,
+    pub allowed_users: Vec<String>,
+    #[serde(default)]
+    pub allowed_channels: Vec<String>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Telegram {
+    pub token_env: String,
+    pub allowed_users: Vec<i64>,
+}
+
+pub fn endpoint(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid endpoint URL"))?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && loopback),
+        "endpoints must use HTTPS or loopback HTTP"
+    );
+    ensure!(
+        url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "invalid endpoint components"
+    );
+    Ok(url)
+}
+
+fn env_name(name: &str) -> bool {
+    let mut chars = name.bytes();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == b'_')
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+}
+pub fn secret(name: &str) -> Result<String> {
+    let value =
+        std::env::var(name).with_context(|| format!("missing environment variable {name}"))?;
+    ensure!(!value.trim().is_empty(), "{name} is empty");
+    Ok(value)
+}
+impl Config {
+    pub fn load(path: &std::path::Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path).context("cannot read settings")?;
+        let cfg: Self = toml::from_str(&raw)
+            .map_err(|e| anyhow::anyhow!("invalid settings TOML at byte range {:?}", e.span()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.profiles.is_empty(),
+            "at least one profile is required"
+        );
+        for p in self.providers.values() {
+            endpoint(&p.base_url)?;
+        }
+        let mut accounts = HashSet::new();
+        for (name, p) in &self.profiles {
+            ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
+                "invalid profile name"
+            );
+            let provider = self
+                .providers
+                .get(&p.provider)
+                .context("unknown provider")?;
+            ensure!(
+                !p.soul.trim().is_empty() && !p.model.trim().is_empty(),
+                "{name}: model and soul required"
+            );
+            if let Some(key) = &p.api_key_env {
+                ensure!(env_name(key), "{name}: invalid key reference");
+            } else if !matches!(
+                endpoint(&provider.base_url)?.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            ) {
+                bail!("{name}: remote provider needs an API key reference");
+            }
+            ensure!(
+                !p.hooks
+                    .ignore_prefixes
+                    .iter()
+                    .any(|prefix| prefix.trim().is_empty()),
+                "{name}: empty ignore prefix"
+            );
+            if let Some(s) = &p.slack {
+                ensure!(
+                    !s.allowed_users.is_empty()
+                        && s.allowed_users.iter().all(|id| !id.trim().is_empty()),
+                    "{name}: Slack allowlist required"
+                );
+                for token in [&s.app_token_env, &s.bot_token_env] {
+                    ensure!(
+                        env_name(token) && accounts.insert(token),
+                        "{name}: invalid or reused bot credential reference"
+                    );
+                }
+            }
+            if let Some(t) = &p.telegram {
+                ensure!(
+                    !t.allowed_users.is_empty() && t.allowed_users.iter().all(|id| *id > 0),
+                    "{name}: Telegram allowlist required"
+                );
+                ensure!(
+                    env_name(&t.token_env) && accounts.insert(&t.token_env),
+                    "{name}: invalid or reused bot credential reference"
+                );
+            }
+            if let Some(s) = &p.hooks.system_one {
+                endpoint(&s.endpoint)?;
+                ensure!(
+                    env_name(&s.token_env) && !s.model.trim().is_empty(),
+                    "{name}: invalid System One settings"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn requires_secure_endpoints() {
+        assert!(endpoint("http://example.test/v1").is_err());
+        assert!(endpoint("http://127.0.0.1:1234/v1").is_ok());
+        assert!(endpoint("https://user:password@example.test/v1").is_err());
+    }
+}
