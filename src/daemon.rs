@@ -307,7 +307,8 @@ async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
             if id < offset {
                 continue;
             }
-            offset = id.saturating_add(1);
+            // Parsing validated IDs and sorted this batch before we advance.
+            offset = id + 1;
             let Some((chat, sender, text)) = telegram_private(&update["message"]) else {
                 continue;
             };

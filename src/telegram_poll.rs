@@ -13,6 +13,19 @@ pub enum Failure {
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RETRY_SECONDS: u64 = 24 * 60 * 60;
 
+// Validate the entire batch before allowing getUpdates to acknowledge any part of it.
+fn ordered(mut updates: Vec<Value>) -> Result<Vec<Value>, Failure> {
+    if updates.iter().any(|update| {
+        !update["update_id"]
+            .as_i64()
+            .is_some_and(|id| (1..i64::MAX).contains(&id))
+    }) {
+        return Err(Failure::Malformed);
+    }
+    updates.sort_by_key(|update| update["update_id"].as_i64());
+    Ok(updates)
+}
+
 pub fn parse(status: u16, retry_header: Option<&str>, body: &[u8]) -> Result<Vec<Value>, Failure> {
     if body.len() > MAX_BODY_BYTES {
         return Err(Failure::Malformed);
@@ -51,7 +64,7 @@ pub fn parse(status: u16, retry_header: Option<&str>, body: &[u8]) -> Result<Vec
         401 | 403 => Err(Failure::InvalidCredentials),
         200..=299 => match doc {
             Some(mut response) if response["ok"] == true => match response["result"].take() {
-                Value::Array(updates) => Ok(updates),
+                Value::Array(updates) => ordered(updates),
                 _ => Err(Failure::Malformed),
             },
             Some(response) if response["ok"] == false => Err(Failure::Transient),
@@ -94,6 +107,35 @@ mod tests {
             Err(Failure::Malformed)
         );
         assert_eq!(parse(200, None, b"not json"), Err(Failure::Malformed));
+    }
+
+    #[test]
+    fn sorts_updates_before_the_confirming_offset_can_advance() {
+        let updates = parse(
+            200,
+            None,
+            br#"{"ok":true,"result":[{"update_id":5},{"update_id":3},{"update_id":4}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            updates
+                .iter()
+                .map(|v| v["update_id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            [3, 4, 5],
+        );
+    }
+
+    #[test]
+    fn refuses_a_batch_if_an_update_has_no_safe_confirming_offset() {
+        for body in [
+            br#"{"ok":true,"result":[{"update_id":5},{}]}"#.as_slice(),
+            br#"{"ok":true,"result":[{"update_id":0}]}"#,
+            br#"{"ok":true,"result":[{"update_id":-1}]}"#,
+            br#"{"ok":true,"result":[{"update_id":9223372036854775807}]}"#,
+        ] {
+            assert_eq!(parse(200, None, body), Err(Failure::Malformed));
+        }
     }
 
     #[test]

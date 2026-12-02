@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-version=${1:-v0.0.5}
+version=${1:-v0.0.6}
 case "$version" in *[!v0-9.]*)
     printf >&2 'Invalid version.\n'
     exit 2 ;;
