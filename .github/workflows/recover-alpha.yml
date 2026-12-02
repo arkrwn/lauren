@@ -1,0 +1,104 @@
+name: Recover Lauren alpha packages
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/recover-alpha.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lauren-alpha-recovery
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: a3c4766f6e4f27b33c162273fcc382db8c5b44b5
+  VERSION: v0.0.3
+jobs:
+  apple-silicon:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: a3c4766f6e4f27b33c162273fcc382db8c5b44b5
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+      - name: Cross-build and inspect Apple Silicon binary
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(awk '/^version = / {gsub(/"/, "", $3); print "v" $3; exit}' Cargo.toml)" = "$VERSION"
+          cargo +stable build --locked --release --target aarch64-apple-darwin
+          binary=target/aarch64-apple-darwin/release/lauren
+          test "$(lipo -archs "$binary")" = arm64
+          codesign --verify "$binary"
+          mkdir -p stage dist
+          cp "$binary" LICENSE NOTICE-MOLTIS stage/
+          tar -czf "dist/lauren-$VERSION-macos-aarch64.tar.gz" -C stage lauren LICENSE NOTICE-MOLTIS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: alpha-recovery-macos-aarch64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: apple-silicon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: alpha-recovery-macos-aarch64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46867661917
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Verify source and publish versioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test "$(gh api 'repos/{owner}/{repo}/commits/alpha' --jq .sha)" = "$SOURCE_SHA"
+          test "$(gh api 'repos/{owner}/{repo}/actions/runs/46867661917' --jq .head_sha)" = "$SOURCE_SHA"
+          cd dist
+          set -- "lauren-$VERSION-linux-x86_64.tar.gz" "lauren-$VERSION-linux-aarch64.tar.gz" \
+            "lauren-$VERSION-macos-x86_64.tar.gz" "lauren-$VERSION-macos-aarch64.tar.gz"
+          for file; do
+            test -s "$file"
+            tar -tzf "$file" | grep -Fxq lauren
+          done
+          sha256sum "$@" > SHA256SUMS
+          if ! gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release create "$VERSION" "$@" SHA256SUMS --target "$SOURCE_SHA" --title "Lauren $VERSION" \
+              --prerelease --notes "Trial packages for Linux and macOS, x86_64 and ARM64. Apple Silicon is cross-built; native bot smoke testing is separate. See the trial guide in the repository."
+          fi
+          test "$(gh api "repos/{owner}/{repo}/commits/$VERSION" --jq .sha)" = "$SOURCE_SHA"
+          for tag in "$VERSION" alpha; do
+            for file in "$@" SHA256SUMS; do
+              digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+              release=$(gh api "repos/{owner}/{repo}/releases/tags/$tag")
+              existing=$(printf '%s\n' "$release" | jq -c --arg file "$file" '.assets[] | select(.name == $file)')
+              if [ -z "$existing" ]; then
+                gh release upload "$tag" "$file"
+              else
+                test "$(printf '%s\n' "$existing" | jq -r .digest)" = "$digest"
+              fi
+            done
+          done
+      - name: Smoke test the public Linux installer
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl --fail --show-error --silent --location --retry 4 --retry-all-errors \
+            "https://raw.githubusercontent.com/arkrwn/lauren/$VERSION/install.sh" -o "$tmp/install.sh"
+          LAUREN_INSTALL_DIR="$tmp/bin" sh "$tmp/install.sh" "$VERSION"
+          test "$("$tmp/bin/lauren" --version)" = "lauren ${VERSION#v}"
