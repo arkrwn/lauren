@@ -1,0 +1,362 @@
+use anyhow::{Context, Result, ensure};
+use futures_util::{SinkExt, StreamExt};
+use lauren::{
+    config::{Config, Profile, Provider, Slack, Telegram, secret},
+    provider::{History, answer, decision},
+    slack_ingress, slack_payload, telegram_payload, telegram_private,
+};
+use reqwest::Client;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
+use tokio::{sync::mpsc, task::JoinSet, time::sleep};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+struct Runtime {
+    provider: Provider,
+    profile: Profile,
+    http: Client,
+    sessions: HashMap<String, History>,
+}
+impl Runtime {
+    fn check_secrets(&self) -> Result<()> {
+        let p = &self.profile;
+        if let Some(key) = &p.api_key_env {
+            secret(key)?;
+        }
+        if let Some(s) = &p.slack {
+            ensure!(
+                secret(&s.app_token_env)?.starts_with("xapp-"),
+                "expected Slack app token"
+            );
+            ensure!(
+                secret(&s.bot_token_env)?.starts_with("xoxb-"),
+                "expected Slack bot token"
+            );
+        }
+        if let Some(t) = &p.telegram {
+            telegram_token(t)?;
+        }
+        if let Some(s) = &p.hooks.system_one
+            && s.enabled
+        {
+            secret(&s.token_env)?;
+        }
+        Ok(())
+    }
+    async fn reply(&mut self, session: String, text: &str) -> Result<Option<String>> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > 16_384 {
+            return Ok(None);
+        }
+        if text == "/new" || text == "!new" {
+            self.sessions.remove(&session);
+            return Ok(Some("Started a new session.".into()));
+        }
+        if self
+            .profile
+            .hooks
+            .ignore_prefixes
+            .iter()
+            .any(|p| text.starts_with(p))
+        {
+            return Ok(None);
+        }
+        if let Some(settings) = &self.profile.hooks.system_one
+            && !decision(&self.http, settings, text).await?
+        {
+            return Ok(None);
+        }
+        let empty = Vec::new();
+        let history = self.sessions.get(&session).unwrap_or(&empty);
+        let reply = answer(&self.http, &self.provider, &self.profile, history, text).await?;
+        let safe: String = reply.chars().take(3000).collect();
+        if self.sessions.len() >= 32
+            && !self.sessions.contains_key(&session)
+            && let Some(old) = self.sessions.keys().next().cloned()
+        {
+            self.sessions.remove(&old);
+        }
+        let history = self.sessions.entry(session).or_default();
+        history.push((
+            text.chars().take(2000).collect(),
+            safe.chars().take(2000).collect(),
+        ));
+        if history.len() > 4 {
+            history.remove(0);
+        }
+        Ok(Some(safe))
+    }
+}
+
+pub async fn run(cfg: Config) -> Result<()> {
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(50))
+        .build()?;
+    let mut jobs = JoinSet::new();
+    let mut runtimes = Vec::new();
+    for (name, profile) in cfg.profiles {
+        let provider = cfg.providers[&profile.provider].clone();
+        let runtime = Runtime {
+            provider,
+            profile,
+            http: http.clone(),
+            sessions: HashMap::new(),
+        };
+        runtime
+            .check_secrets()
+            .with_context(|| format!("{name}: credential check failed"))?;
+        runtimes.push((name, runtime));
+    }
+    for (name, runtime) in runtimes {
+        if let Some(slack) = runtime.profile.slack.clone() {
+            let name = name.clone();
+            let copy = Runtime {
+                provider: runtime.provider.clone(),
+                profile: runtime.profile.clone(),
+                http: runtime.http.clone(),
+                sessions: HashMap::new(),
+            };
+            jobs.spawn(slack_forever(name, copy, slack));
+        }
+        if let Some(telegram) = runtime.profile.telegram.clone() {
+            jobs.spawn(telegram_forever(name, runtime, telegram));
+        }
+    }
+    ensure!(!jobs.is_empty(), "no Slack or Telegram account configured");
+    tokio::select! {
+        signal = tokio::signal::ctrl_c() => { signal?; }
+        _ = jobs.join_next() => anyhow::bail!("adapter task stopped unexpectedly"),
+    }
+    jobs.shutdown().await;
+    Ok(())
+}
+
+async fn api_ok(response: reqwest::Response) -> Result<Value> {
+    let status = response.status();
+    ensure!(status.is_success(), "transport HTTP {status}");
+    let doc: Value = response
+        .json()
+        .await
+        .map_err(|_| anyhow::anyhow!("invalid transport response"))?;
+    ensure!(doc["ok"] == true, "transport API rejected request");
+    Ok(doc)
+}
+
+fn telegram_token(cfg: &Telegram) -> Result<String> {
+    let token = secret(&cfg.token_env)?;
+    let (id, tail) = token
+        .split_once(':')
+        .context("invalid Telegram token format")?;
+    ensure!(
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && !tail.is_empty()
+            && tail
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        "invalid Telegram token format"
+    );
+    Ok(token)
+}
+
+async fn telegram_call(http: &Client, token: &str, method: &str, body: Value) -> Result<Value> {
+    // Telegram places its bot token in the URL, so do not expose transport errors.
+    let response = http
+        .post(format!("https://api.telegram.org/bot{token}/{method}"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Telegram transport unavailable"))?;
+    api_ok(response).await
+}
+
+async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
+    let Ok(token) = telegram_token(&cfg) else {
+        return;
+    };
+    let mut offset = 0i64;
+    eprintln!("{name}: Telegram polling");
+    loop {
+        let updates = telegram_call(
+            &rt.http,
+            &token,
+            "getUpdates",
+            json!({"offset":offset,"timeout":25,"limit":10,"allowed_updates":["message"]}),
+        )
+        .await;
+        let Ok(updates) = updates else {
+            eprintln!("{name}: Telegram polling failed; retrying");
+            sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        for update in updates["result"].as_array().into_iter().flatten() {
+            let Some(id) = update["update_id"].as_i64() else {
+                continue;
+            };
+            if id < offset {
+                continue;
+            }
+            offset = id.saturating_add(1);
+            let Some((chat, sender, text)) = telegram_private(&update["message"]) else {
+                continue;
+            };
+            if !cfg.allowed_users.contains(&sender) {
+                continue;
+            }
+            match rt.reply(format!("{chat}:{sender}"), text).await {
+                Ok(Some(reply)) => {
+                    if telegram_call(
+                        &rt.http,
+                        &token,
+                        "sendMessage",
+                        telegram_payload(chat, &reply),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        eprintln!("{name}: Telegram reply unconfirmed; not automatically resent");
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => eprintln!("{name}: Telegram turn failed"),
+            }
+        }
+    }
+}
+
+struct SlackEvent {
+    id: String,
+    payload: Value,
+}
+
+async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack) {
+    let Ok(app) = secret(&cfg.app_token_env) else {
+        return;
+    };
+    let Ok(bot) = secret(&cfg.bot_token_env) else {
+        return;
+    };
+    let (tx, mut rx) = mpsc::channel::<SlackEvent>(64);
+    let http = rt.http.clone();
+    let connection = async {
+        use crate::reconnect::{
+            RECONNECT_INITIAL_BACKOFF, RECONNECT_STABLE_AFTER, jittered, next_backoff,
+        };
+        let mut backoff = RECONNECT_INITIAL_BACKOFF;
+        loop {
+            let started = std::time::Instant::now();
+            if slack_connection(&http, &app, &tx).await.is_err() {
+                eprintln!("{name}: Slack transport disconnected");
+            }
+            if started.elapsed() >= RECONNECT_STABLE_AFTER {
+                backoff = RECONNECT_INITIAL_BACKOFF;
+            }
+            sleep(jittered(backoff)).await;
+            backoff = next_backoff(backoff);
+        }
+    };
+    let worker = async {
+        let mut seen = VecDeque::<String>::new();
+        while let Some(event) = rx.recv().await {
+            if seen.contains(&event.id) {
+                continue;
+            }
+            if seen.len() == 2048 {
+                seen.pop_front();
+            }
+            seen.push_back(event.id);
+            let Some((channel, sender, root, text)) = slack_ingress(&event.payload) else {
+                continue;
+            };
+            if !cfg.allowed_users.iter().any(|u| u == sender) {
+                continue;
+            }
+            let is_dm = event.payload["channel_type"] == "im";
+            if !is_dm && !cfg.allowed_channels.iter().any(|c| c == channel) {
+                continue;
+            }
+            match rt.reply(format!("{channel}:{root}:{sender}"), text).await {
+                Ok(Some(reply)) => {
+                    let result = rt
+                        .http
+                        .post("https://slack.com/api/chat.postMessage")
+                        .bearer_auth(&bot)
+                        .json(&slack_payload(channel, root, &reply))
+                        .send()
+                        .await;
+                    if match result {
+                        Ok(res) => api_ok(res).await.is_err(),
+                        Err(_) => true,
+                    } {
+                        eprintln!("{name}: Slack reply unconfirmed; not automatically resent");
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => eprintln!("{name}: Slack turn failed"),
+            }
+        }
+    };
+    tokio::join!(connection, worker);
+}
+
+async fn slack_connection(http: &Client, app: &str, tx: &mpsc::Sender<SlackEvent>) -> Result<()> {
+    let response = http
+        .post("https://slack.com/api/apps.connections.open")
+        .bearer_auth(app)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot open Slack Socket Mode"))?;
+    let doc = api_ok(response).await?;
+    let raw = doc["url"].as_str().context("missing Slack socket URL")?;
+    let url = reqwest::Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid Slack socket URL"))?;
+    ensure!(
+        url.scheme() == "wss"
+            && url
+                .host_str()
+                .is_some_and(|h| h == "slack.com" || h.ends_with(".slack.com")),
+        "unexpected Slack socket endpoint"
+    );
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), connect_async(raw)).await??;
+    eprintln!("Slack Socket Mode connected");
+    while let Some(frame) = ws.next().await {
+        match frame? {
+            Message::Text(raw) => {
+                let Ok(env) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if env["type"] == "disconnect" {
+                    return Ok(());
+                }
+                let Some(id) = env["envelope_id"].as_str() else {
+                    continue;
+                };
+                if env["type"] == "events_api" {
+                    let payload = &env["payload"];
+                    if let Some(event_id) = payload["event_id"].as_str() {
+                        // Full queue: don't acknowledge; let Slack retry.
+                        if tx
+                            .try_send(SlackEvent {
+                                id: event_id.into(),
+                                payload: payload["event"].clone(),
+                            })
+                            .is_err()
+                        {
+                            continue;
+                        }
+                    }
+                }
+                ws.send(Message::Text(json!({"envelope_id":id}).to_string().into()))
+                    .await?;
+            }
+            Message::Ping(bytes) => ws.send(Message::Pong(bytes)).await?,
+            Message::Close(_) => return Ok(()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
