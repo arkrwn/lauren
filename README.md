@@ -146,11 +146,19 @@ implementations are not part of this baseline.
 
 ## Current limits
 
-No shell, external tools, MCP, or cross-profile recall are enabled. Durable
-delivery deduplication, manager approvals, scheduled jobs, tiered memory, knowledge, skill evaluation,
+No shell, external tools, MCP, or cross-profile recall are enabled. Manager
+approvals, scheduled jobs, tiered memory, knowledge, skill evaluation,
 and WhatsApp are follow-up work. Live Talk, STT, and TTS are reserved for
-optional experimental integrations. After a restart, an unconfirmed inbound
-update can be replayed; do not connect a production bot.
+optional experimental integrations. Keep testing on a separate bot.
+
+Before starting a Telegram turn, Lauren saves a receipt by bot and update ID
+for 48 hours. The directory containing the resolved settings file must be
+writable and private to the service account. Keep its hidden
+`.lauren-telegram-*` files across restarts, do not edit them while running, and
+run only one poller per bot. Receipts contain IDs and timestamps, not chat
+text or credentials. A crash after a receipt is saved but before a reply is
+sent may leave a message unanswered rather than cause a duplicate reply.
+Use a new message to retry. Slack deduplication is still in memory.
 
 ## Versions and license
 

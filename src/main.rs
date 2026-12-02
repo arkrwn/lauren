@@ -3,6 +3,7 @@ mod reconnect;
 #[cfg(feature = "tui")]
 mod setup;
 mod telegram_poll;
+mod telegram_receipts;
 
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Config;
@@ -222,7 +223,7 @@ async fn main() -> Result<()> {
         "run" => {
             let cfg = Config::load(&path)?;
             cfg.unlock(&path, io::stdin().is_terminal())?;
-            daemon::run(cfg).await?;
+            daemon::run(cfg, &path).await?;
         }
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
