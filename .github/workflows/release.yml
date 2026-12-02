@@ -86,5 +86,15 @@ jobs:
             echo "Release $version already exists; do not overwrite published assets."
             exit 0
           fi
+          latest=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+
+ | sort -V | tail -n1 || true)
+          make_latest=false
+          if [ -z "$latest" ] || [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n1)" = "$version" ]; then
+            make_latest=true
+          fi
+          notes=
+          case "$version" in
+            v0.*) notes="Early preview (0.x). Intended for testing, not a stable production release." ;;
+          esac
           gh release create "$version" "$@" SHA256SUMS --target "$COMMIT_SHA" \
-            --title "Lauren $version" --prerelease --generate-notes
+            --title "Lauren $version" --latest="$make_latest" --notes "$notes" --generate-notes
