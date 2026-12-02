@@ -235,6 +235,7 @@ impl Form {
             slack: None,
             telegram: None,
             hooks: Default::default(),
+            permissions: Default::default(),
         });
         profile.provider = provider_name.clone();
         profile.model = self.get(4).trim().into();

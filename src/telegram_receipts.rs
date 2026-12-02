@@ -9,11 +9,11 @@ use std::{
 
 const RETENTION_SECS: u64 = 48 * 60 * 60;
 const MAX_RECEIPTS: usize = 8192;
-const MAX_FILE_BYTES: u64 = 512 * 1024;
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-pub struct Receipts {
+pub struct Receipts<K = i64> {
     path: PathBuf,
-    ids: BTreeMap<i64, u64>,
+    ids: BTreeMap<K, u64>,
     // Keep a separate inode locked for the lifetime of the polling worker.
     _lock: File,
 }
@@ -22,9 +22,37 @@ pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
+pub(crate) trait ReceiptKey:
+    Ord + Clone + serde::Serialize + serde::de::DeserializeOwned
+{
+    fn valid(&self) -> bool;
+}
+impl ReceiptKey for i64 {
+    fn valid(&self) -> bool {
+        (1..i64::MAX).contains(self)
+    }
+}
+impl ReceiptKey for String {
+    fn valid(&self) -> bool {
+        !self.is_empty()
+            && self.len() <= 96
+            && self
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+}
 impl Receipts {
     pub fn open(directory: &Path, bot: u64) -> Result<Self> {
-        let path = directory.join(format!(".lauren-telegram-{bot}.json"));
+        Self::from_path(directory.join(format!(".lauren-telegram-{bot}.json")))
+    }
+}
+impl Receipts<String> {
+    pub fn for_slack(directory: &Path, profile: &str) -> Result<Self> {
+        Self::from_path(directory.join(format!(".lauren-slack-{profile}.json")))
+    }
+}
+impl<K: ReceiptKey> Receipts<K> {
+    fn from_path(path: PathBuf) -> Result<Self> {
         let lock_path = path.with_extension("lock");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -36,23 +64,23 @@ impl Receipts {
         check_regular(&lock_path)?;
         let lock = options.open(&lock_path)?;
         lock.try_lock()
-            .context("Telegram receipt state is already locked or unavailable")?;
-        let ids: BTreeMap<i64, u64> = if check_regular(&path)? {
+            .context("channel receipt state is already locked or unavailable")?;
+        let ids: BTreeMap<K, u64> = if check_regular(&path)? {
             let mut bytes = Vec::new();
             File::open(&path)?
                 .take(MAX_FILE_BYTES + 1)
                 .read_to_end(&mut bytes)?;
             ensure!(
                 bytes.len() as u64 <= MAX_FILE_BYTES,
-                "Telegram receipt state too large"
+                "channel receipt state too large"
             );
-            serde_json::from_slice(&bytes).context("invalid Telegram receipt state")?
+            serde_json::from_slice(&bytes).context("invalid channel receipt state")?
         } else {
             BTreeMap::new()
         };
         ensure!(
-            ids.len() <= MAX_RECEIPTS && ids.keys().all(|id| (1..i64::MAX).contains(id)),
-            "invalid Telegram receipt state"
+            ids.len() <= MAX_RECEIPTS && ids.keys().all(ReceiptKey::valid),
+            "invalid channel receipt state"
         );
         Ok(Self {
             path,
@@ -63,15 +91,15 @@ impl Receipts {
 
     /// Record a decision not to dispatch this update twice. Returning true
     /// requires the receipt to be durable before any external request.
-    pub fn claim(&mut self, id: i64, now: u64) -> Result<bool> {
-        ensure!((1..i64::MAX).contains(&id), "invalid Telegram update ID");
+    pub fn claim(&mut self, id: K, now: u64) -> Result<bool> {
+        ensure!(id.valid(), "invalid event identifier");
         self.ids
             .retain(|_, seen| now.saturating_sub(*seen) < RETENTION_SECS);
         if self.ids.contains_key(&id) {
             return Ok(false);
         }
-        ensure!(self.ids.len() < MAX_RECEIPTS, "Telegram receipt state full");
-        self.ids.insert(id, now);
+        ensure!(self.ids.len() < MAX_RECEIPTS, "channel receipt state full");
+        self.ids.insert(id.clone(), now);
         if let Err(error) = self.save() {
             self.ids.remove(&id);
             return Err(error);
@@ -83,7 +111,7 @@ impl Receipts {
         let directory = self
             .path
             .parent()
-            .context("missing Telegram state directory")?;
+            .context("missing channel state directory")?;
         let mut temp = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(temp.as_file_mut(), &self.ids)?;
         temp.as_file().sync_all()?;
@@ -97,13 +125,13 @@ impl Receipts {
 fn check_regular(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            ensure!(meta.is_file(), "Telegram state path is not a regular file");
+            ensure!(meta.is_file(), "channel state path is not a regular file");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 ensure!(
                     meta.permissions().mode() & 0o077 == 0,
-                    "Telegram state is not private"
+                    "channel state is not private"
                 );
             }
             Ok(true)
