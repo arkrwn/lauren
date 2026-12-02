@@ -1,5 +1,6 @@
 mod actions;
 mod daemon;
+mod profile_state;
 mod reconnect;
 #[cfg(feature = "tui")]
 mod setup;
@@ -185,6 +186,9 @@ fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_else(|| OsString::from("help"));
+    if command == "state" {
+        return profile_state::run(args);
+    }
     if command == "ask" {
         return ask(args).await;
     }
@@ -229,7 +233,7 @@ async fn main() -> Result<()> {
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
             println!(
-                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|version> [settings.toml]"
+                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|state|version> [settings.toml]"
             )
         }
         _ => bail!("unknown command; run lauren help"),
