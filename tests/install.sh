@@ -45,3 +45,10 @@ done
 printf 'bad\n' > "$root/assets/SHA256SUMS"
 if PATH="$root/mock:$PATH" LAUREN_INSTALL_DIR="$root/bin" sh install.sh v0.0.6; then exit 1; fi
 test "$("$root/bin/lauren" --version)" = 'lauren 0.0.6'
+
+# A well-formed digest for different bytes must leave the installed file intact.
+name="lauren-v0.0.6-macos-aarch64.tar.gz"
+printf '%064d  %s\n' 0 "$name" > "$root/assets/SHA256SUMS"
+printf 'previous installation\n' > "$root/bin/lauren"
+if PATH="$root/mock:$PATH" LAUREN_INSTALL_DIR="$root/bin" sh install.sh v0.0.6; then exit 1; fi
+test "$(cat "$root/bin/lauren")" = 'previous installation'
