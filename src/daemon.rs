@@ -290,7 +290,8 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
             jobs.spawn(slack_forever(name, copy, cfg, app, bot, receipts));
         }
         if let Some((cfg, token, receipts)) = telegram {
-            jobs.spawn(telegram_forever(name, runtime, cfg, token, receipts));
+            let api = format!("https://api.telegram.org/bot{token}");
+            jobs.spawn(telegram_forever(name, runtime, cfg, api, receipts));
         }
     }
     ensure!(!jobs.is_empty(), "no Slack or Telegram account configured");
@@ -339,10 +340,10 @@ fn telegram_token(profile: &str, cfg: &Telegram) -> Result<String> {
     Ok(token)
 }
 
-async fn telegram_call(http: &Client, token: &str, method: &str, body: Value) -> Result<Value> {
+async fn telegram_call(http: &Client, api: &str, method: &str, body: Value) -> Result<Value> {
     // Telegram places its bot token in the URL, so do not expose transport errors.
     let response = http
-        .post(format!("https://api.telegram.org/bot{token}/{method}"))
+        .post(format!("{api}/{method}"))
         .json(&body)
         .send()
         .await
@@ -352,12 +353,12 @@ async fn telegram_call(http: &Client, token: &str, method: &str, body: Value) ->
 
 async fn telegram_updates(
     http: &Client,
-    token: &str,
+    api: &str,
     offset: i64,
 ) -> std::result::Result<Vec<Value>, crate::telegram_poll::Failure> {
     use crate::telegram_poll::{Failure, MAX_BODY_BYTES, parse};
     let mut response = http
-        .post(format!("https://api.telegram.org/bot{token}/getUpdates"))
+        .post(format!("{api}/getUpdates"))
         .json(&json!({"offset":offset,"timeout":25,"limit":10,"allowed_updates":["message"]}))
         .send()
         .await
@@ -391,7 +392,7 @@ async fn telegram_forever(
     name: String,
     mut rt: Runtime,
     cfg: Telegram,
-    token: String,
+    api: String,
     mut receipts: crate::telegram_receipts::Receipts,
 ) {
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
@@ -401,7 +402,7 @@ async fn telegram_forever(
     loop {
         let observed_at = crate::telegram_receipts::now().ok();
         let mut offset = cursor.for_poll(observed_at);
-        let updates = match telegram_updates(&rt.http, &token, offset).await {
+        let updates = match telegram_updates(&rt.http, &api, offset).await {
             Ok(updates) => {
                 backoff = RECONNECT_INITIAL_BACKOFF;
                 updates
@@ -452,7 +453,7 @@ async fn telegram_forever(
             }
             let route = Route::Telegram {
                 sender,
-                token: &token,
+                api: &api,
                 chat,
                 draft: id.max(1),
             };
@@ -460,7 +461,7 @@ async fn telegram_forever(
                 Ok(Some(reply)) => {
                     if telegram_call(
                         &rt.http,
-                        &token,
+                        &api,
                         "sendMessage",
                         telegram_payload(chat, &reply),
                     )
@@ -487,7 +488,7 @@ enum Route<'a> {
     },
     Telegram {
         sender: i64,
-        token: &'a str,
+        api: &'a str,
         chat: i64,
         draft: i64,
     },
@@ -574,13 +575,13 @@ impl Route<'_> {
                     }
                 }
                 Self::Telegram {
-                    token, chat, draft, ..
+                    api, chat, draft, ..
                 } => {
                     let result = tokio::time::timeout(
                         Duration::from_secs(3),
                         telegram_call(
                             http,
-                            token,
+                            api,
                             "sendMessageDraft",
                             json!({"chat_id":chat,"draft_id":draft,"text":text}),
                         ),
@@ -603,10 +604,9 @@ impl Route<'_> {
         text: Option<&str>,
     ) -> Result<()> {
         match self {
-            Self::Telegram { token, chat, .. } => {
+            Self::Telegram { api, chat, .. } => {
                 if let Some(text) = text {
-                    telegram_call(http, token, "sendMessage", telegram_payload(*chat, text))
-                        .await?;
+                    telegram_call(http, api, "sendMessage", telegram_payload(*chat, text)).await?;
                 }
             }
             Self::Slack {
@@ -736,17 +736,15 @@ async fn slack_forever(
                 .await
             {
                 Ok(Some(reply)) => {
-                    let result = rt
-                        .http
-                        .post("https://slack.com/api/chat.postMessage")
-                        .bearer_auth(&bot)
-                        .json(&slack_payload(channel, root, &reply))
-                        .send()
-                        .await;
-                    if match result {
-                        Ok(res) => api_ok(res).await.is_err(),
-                        Err(_) => true,
-                    } {
+                    if slack_api(
+                        &rt.http,
+                        &bot,
+                        "chat.postMessage",
+                        slack_payload(channel, root, &reply),
+                    )
+                    .await
+                    .is_err()
+                    {
                         eprintln!("{name}: Slack reply unconfirmed; not automatically resent");
                     }
                 }
@@ -798,12 +796,21 @@ async fn slack_connection(
     let config = WebSocketConfig::default()
         .max_frame_size(limit)
         .max_message_size(limit);
-    let (mut ws, _) = tokio::time::timeout(
+    let (ws, _) = tokio::time::timeout(
         Duration::from_secs(15),
         connect_async_with_config(raw, Some(config), false),
     )
     .await??;
     eprintln!("Slack Socket Mode connected");
+    slack_frames(ws, cfg, receipts, tx).await
+}
+
+async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut ws: tokio_tungstenite::WebSocketStream<S>,
+    cfg: &Slack,
+    receipts: &mut SlackReceipts,
+    tx: &mpsc::Sender<Value>,
+) -> Result<()> {
     while let Some(frame) = tokio::time::timeout(Duration::from_secs(90), ws.next()).await? {
         match frame? {
             Message::Text(raw) => {
@@ -943,7 +950,7 @@ mod chat_acceptance {
         let route = Route::Telegram {
             sender: 1,
             chat: 1,
-            token: "fixture",
+            api: "http://127.0.0.1",
             draft: 1,
         };
         runtime.reply("one".into(), "/new", &route).await.unwrap();
@@ -974,3 +981,7 @@ mod chat_acceptance {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_transport_tests.rs"]
+mod transport_tests;
