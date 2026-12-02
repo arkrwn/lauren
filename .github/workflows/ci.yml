@@ -33,5 +33,7 @@ jobs:
         run: |
           cargo +stable build --locked
           python3 tests/stream_cli.py target/debug/lauren
+          python3 tests/tui_cli.py target/debug/lauren
+          cargo +stable check --locked --no-default-features
       - name: Installer fixture
         run: sh tests/install.sh

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-version=${1:-v0.0.3}
+version=${1:-v0.0.4}
 case "$version" in *[!v0-9.]*)
     printf >&2 'Invalid version.\n'
     exit 2 ;;
@@ -64,4 +64,4 @@ if [ -d "$destination/lauren" ]; then
 fi
 mv -f "$staged" "$destination/lauren"
 staged=''
-printf 'Installed %s\nRun: "%s" init\n' "$version" "$destination/lauren"
+printf 'Installed %s\nRun: "%s" setup\n' "$version" "$destination/lauren"

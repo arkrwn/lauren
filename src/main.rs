@@ -1,11 +1,13 @@
 mod daemon;
 mod reconnect;
+#[cfg(feature = "tui")]
+mod setup;
 
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Config;
 use std::{
     ffi::OsString,
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -35,28 +37,6 @@ fn edit(path: &Path) -> Result<()> {
     Config::load(path)?;
     println!("Settings valid. Restart the daemon to apply.");
     Ok(())
-}
-fn tui(path: &Path) -> Result<()> {
-    loop {
-        print!(
-            "\nLauren Settings\n  1. List profiles\n  2. Validate TOML\n  3. Edit TOML\n  q. Quit\n> "
-        );
-        io::stdout().flush()?;
-        let mut value = String::new();
-        if io::stdin().read_line(&mut value)? == 0 {
-            return Ok(());
-        }
-        let action = match value.trim() {
-            "1" => Config::load(path).map(|cfg| summary(&cfg)),
-            "2" => Config::load(path).map(|_| println!("Settings valid.")),
-            "3" => edit(path),
-            "q" => return Ok(()),
-            _ => continue,
-        };
-        if let Err(error) = action {
-            eprintln!("{error:#}");
-        }
-    }
 }
 async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let name = args
@@ -234,15 +214,20 @@ async fn main() -> Result<()> {
         }
         "profiles" => summary(&Config::load(&path)?),
         "edit" => edit(&path)?,
-        "tui" => tui(&path)?,
+        #[cfg(feature = "tui")]
+        "tui" | "setup" => setup::run(&path).await?,
+        #[cfg(not(feature = "tui"))]
+        "tui" | "setup" => bail!("this Lauren build was compiled without the TUI feature"),
         "run" => {
             let cfg = Config::load(&path)?;
-            cfg.unlock(&path, false)?;
+            cfg.unlock(&path, io::stdin().is_terminal())?;
             daemon::run(cfg).await?;
         }
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
-            println!("lauren <init|check|profiles|edit|tui|run|ask|vault|version> [settings.toml]")
+            println!(
+                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|version> [settings.toml]"
+            )
         }
         _ => bail!("unknown command; run lauren help"),
     }

@@ -1,26 +1,28 @@
 # Lauren
 
+**Quick setup:** Run `lauren setup` for the Ratatui wizard. Configure providers, models, Telegram, Slack, and the encrypted vault without editing TOML. See the [interactive setup guide](docs/SETUP.md).
+
 A self-hosted personal assistant in Rust. One daemon can host multiple
 independent profiles, each with its own model, persona and chat bindings.
 Configure it with TOML, a CLI, or a terminal settings menu. No web dashboard is
 required.
 
-**0.0.3** is a trial release for Slack and Telegram, not a production release.
+**0.0.4** is a trial release for Slack and Telegram, not a production release.
 Use a separate test bot and a private test channel.
 
 ## Install for a trial
 
-The [trial packages](https://github.com/arkrwn/lauren/releases/tag/v0.0.3)
+The [trial packages](https://github.com/arkrwn/lauren/releases/latest)
 cover macOS and Linux (glibc) on both x86_64 and ARM64. No Rust toolchain
 or root access is needed to install a binary. The installer verifies the
 archive SHA-256 checksum and defaults to `~/.local/bin`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/arkrwn/lauren/v0.0.3/install.sh | sh -s -- v0.0.3
+curl -fsSL https://raw.githubusercontent.com/arkrwn/lauren/v0.0.4/install.sh | sh -s -- v0.0.4
 ```
 
 To review before executing, download the same tagged script to a file and
-run `sh install.sh v0.0.3`. Binary checksum verification does not replace
+run `sh install.sh v0.0.4`. Binary checksum verification does not replace
 reviewing the installer or trusting the release publisher.
 
 - [Full trial guide](docs/TRIAL.md): configure a custom provider, connect a
@@ -33,15 +35,13 @@ Install a current stable Rust toolchain, then:
 
 ```sh
 cargo build --release --locked
-./target/release/lauren init
-./target/release/lauren edit
-./target/release/lauren check
+./target/release/lauren setup
 ./target/release/lauren run
 ```
 
 `lauren profiles` lists the effective profile bindings without showing secrets.
-`lauren tui` opens a terminal menu for inspecting, validating, and editing the
-same TOML. Commands accept an optional alternate config path. Config changes
+`lauren setup` and `lauren tui` open the same interactive editor.
+`lauren edit` remains available for advanced manual administration. Commands accept an optional alternate config path. Config changes
 apply on restart. `VISUAL` or `EDITOR`, if set, should be an executable path.
 
 ### Providers
@@ -79,7 +79,7 @@ and ambiguous sends are not blindly retried.
 
 ### Encrypted vault
 
-Enable this in the TOML, in a directory accessible only to the daemon account:
+The setup wizard creates an encrypted vault for new credentials. For manual administration only, enable it in a directory accessible only to the daemon account:
 
 ```toml
 [vault]

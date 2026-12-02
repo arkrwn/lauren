@@ -20,7 +20,7 @@ lauren init
 lauren version
 ```
 
-Edit with `lauren edit` or `lauren tui`. Run all commands in this directory or
+Most users should follow the [interactive setup guide](SETUP.md) and skip manual TOML editing. For advanced manual setup, use `lauren edit`. Run all commands in this directory or
 pass a config path explicitly. Keep a separate TOML for experiments.
 
 ## 2. Choose the provider
