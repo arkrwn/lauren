@@ -129,12 +129,13 @@ pub async fn stream_answer(
     profile_name: &str,
     provider: &Provider,
     profile: &Profile,
+    history: &History,
     prompt: &str,
     mut delta: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     use crate::stream::{Decoder, Frame};
     use futures_util::StreamExt;
-    let (url, mut body) = request_parts(provider, profile, &Vec::new(), prompt)?;
+    let (url, mut body) = request_parts(provider, profile, history, prompt)?;
     body["stream"] = json!(true);
     let key = profile
         .api_key_env
@@ -204,6 +205,7 @@ mod tests {
             model: "test-model".into(),
             api_key_env: None,
             soul: "persona".into(),
+            stream_replies: false,
             slack: None,
             telegram: None,
             hooks: Default::default(),

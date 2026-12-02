@@ -33,3 +33,5 @@ jobs:
         run: |
           cargo +stable build --locked
           python3 tests/stream_cli.py target/debug/lauren
+      - name: Installer fixture
+        run: sh tests/install.sh

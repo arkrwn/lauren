@@ -65,6 +65,8 @@ pub struct Profile {
     pub model: String,
     pub api_key_env: Option<String>,
     pub soul: String,
+    #[serde(default)]
+    pub stream_replies: bool,
     pub slack: Option<Slack>,
     pub telegram: Option<Telegram>,
     #[serde(default)]
