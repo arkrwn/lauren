@@ -9,7 +9,7 @@ use lauren::{
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     time::Duration,
 };
@@ -32,16 +32,6 @@ impl Runtime {
         let p = &self.profile;
         if let Some(key) = &p.api_key_env {
             credential(&self.name, key)?;
-        }
-        if let Some(s) = &p.slack {
-            ensure!(
-                credential(&self.name, &s.app_token_env)?.starts_with("xapp-"),
-                "expected Slack app token"
-            );
-            ensure!(
-                credential(&self.name, &s.bot_token_env)?.starts_with("xoxb-"),
-                "expected Slack bot token"
-            );
         }
         if let Some(t) = &p.telegram {
             telegram_token(&self.name, t)?;
@@ -152,6 +142,26 @@ impl Runtime {
     }
 }
 
+// Slack Socket Mode does not route a shared connection identity per profile.
+// Reject exact credential reuse before launching any adapters.
+fn require_distinct_slack_credentials<'a>(
+    credentials: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let mut app_tokens = HashSet::new();
+    let mut bot_tokens = HashSet::new();
+    for (app, bot) in credentials {
+        ensure!(
+            app_tokens.insert(app),
+            "Slack app token configured for multiple profiles"
+        );
+        ensure!(
+            bot_tokens.insert(bot),
+            "Slack bot token configured for multiple profiles"
+        );
+    }
+    Ok(())
+}
+
 pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     use crate::telegram_receipts::Receipts;
     let settings = settings.canonicalize().context("resolve settings path")?;
@@ -175,6 +185,19 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
         runtime
             .check_secrets()
             .with_context(|| format!("{name}: credential check failed"))?;
+        let slack = runtime
+            .profile
+            .slack
+            .clone()
+            .map(|cfg| -> Result<_> {
+                let app = credential(&name, &cfg.app_token_env)?;
+                let bot = credential(&name, &cfg.bot_token_env)?;
+                ensure!(app.starts_with("xapp-"), "expected Slack app token");
+                ensure!(bot.starts_with("xoxb-"), "expected Slack bot token");
+                Ok((cfg, app, bot))
+            })
+            .transpose()
+            .with_context(|| format!("{name}: Slack credential check failed"))?;
         let telegram = runtime
             .profile
             .telegram
@@ -192,10 +215,15 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
                 Ok((cfg, token, receipts))
             })
             .transpose()?;
-        runtimes.push((name, runtime, telegram));
+        runtimes.push((name, runtime, slack, telegram));
     }
-    for (name, runtime, telegram) in runtimes {
-        if let Some(slack) = runtime.profile.slack.clone() {
+    require_distinct_slack_credentials(runtimes.iter().filter_map(|(_, _, slack, _)| {
+        slack
+            .as_ref()
+            .map(|(_, app, bot)| (app.as_str(), bot.as_str()))
+    }))?;
+    for (name, runtime, slack, telegram) in runtimes {
+        if let Some((cfg, app, bot)) = slack {
             let name = name.clone();
             let copy = Runtime {
                 name: name.clone(),
@@ -204,7 +232,7 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
                 http: runtime.http.clone(),
                 sessions: HashMap::new(),
             };
-            jobs.spawn(slack_forever(name, copy, slack));
+            jobs.spawn(slack_forever(name, copy, cfg, app, bot));
         }
         if let Some((cfg, token, receipts)) = telegram {
             jobs.spawn(telegram_forever(name, runtime, cfg, token, receipts));
@@ -303,10 +331,12 @@ async fn telegram_forever(
     mut receipts: crate::telegram_receipts::Receipts,
 ) {
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
-    let mut offset = 0i64;
+    let mut cursor = crate::telegram_poll::Cursor::default();
     let mut backoff = RECONNECT_INITIAL_BACKOFF;
     eprintln!("{name}: Telegram polling");
     loop {
+        let observed_at = crate::telegram_receipts::now().ok();
+        let mut offset = cursor.for_poll(observed_at);
         let updates = match telegram_updates(&rt.http, &token, offset).await {
             Ok(updates) => {
                 backoff = RECONNECT_INITIAL_BACKOFF;
@@ -335,7 +365,7 @@ async fn telegram_forever(
             let Some((chat, sender, text)) = telegram_private(&update["message"])
                 .filter(|(_, sender, _)| cfg.allowed_users.contains(sender))
             else {
-                offset = id + 1;
+                offset = cursor.advance(id, observed_at);
                 continue;
             };
             let claim = tokio::task::block_in_place(|| {
@@ -343,10 +373,10 @@ async fn telegram_forever(
             });
             match claim {
                 Ok(false) => {
-                    offset = id + 1;
+                    offset = cursor.advance(id, observed_at);
                     continue;
                 }
-                Ok(true) => offset = id + 1,
+                Ok(true) => offset = cursor.advance(id, observed_at),
                 Err(_) => {
                     eprintln!(
                         "{name}: Telegram receipt write failed or state full; pausing polling for 30s"
@@ -435,13 +465,7 @@ impl Route<'_> {
                                 slack_payload(channel, root, &labeled),
                             )
                             .await;
-                            slack = match reply
-                                .ok()
-                                .and_then(|reply| reply["ts"].as_str().map(str::to_owned))
-                            {
-                                Some(ts) => SlackPreview::Tracked(ts),
-                                None => SlackPreview::Unconfirmed,
-                            };
+                            slack = SlackPreview::from_response(reply.as_ref().ok(), channel);
                         }
                         SlackPreview::Tracked(ts) => {
                             if slack_api(
@@ -543,13 +567,7 @@ struct SlackEvent {
     payload: Value,
 }
 
-async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack) {
-    let Ok(app) = credential(&name, &cfg.app_token_env) else {
-        return;
-    };
-    let Ok(bot) = credential(&name, &cfg.bot_token_env) else {
-        return;
-    };
+async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack, app: String, bot: String) {
     let (tx, mut rx) = mpsc::channel::<SlackEvent>(64);
     let http = rt.http.clone();
     let connection = async {
@@ -676,4 +694,38 @@ async fn slack_connection(http: &Client, app: &str, tx: &mpsc::Sender<SlackEvent
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod slack_profile_tests {
+    use super::require_distinct_slack_credentials;
+
+    #[test]
+    fn distinct_slack_credentials_can_serve_separate_profiles() {
+        assert!(
+            require_distinct_slack_credentials([
+                ("xapp-example-a", "xoxb-example-a"),
+                ("xapp-example-b", "xoxb-example-b"),
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn shared_app_or_bot_credentials_fail_closed_without_echoing_values() {
+        for duplicate in [
+            ("xapp-example-a", "xoxb-example-b"),
+            ("xapp-example-b", "xoxb-example-a"),
+        ] {
+            let error = require_distinct_slack_credentials([
+                ("xapp-example-a", "xoxb-example-a"),
+                duplicate,
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("multiple profiles"));
+            assert!(!error.contains("xapp-"));
+            assert!(!error.contains("xoxb-"));
+        }
+    }
 }

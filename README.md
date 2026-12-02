@@ -27,6 +27,7 @@ reviewing the installer or trusting the release publisher.
 
 - [Full trial guide](docs/TRIAL.md): configure a custom provider, connect a
   Slack or Telegram test bot, verify thread/DM behavior, and troubleshoot.
+- [Build status and handoff](builds.md)
 - [Development guide](docs/DEVELOPMENT.md): build, run local tests, and package releases.
 
 ## Quick start
