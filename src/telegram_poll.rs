@@ -13,6 +13,33 @@ pub enum Failure {
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RETRY_SECONDS: u64 = 24 * 60 * 60;
 
+// Telegram can choose a new random update ID after a week of inactivity.
+const CURSOR_MAX_AGE: u64 = 2 * 24 * 60 * 60;
+
+#[derive(Default)]
+pub struct Cursor(Option<(i64, u64)>);
+
+impl Cursor {
+    pub fn advance(&mut self, id: i64, observed_at: Option<u64>) -> i64 {
+        let next = id + 1; // The parser guarantees overflow cannot occur.
+        self.0 = observed_at.map(|time| (next, time));
+        next
+    }
+
+    pub fn for_poll(&mut self, now: Option<u64>) -> i64 {
+        if let (Some((next, observed_at)), Some(now)) = (self.0, now)
+            && now
+                .checked_sub(observed_at)
+                .is_some_and(|age| age < CURSOR_MAX_AGE)
+        {
+            return next;
+        }
+        // Poll from the first unconfirmed update; durable receipts still suppress replay.
+        self.0 = None;
+        0
+    }
+}
+
 // Validate the entire batch before allowing getUpdates to acknowledge any part of it.
 fn ordered(mut updates: Vec<Value>) -> Result<Vec<Value>, Failure> {
     if updates.iter().any(|update| {
@@ -98,6 +125,25 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expires_a_stale_cursor_before_polling_and_accepts_a_lower_id() {
+        let mut cursor = Cursor::default();
+        cursor.advance(9000, Some(1000));
+        assert_eq!(cursor.for_poll(Some(1000 + CURSOR_MAX_AGE - 1)), 9001);
+        assert_eq!(cursor.for_poll(Some(1000 + CURSOR_MAX_AGE)), 0);
+        cursor.advance(100, Some(1000 + CURSOR_MAX_AGE));
+        assert_eq!(cursor.for_poll(Some(1001 + CURSOR_MAX_AGE)), 101);
+    }
+
+    #[test]
+    fn forgets_a_cursor_if_system_time_is_unavailable_or_moves_backward() {
+        let mut cursor = Cursor::default();
+        cursor.advance(42, Some(1000));
+        assert_eq!(cursor.for_poll(Some(999)), 0);
+        cursor.advance(42, Some(1000));
+        assert_eq!(cursor.for_poll(None), 0);
+    }
 
     #[test]
     fn consumes_explicit_update_arrays_only() {

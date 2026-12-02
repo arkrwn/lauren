@@ -303,10 +303,12 @@ async fn telegram_forever(
     mut receipts: crate::telegram_receipts::Receipts,
 ) {
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
-    let mut offset = 0i64;
+    let mut cursor = crate::telegram_poll::Cursor::default();
     let mut backoff = RECONNECT_INITIAL_BACKOFF;
     eprintln!("{name}: Telegram polling");
     loop {
+        let observed_at = crate::telegram_receipts::now().ok();
+        let mut offset = cursor.for_poll(observed_at);
         let updates = match telegram_updates(&rt.http, &token, offset).await {
             Ok(updates) => {
                 backoff = RECONNECT_INITIAL_BACKOFF;
@@ -335,7 +337,7 @@ async fn telegram_forever(
             let Some((chat, sender, text)) = telegram_private(&update["message"])
                 .filter(|(_, sender, _)| cfg.allowed_users.contains(sender))
             else {
-                offset = id + 1;
+                offset = cursor.advance(id, observed_at);
                 continue;
             };
             let claim = tokio::task::block_in_place(|| {
@@ -343,10 +345,10 @@ async fn telegram_forever(
             });
             match claim {
                 Ok(false) => {
-                    offset = id + 1;
+                    offset = cursor.advance(id, observed_at);
                     continue;
                 }
-                Ok(true) => offset = id + 1,
+                Ok(true) => offset = cursor.advance(id, observed_at),
                 Err(_) => {
                     eprintln!(
                         "{name}: Telegram receipt write failed or state full; pausing polling for 30s"
