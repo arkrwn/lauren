@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use lauren::{
-    config::{Config, Profile, Provider, Slack, Telegram, secret},
+    config::{Config, Profile, Provider, Slack, Telegram, credential},
     provider::{History, answer, decision},
     slack_ingress, slack_payload, telegram_payload, telegram_private,
 };
@@ -15,6 +15,7 @@ use tokio::{sync::mpsc, task::JoinSet, time::sleep};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 struct Runtime {
+    name: String,
     provider: Provider,
     profile: Profile,
     http: Client,
@@ -24,25 +25,25 @@ impl Runtime {
     fn check_secrets(&self) -> Result<()> {
         let p = &self.profile;
         if let Some(key) = &p.api_key_env {
-            secret(key)?;
+            credential(&self.name, key)?;
         }
         if let Some(s) = &p.slack {
             ensure!(
-                secret(&s.app_token_env)?.starts_with("xapp-"),
+                credential(&self.name, &s.app_token_env)?.starts_with("xapp-"),
                 "expected Slack app token"
             );
             ensure!(
-                secret(&s.bot_token_env)?.starts_with("xoxb-"),
+                credential(&self.name, &s.bot_token_env)?.starts_with("xoxb-"),
                 "expected Slack bot token"
             );
         }
         if let Some(t) = &p.telegram {
-            telegram_token(t)?;
+            telegram_token(&self.name, t)?;
         }
         if let Some(s) = &p.hooks.system_one
             && s.enabled
         {
-            secret(&s.token_env)?;
+            credential(&self.name, &s.token_env)?;
         }
         Ok(())
     }
@@ -65,13 +66,21 @@ impl Runtime {
             return Ok(None);
         }
         if let Some(settings) = &self.profile.hooks.system_one
-            && !decision(&self.http, settings, text).await?
+            && !decision(&self.http, &self.name, settings, text).await?
         {
             return Ok(None);
         }
         let empty = Vec::new();
         let history = self.sessions.get(&session).unwrap_or(&empty);
-        let reply = answer(&self.http, &self.provider, &self.profile, history, text).await?;
+        let reply = answer(
+            &self.http,
+            &self.name,
+            &self.provider,
+            &self.profile,
+            history,
+            text,
+        )
+        .await?;
         let safe: String = reply.chars().take(3000).collect();
         if self.sessions.len() >= 32
             && !self.sessions.contains_key(&session)
@@ -102,6 +111,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     for (name, profile) in cfg.profiles {
         let provider = cfg.providers[&profile.provider].clone();
         let runtime = Runtime {
+            name: name.clone(),
             provider,
             profile,
             http: http.clone(),
@@ -116,6 +126,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         if let Some(slack) = runtime.profile.slack.clone() {
             let name = name.clone();
             let copy = Runtime {
+                name: name.clone(),
                 provider: runtime.provider.clone(),
                 profile: runtime.profile.clone(),
                 http: runtime.http.clone(),
@@ -147,8 +158,8 @@ async fn api_ok(response: reqwest::Response) -> Result<Value> {
     Ok(doc)
 }
 
-fn telegram_token(cfg: &Telegram) -> Result<String> {
-    let token = secret(&cfg.token_env)?;
+fn telegram_token(profile: &str, cfg: &Telegram) -> Result<String> {
+    let token = credential(profile, &cfg.token_env)?;
     let (id, tail) = token
         .split_once(':')
         .context("invalid Telegram token format")?;
@@ -176,7 +187,7 @@ async fn telegram_call(http: &Client, token: &str, method: &str, body: Value) ->
 }
 
 async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
-    let Ok(token) = telegram_token(&cfg) else {
+    let Ok(token) = telegram_token(&name, &cfg) else {
         return;
     };
     let mut offset = 0i64;
@@ -235,10 +246,10 @@ struct SlackEvent {
 }
 
 async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack) {
-    let Ok(app) = secret(&cfg.app_token_env) else {
+    let Ok(app) = credential(&name, &cfg.app_token_env) else {
         return;
     };
-    let Ok(bot) = secret(&cfg.bot_token_env) else {
+    let Ok(bot) = credential(&name, &cfg.bot_token_env) else {
         return;
     };
     let (tx, mut rx) = mpsc::channel::<SlackEvent>(64);

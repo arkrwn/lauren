@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Config;
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -58,10 +58,150 @@ fn tui(path: &Path) -> Result<()> {
         }
     }
 }
+async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let name = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .context("profile required")?;
+    let mut path = PathBuf::from("lauren.toml");
+    let mut jsonl = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--config") => path = args.next().context("config path required")?.into(),
+            Some("--output") => {
+                jsonl = match args.next().as_deref().and_then(|s| s.to_str()) {
+                    Some("text") => false,
+                    Some("jsonl") => true,
+                    _ => bail!("use text or jsonl"),
+                }
+            }
+            _ => bail!(
+                "usage: lauren ask PROFILE [--config PATH] [--output text|jsonl] < prompt.txt"
+            ),
+        }
+    }
+    let config = Config::load(&path)?;
+    let profile = config.profiles.get(&name).context("unknown profile")?;
+    let provider = &config.providers[&profile.provider];
+    config.unlock(&path, true)?;
+    let mut prompt = String::new();
+    io::stdin().take(16_385).read_to_string(&mut prompt)?;
+    ensure!(
+        !prompt.trim().is_empty() && prompt.len() <= 16_384,
+        "prompt must be 1–16384 bytes"
+    );
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
+    let mut out = io::stdout().lock();
+    let mut emit = |kind: &str, text: &str| -> Result<()> {
+        if jsonl {
+            let record = if kind == "delta" {
+                serde_json::json!({"type":kind,"text":text})
+            } else {
+                serde_json::json!({"type":kind})
+            };
+            writeln!(out, "{record}")?;
+        } else if kind == "delta" {
+            write!(out, "{text}")?;
+        } else if kind == "done" {
+            writeln!(out)?;
+        }
+        out.flush()?;
+        Ok(())
+    };
+    let result = async {
+        if profile
+            .hooks
+            .ignore_prefixes
+            .iter()
+            .any(|p| prompt.trim().starts_with(p))
+        {
+            bail!("turn ignored by profile");
+        }
+        if let Some(settings) = &profile.hooks.system_one
+            && !lauren::provider::decision(&client, &name, settings, prompt.trim()).await?
+        {
+            bail!("turn denied by profile decision hook");
+        }
+        lauren::provider::stream_answer(&client, &name, provider, profile, prompt.trim(), |text| {
+            emit("delta", text)
+        })
+        .await
+    }
+    .await;
+    match result {
+        Ok(()) => emit("done", ""),
+        Err(e) => {
+            emit("error", "")?;
+            Err(e)
+        }
+    }
+}
+
+fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    use lauren::vault::{Vault, passphrase};
+    use zeroize::Zeroizing;
+    let method = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .context("vault action required")?;
+    let profile = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .context("profile required")?;
+    let key = args
+        .next()
+        .and_then(|s| s.into_string().ok())
+        .context("key reference required")?;
+    let path = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("lauren.toml"));
+    ensure!(
+        args.next().is_none(),
+        "usage: lauren vault set|remove PROFILE KEY_REF [settings.toml]"
+    );
+    let cfg = Config::load(&path)?;
+    ensure!(cfg.profiles.contains_key(&profile), "unknown profile");
+    ensure!(
+        !key.is_empty()
+            && key
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'),
+        "invalid key reference"
+    );
+    let storage = cfg
+        .vault_path(&path)
+        .context("configure [vault] path in TOML first")?;
+    let pass = passphrase(true)?;
+    match method.as_str() {
+        "set" => {
+            let value = Zeroizing::new(rpassword::prompt_password("Secret value: ")?);
+            Vault::update(&storage, pass.as_bytes(), |v| v.set(&profile, &key, &value))?;
+        }
+        "remove" => Vault::update(&storage, pass.as_bytes(), |v| {
+            ensure!(v.remove(&profile, &key), "no such vault entry");
+            Ok(())
+        })?,
+        _ => bail!("use vault set or vault remove"),
+    }
+    println!("Vault updated. Restart the daemon to reload.");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_else(|| OsString::from("help"));
+    if command == "ask" {
+        return ask(args).await;
+    }
+    if command == "vault" {
+        return vault_admin(args);
+    }
     let path = args
         .next()
         .map(PathBuf::from)
@@ -89,10 +229,14 @@ async fn main() -> Result<()> {
         "profiles" => summary(&Config::load(&path)?),
         "edit" => edit(&path)?,
         "tui" => tui(&path)?,
-        "run" => daemon::run(Config::load(&path)?).await?,
+        "run" => {
+            let cfg = Config::load(&path)?;
+            cfg.unlock(&path, false)?;
+            daemon::run(cfg).await?;
+        }
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
-            println!("lauren <init|check|profiles|edit|tui|run|version> [settings.toml]")
+            println!("lauren <init|check|profiles|edit|tui|run|ask|vault|version> [settings.toml]")
         }
         _ => bail!("unknown command; run lauren help"),
     }

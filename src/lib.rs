@@ -96,3 +96,6 @@ mod delivery_tests {
         assert!(output.get("reply_parameters").is_none());
     }
 }
+
+pub mod stream;
+pub mod vault;

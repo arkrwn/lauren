@@ -6,8 +6,45 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub vault: Option<VaultSettings>,
     pub providers: BTreeMap<String, Provider>,
     pub profiles: BTreeMap<String, Profile>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultSettings {
+    pub path: std::path::PathBuf,
+}
+
+static VAULT: std::sync::OnceLock<crate::vault::Vault> = std::sync::OnceLock::new();
+
+pub fn credential(profile: &str, name: &str) -> Result<String> {
+    if let Some(vault) = VAULT.get() {
+        return vault
+            .get(profile, name)
+            .map(ToOwned::to_owned)
+            .with_context(|| format!("missing vault entry {profile}/{name}"));
+    }
+    secret(name)
+}
+impl Config {
+    pub fn vault_path(&self, config_path: &std::path::Path) -> Option<std::path::PathBuf> {
+        let path = &self.vault.as_ref()?.path;
+        Some(
+            config_path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join(path),
+        )
+    }
+    pub fn unlock(&self, config_path: &std::path::Path, interactive: bool) -> Result<()> {
+        if let Some(path) = self.vault_path(config_path) {
+            let pass = crate::vault::passphrase(interactive)?;
+            let vault = crate::vault::Vault::read(&path, pass.as_bytes())?;
+            ensure!(VAULT.set(vault).is_ok(), "vault is already initialized");
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
