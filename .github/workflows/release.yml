@@ -58,9 +58,8 @@ jobs:
         run: |
           set -eu
           version=$(target/release/lauren --version | awk '{print $2}')
-          mkdir -p dist stage
-          cp target/release/lauren LICENSE NOTICE-MOLTIS stage/
-          tar -czf "dist/lauren-v$version-$PLATFORM-$ARCH.tar.gz" -C stage lauren LICENSE NOTICE-MOLTIS
+          mkdir -p dist
+          sh scripts/package.sh target/release/lauren "dist/lauren-v$version-$PLATFORM-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: package-${{ matrix.platform }}-${{ matrix.arch }}

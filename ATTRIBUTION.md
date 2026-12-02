@@ -1,3 +1,7 @@
+# Third-party attribution
+
+The reconnect backoff in `src/reconnect.rs` is adapted from [Moltis, `crates/slack/src/socket_reconnect.rs`, revision `8a12400d`](https://github.com/moltis-org/moltis/blob/8a12400d/crates/slack/src/socket_reconnect.rs). The original code is distributed under the following terms.
+
 MIT License
 
 Copyright (c) 2025 Fabien Penso

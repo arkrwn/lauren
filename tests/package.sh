@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT HUP INT TERM
+cp "${1:?binary required}" "$root/test-binary"
+sh scripts/package.sh "$root/test-binary" "$root/lauren.tar.gz"
+printf '%s\n' ATTRIBUTION.md LICENSE lauren > "$root/expected"
+tar -tzf "$root/lauren.tar.gz" | LC_ALL=C sort > "$root/actual"
+diff -u "$root/expected" "$root/actual"
+tar -xzOf "$root/lauren.tar.gz" ATTRIBUTION.md > "$root/attribution"
+cmp ATTRIBUTION.md "$root/attribution"
+tar -xzOf "$root/lauren.tar.gz" LICENSE > "$root/license"
+cmp LICENSE "$root/license"
+mkdir "$root/extracted"
+tar -xzf "$root/lauren.tar.gz" -C "$root/extracted"
+test -x "$root/extracted/lauren"
+test "$("$root/extracted/lauren" --version)" = "$("$root/test-binary" --version)"

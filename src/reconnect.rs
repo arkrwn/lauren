@@ -1,5 +1,4 @@
-// Adapted from Moltis crates/slack/src/socket_reconnect.rs at 8a12400d.
-// Copyright (c) 2025 Fabien Penso. See NOTICE-MOLTIS (MIT).
+// Copyright (c) 2025 Fabien Penso. See ATTRIBUTION.md (MIT).
 
 use std::time::Duration;
 
