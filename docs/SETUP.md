@@ -47,3 +47,10 @@ and the vault out of version control.
 
 Headless builds can omit the terminal dependencies with
 `cargo build --locked --release --no-default-features`.
+
+To rotate credentials, reopen setup, select the existing profile and enter the
+replacement into its masked field. Save with the existing vault passphrase and
+restart the daemon to load the change. Blank fields keep configured credentials
+when the provider remains the same. During model discovery, **Esc** cancels the
+request. If discovery times out or returns an error, enter the model ID manually
+and use `lauren ask PROFILE` to validate it with a synthetic prompt.
