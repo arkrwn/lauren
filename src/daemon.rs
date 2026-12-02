@@ -237,26 +237,70 @@ async fn telegram_call(http: &Client, token: &str, method: &str, body: Value) ->
     api_ok(response).await
 }
 
+async fn telegram_updates(
+    http: &Client,
+    token: &str,
+    offset: i64,
+) -> std::result::Result<Vec<Value>, crate::telegram_poll::Failure> {
+    use crate::telegram_poll::{Failure, MAX_BODY_BYTES, parse};
+    let mut response = http
+        .post(format!("https://api.telegram.org/bot{token}/getUpdates"))
+        .json(&json!({"offset":offset,"timeout":25,"limit":10,"allowed_updates":["message"]}))
+        .send()
+        .await
+        .map_err(|_| Failure::Transient)?;
+    let status = response.status().as_u16();
+    let retry_header = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned);
+    // Use a valid rate-limit header or status even if an upstream proxy corrupts the body.
+    let fallback = || {
+        parse(status, retry_header.as_deref(), &[])
+            .err()
+            .unwrap_or(Failure::Transient)
+    };
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len().saturating_add(chunk.len()) <= MAX_BODY_BYTES => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            Ok(Some(_)) | Err(_) => return Err(fallback()),
+        }
+    }
+    parse(status, retry_header.as_deref(), &bytes)
+}
+
 async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
     let Ok(token) = telegram_token(&name, &cfg) else {
         return;
     };
+    use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
     let mut offset = 0i64;
+    let mut backoff = RECONNECT_INITIAL_BACKOFF;
     eprintln!("{name}: Telegram polling");
     loop {
-        let updates = telegram_call(
-            &rt.http,
-            &token,
-            "getUpdates",
-            json!({"offset":offset,"timeout":25,"limit":10,"allowed_updates":["message"]}),
-        )
-        .await;
-        let Ok(updates) = updates else {
-            eprintln!("{name}: Telegram polling failed; retrying");
-            sleep(Duration::from_secs(5)).await;
-            continue;
+        let updates = match telegram_updates(&rt.http, &token, offset).await {
+            Ok(updates) => {
+                backoff = RECONNECT_INITIAL_BACKOFF;
+                updates
+            }
+            Err(failure) => {
+                let delay = crate::telegram_poll::delay(&failure, jittered(backoff));
+                eprintln!(
+                    "{name}: Telegram {}; retrying in {}s",
+                    failure.summary(),
+                    delay.as_secs().max(1)
+                );
+                sleep(delay).await;
+                backoff = next_backoff(backoff);
+                continue;
+            }
         };
-        for update in updates["result"].as_array().into_iter().flatten() {
+        for update in &updates {
             let Some(id) = update["update_id"].as_i64() else {
                 continue;
             };
