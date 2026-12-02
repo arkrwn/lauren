@@ -1,0 +1,46 @@
+name: Normalize legacy alpha release
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/normalize-alpha.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  normalize:
+    if: github.repository == 'arkrwn/lauren' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Keep the versioned release public and archive the duplicate
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in alpha v0.0.3; do
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = a3c4766f6e4f27b33c162273fcc382db8c5b44b5
+          done
+          gh api "repos/$GH_REPO/releases?per_page=100" > releases.json
+          for tag in alpha v0.0.3; do
+            jq -e --arg tag "$tag" '[.[] | select(.tag_name == $tag)] | length == 1' releases.json
+            jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag) | [.assets[] | {name, digest, size}] | sort_by(.name)' releases.json > "$tag.assets"
+            jq -e 'length == 5 and all(.[]; (.digest | type == "string") and .size > 0)' "$tag.assets"
+          done
+          cmp alpha.assets v0.0.3.assets
+          canonical=$(jq -r '.[] | select(.tag_name == "v0.0.3") | .id' releases.json)
+          duplicate=$(jq -r '.[] | select(.tag_name == "alpha") | .id' releases.json)
+          if jq -e 'any(.[]; (.draft == false and .prerelease == false and .tag_name != "v0.0.3"))' releases.json >/dev/null; then
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.0.3
+          fi
+          notes=$(jq -r '.[] | select(.tag_name == "v0.0.3") | .body' releases.json)
+          prefix='Early preview (0.x). Intended for testing, not a stable production release.'
+          if [[ "$notes" != "$prefix"* ]]; then notes="$prefix"$'\n\n'"$notes"; fi
+          gh api --method PATCH "repos/$GH_REPO/releases/$canonical" -F draft=false -F prerelease=false -f make_latest=true -f body="$notes" --jq .tag_name
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.0.3
+          gh api --method PATCH "repos/$GH_REPO/releases/$duplicate" -F draft=true --jq .draft | grep -qx true
+          test "$(gh api "repos/$GH_REPO/releases/$duplicate" --jq '.assets | length')" = 5
+          gh api "repos/$GH_REPO/releases/$canonical" --jq '[.assets[] | {name,digest,size}] | sort_by(.name)' | jq -c . | cmp - v0.0.3.assets
