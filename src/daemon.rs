@@ -64,7 +64,9 @@ impl Runtime {
             return Ok(None);
         }
         if text == "/new" || text == "!new" {
-            if let Some(chat) = self.sessions.get_mut(&session) {
+            if let Some(chat) = self.sessions.get_mut(&session)
+                && !chat.current.is_empty()
+            {
                 chat.previous = std::mem::take(&mut chat.current);
             }
             return Ok(Some("Started a new session.".into()));
@@ -110,6 +112,33 @@ impl Runtime {
                 self.profile.permissions.reviewed_pins,
             )
             .map(Some);
+        }
+        use crate::profile_state::Lookup;
+        if let Some((command, query)) = text.split_once(char::is_whitespace) {
+            let mode = match command {
+                "/recall" => Some(Lookup::Memory),
+                "/knowledge" => Some(Lookup::Knowledge),
+                "/learned" => Some(Lookup::Learned),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                let matches = crate::profile_state::chat_lookup(
+                    &self.settings,
+                    &self.name,
+                    &scope.actor,
+                    &scope.conversation,
+                    mode,
+                    query.trim(),
+                )?;
+                return Ok(Some(
+                    matches.unwrap_or_else(|| "No matching records in this chat.".into()),
+                ));
+            }
+        }
+        if matches!(text, "/recall" | "/knowledge" | "/learned") {
+            return Ok(Some(
+                "Enter a search term or question after the command.".into(),
+            ));
         }
         if let Some(settings) = &self.profile.hooks.system_one
             && !decision(&self.http, &self.name, settings, text).await?

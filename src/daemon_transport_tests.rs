@@ -53,6 +53,7 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
     let dir = tempfile::tempdir().unwrap();
     let mut model_calls = 0;
     let mut direct_replies = 0;
+    let mut recall_replies = 0;
     for restart in [false, true] {
         let mut config: Config = toml::from_str(crate::EXAMPLE).unwrap();
         let (name, mut profile) = config.profiles.pop_first().unwrap();
@@ -62,13 +63,19 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             protocol: lauren::config::Protocol::OpenaiCompatible,
             base_url: base.clone(),
         };
+        let settings = dir.path().join("lauren.toml");
+        std::fs::write(&settings, crate::EXAMPLE).unwrap();
+        if !restart {
+            use crate::profile_state::fixture_note;
+            fixture_note(&settings, &name).unwrap();
+        }
         let runtime = Runtime {
             name: name.clone(),
             profile,
             provider,
             http: Client::builder().no_proxy().build().unwrap(),
             sessions: HashMap::new(),
-            settings: dir.path().join("lauren.toml"),
+            settings,
         };
         let cfg = Telegram {
             token_env: "FIXTURE".into(),
@@ -108,10 +115,10 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
                 let response=match path.as_str() {
                     "/bot123:fixture/getUpdates" if body["offset"]==0 => {
                         let msg=|update_id,actor,text|json!({"update_id":update_id,"message":{"chat":{"type":"private","id":actor},"from":{"id":actor},"text":text}});
-                        json!({"ok":true,"result":[msg(1,9,"denied"),msg(2,10,"allowed")]})
+                        json!({"ok":true,"result":[msg(1,9,"denied"),msg(2,10,"allowed"),msg(3,10,"/recall fixture")]})
                     }
                     "/bot123:fixture/getUpdates" => {
-                        assert_eq!(body["offset"],3);
+                        assert_eq!(body["offset"],4);
                         break;
                     }
                     "/chat/completions" => {
@@ -122,8 +129,13 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
                     }
                     "/bot123:fixture/sendMessage" => {
                         assert!(!restart);
-                        assert_eq!(body,telegram_payload(10,"direct answer"));
-                        direct_replies+=1;
+                        if body["text"] == "direct answer" {
+                            assert_eq!(body,telegram_payload(10,"direct answer"));
+                            direct_replies+=1;
+                        } else {
+                            assert_eq!(body,telegram_payload(10,"[1 | fixture] fixture note"));
+                            recall_replies+=1;
+                        }
                         json!({"ok":true})
                     }
                     _=>panic!("unexpected fixture route"),
@@ -141,5 +153,5 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }
-    assert_eq!((model_calls, direct_replies), (1, 1));
+    assert_eq!((model_calls, direct_replies, recall_replies), (1, 1, 1));
 }
