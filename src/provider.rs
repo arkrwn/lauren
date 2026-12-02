@@ -191,6 +191,76 @@ pub async fn stream_answer(
     anyhow::bail!("provider stream ended before completion")
 }
 
+/// Read catalog metadata, using the same endpoint and authentication as chat.
+pub async fn list_models(
+    client: &Client,
+    provider: &Provider,
+    key: Option<&str>,
+) -> Result<Vec<String>> {
+    use std::collections::BTreeSet;
+    let mut url = endpoint(&provider.base_url)?;
+    url.set_path(&format!("{}/models", url.path().trim_end_matches('/')));
+    let mut ids = BTreeSet::new();
+    let mut after: Option<String> = None;
+    for _ in 0..20 {
+        let mut page = url.clone();
+        if provider.protocol == Protocol::AnthropicCompatible {
+            page.query_pairs_mut().append_pair("limit", "100");
+            if let Some(ref cursor) = after {
+                page.query_pairs_mut().append_pair("after_id", cursor);
+            }
+        }
+        let response = authorize(client.get(page), provider.protocol, key.map(str::to_owned))
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("model catalog connection failed"))?;
+        let body = setup_json(response).await?;
+        let rows = body["data"]
+            .as_array()
+            .context("invalid model catalog; use a manual model ID")?;
+        ids.extend(
+            rows.iter()
+                .filter_map(|r| r["id"].as_str())
+                .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
+                .map(str::to_owned),
+        );
+        if provider.protocol != Protocol::AnthropicCompatible || body["has_more"] != true {
+            ensure!(
+                !ids.is_empty(),
+                "provider returned no models; use a manual model ID"
+            );
+            return Ok(ids.into_iter().collect());
+        }
+        let cursor = body["last_id"]
+            .as_str()
+            .filter(|c| Some(*c) != after.as_deref())
+            .context("provider returned an invalid pagination cursor")?;
+        after = Some(cursor.into());
+    }
+    anyhow::bail!("model catalog exceeded the page limit; use a manual model ID")
+}
+
+pub async fn setup_json(mut response: reqwest::Response) -> Result<Value> {
+    ensure!(
+        response.status().is_success(),
+        "service returned {}",
+        response.status()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| anyhow::anyhow!("service response interrupted"))?
+    {
+        ensure!(
+            bytes.len().saturating_add(chunk.len()) <= 8 * 1024 * 1024,
+            "service response too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid service response"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

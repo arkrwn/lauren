@@ -1,16 +1,16 @@
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub vault: Option<VaultSettings>,
     pub providers: BTreeMap<String, Provider>,
     pub profiles: BTreeMap<String, Profile>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultSettings {
     pub path: std::path::PathBuf,
@@ -46,19 +46,19 @@ impl Config {
         Ok(())
     }
 }
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
     OpenaiCompatible,
     AnthropicCompatible,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub protocol: Protocol,
     pub base_url: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub provider: String,
@@ -72,14 +72,14 @@ pub struct Profile {
     #[serde(default)]
     pub hooks: Hooks,
 }
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hooks {
     #[serde(default)]
     pub ignore_prefixes: Vec<String>,
     pub system_one: Option<SystemOne>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SystemOne {
     #[serde(default)]
@@ -88,7 +88,7 @@ pub struct SystemOne {
     pub token_env: String,
     pub model: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slack {
     pub app_token_env: String,
@@ -97,7 +97,7 @@ pub struct Slack {
     #[serde(default)]
     pub allowed_channels: Vec<String>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Telegram {
     pub token_env: String,
