@@ -23,13 +23,14 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Session {
     current: History,
     previous: History,
 }
 
-struct Runtime {
+#[derive(Clone)]
+pub(crate) struct Runtime {
     name: String,
     provider: Provider,
     profile: Profile,
@@ -53,14 +54,14 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn reply(
+    pub(crate) async fn reply(
         &mut self,
         session: String,
         text: &str,
         route: &Route<'_>,
     ) -> Result<Option<String>> {
         let text = text.trim();
-        if text.is_empty() || text.len() > 16_384 {
+        if text.is_empty() || text.len() > 16_384 || !route.still_allowed()? {
             return Ok(None);
         }
         if text == "/new" || text == "!new" {
@@ -145,13 +146,18 @@ impl Runtime {
         {
             return Ok(None);
         }
+        if !route.still_allowed()? {
+            return Ok(None);
+        }
         let empty = Vec::new();
         let history = self
             .sessions
             .get(&session)
             .map(|s| &s.current)
             .unwrap_or(&empty);
-        let safe = if self.profile.stream_replies {
+        let preview_enabled =
+            self.profile.stream_replies && !matches!(route, Route::WhatsApp { .. });
+        let safe = if preview_enabled {
             let (tx, rx) = watch::channel(String::new());
             let produce = async {
                 let mut reply = String::new();
@@ -219,7 +225,7 @@ impl Runtime {
         if self.profile.hooks.audit_completed_turns {
             eprintln!("{}: model turn completed", self.name);
         }
-        Ok((!self.profile.stream_replies).then_some(safe))
+        Ok((!preview_enabled).then_some(safe))
     }
 }
 
@@ -252,7 +258,9 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(50))
         .build()?;
-    let mut jobs = JoinSet::new();
+    let mut jobs = JoinSet::<Result<()>>::new();
+    let (shutdown, stop) = watch::channel(false);
+    let mut wa_stopped = Vec::new();
     let mut runtimes = Vec::new();
     for (name, profile) in cfg.profiles {
         let provider = cfg.providers[&profile.provider].clone();
@@ -298,37 +306,74 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
                 Ok((cfg, token, receipts))
             })
             .transpose()?;
-        runtimes.push((name, runtime, slack, telegram));
+        let whatsapp = if let Some(cfg) = runtime.profile.whatsapp.clone() {
+            let account = crate::whatsapp::Account::open(directory, &name, &cfg)?;
+            let store = account.device_store(&cfg, true).await?;
+            Some((cfg, account, store))
+        } else {
+            None
+        };
+        runtimes.push((name, runtime, slack, telegram, whatsapp));
     }
-    require_distinct_slack_credentials(runtimes.iter().filter_map(|(_, _, slack, _)| {
+    require_distinct_slack_credentials(runtimes.iter().filter_map(|(_, _, slack, _, _)| {
         slack
             .as_ref()
             .map(|(_, app, bot, _)| (app.as_str(), bot.as_str()))
     }))?;
-    for (name, runtime, slack, telegram) in runtimes {
+    for (name, runtime, slack, telegram, whatsapp) in runtimes {
         if let Some((cfg, app, bot, receipts)) = slack {
             let name = name.clone();
-            let copy = Runtime {
-                name: name.clone(),
-                provider: runtime.provider.clone(),
-                profile: runtime.profile.clone(),
-                http: runtime.http.clone(),
-                sessions: HashMap::new(),
-                settings: settings.clone(),
-            };
-            jobs.spawn(slack_forever(name, copy, cfg, app, bot, receipts));
+            let copy = runtime.clone();
+            jobs.spawn(async move {
+                slack_forever(name, copy, cfg, app, bot, receipts).await;
+                Ok(())
+            });
+        }
+        if let Some((cfg, account, store)) = whatsapp {
+            let worker = runtime.clone();
+            let stop = stop.clone();
+            let (ack, stopped) = tokio::sync::oneshot::channel();
+            wa_stopped.push(stopped);
+            jobs.spawn(async move {
+                let result = crate::whatsapp::run(worker, cfg, account, store, stop).await;
+                let _ = ack.send(());
+                result
+            });
         }
         if let Some((cfg, token, receipts)) = telegram {
             let api = format!("https://api.telegram.org/bot{token}");
-            jobs.spawn(telegram_forever(name, runtime, cfg, api, receipts));
+            jobs.spawn(async move {
+                telegram_forever(name, runtime, cfg, api, receipts).await;
+                Ok(())
+            });
         }
     }
-    ensure!(!jobs.is_empty(), "no Slack or Telegram account configured");
-    tokio::select! {
-        signal = shutdown_signal() => { signal?; }
-        _ = jobs.join_next() => anyhow::bail!("adapter task stopped unexpectedly"),
+    ensure!(!jobs.is_empty(), "no chat account configured");
+    let result = tokio::select! {
+        signal = shutdown_signal() => signal.map_err(Into::into),
+        ended = jobs.join_next() => match ended {
+            Some(Ok(Err(error))) => Err(error),
+            _ => Err(anyhow::anyhow!("adapter task stopped unexpectedly")),
+        },
+    };
+    shutdown.send_replace(true);
+    let clean = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures_util::future::join_all(wa_stopped),
+    )
+    .await;
+    jobs.abort_all();
+    let mut adapter_error = None;
+    while let Some(joined) = jobs.join_next().await {
+        if let Ok(Err(error)) = joined {
+            adapter_error = Some(error);
+        }
     }
-    jobs.shutdown().await;
+    result?;
+    if let Some(error) = adapter_error {
+        return Err(error);
+    }
+    ensure!(clean.is_ok(), "WhatsApp shutdown timed out");
     Ok(())
 }
 
@@ -342,12 +387,7 @@ async fn shutdown_signal() -> std::io::Result<()> {
 }
 
 async fn api_ok(response: reqwest::Response) -> Result<Value> {
-    let status = response.status();
-    ensure!(status.is_success(), "transport HTTP {status}");
-    let doc: Value = response
-        .json()
-        .await
-        .map_err(|_| anyhow::anyhow!("invalid transport response"))?;
+    let doc = lauren::provider::setup_json(response).await?;
     ensure!(doc["ok"] == true, "transport API rejected request");
     Ok(doc)
 }
@@ -507,7 +547,11 @@ async fn telegram_forever(
     }
 }
 
-enum Route<'a> {
+pub(crate) enum Route<'a> {
+    WhatsApp {
+        chat: &'a str,
+        still_allowed: &'a (dyn Fn() -> Result<bool> + Sync),
+    },
     Slack {
         sender: &'a str,
         private: bool,
@@ -536,6 +580,13 @@ async fn slack_api(http: &Client, token: &str, method: &str, body: Value) -> Res
 }
 
 impl Route<'_> {
+    fn still_allowed(&self) -> Result<bool> {
+        match self {
+            Self::WhatsApp { still_allowed, .. } => still_allowed(),
+            _ => Ok(true),
+        }
+    }
+
     fn scope(&self) -> crate::actions::Scope {
         match self {
             Self::Slack {
@@ -548,6 +599,11 @@ impl Route<'_> {
                 actor: format!("slack:{sender}"),
                 conversation: format!("slack:{channel}:{root}"),
                 private: *private,
+            },
+            Self::WhatsApp { chat, .. } => crate::actions::Scope {
+                actor: format!("whatsapp:{chat}"),
+                conversation: format!("whatsapp:{chat}"),
+                private: true,
             },
             Self::Telegram { sender, chat, .. } => crate::actions::Scope {
                 actor: format!("telegram:{sender}"),
@@ -603,6 +659,7 @@ impl Route<'_> {
                         SlackPreview::Unconfirmed => break,
                     }
                 }
+                Self::WhatsApp { .. } => break,
                 Self::Telegram {
                     api, chat, draft, ..
                 } => {
@@ -633,6 +690,7 @@ impl Route<'_> {
         text: Option<&str>,
     ) -> Result<()> {
         match self {
+            Self::WhatsApp { .. } => {}
             Self::Telegram { api, chat, .. } => {
                 if let Some(text) = text {
                     telegram_call(http, api, "sendMessage", telegram_payload(*chat, text)).await?;

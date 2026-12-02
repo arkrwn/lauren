@@ -69,6 +69,7 @@ pub struct Profile {
     pub stream_replies: bool,
     pub slack: Option<Slack>,
     pub telegram: Option<Telegram>,
+    pub whatsapp: Option<WhatsApp>,
     #[serde(default)]
     pub hooks: Hooks,
     #[serde(default)]
@@ -114,6 +115,21 @@ pub struct Slack {
 pub struct Telegram {
     pub token_env: String,
     pub allowed_users: Vec<i64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsApp {
+    /// The linked handset number in international format, digits only.
+    pub account: String,
+    /// Direct contacts' international phone numbers, digits only.
+    pub allowed_users: Vec<String>,
+}
+
+fn phone_number(value: &str) -> bool {
+    (5..=15).contains(&value.len())
+        && !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn endpoint(raw: &str) -> Result<Url> {
@@ -164,6 +180,7 @@ impl Config {
             endpoint(&p.base_url)?;
         }
         let mut accounts = HashSet::new();
+        let mut handsets = HashSet::new();
         for (name, p) in &self.profiles {
             ensure!(
                 !name.is_empty()
@@ -207,6 +224,20 @@ impl Config {
                         "{name}: invalid or reused bot credential reference"
                     );
                 }
+            }
+            if let Some(w) = &p.whatsapp {
+                ensure!(
+                    phone_number(&w.account) && handsets.insert(&w.account),
+                    "{name}: invalid or shared WhatsApp handset"
+                );
+                ensure!(
+                    !w.allowed_users.is_empty()
+                        && w.allowed_users.len() <= 256
+                        && w.allowed_users
+                            .iter()
+                            .all(|id| id != &w.account && phone_number(id)),
+                    "{name}: allowlist must contain up to 256 WhatsApp contact numbers (international digits)"
+                );
             }
             if let Some(t) = &p.telegram {
                 ensure!(

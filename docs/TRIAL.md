@@ -168,7 +168,11 @@ should still arrive. Tokens and private message text are not printed in errors.
   editing the same message, not sending a second reply.
 - Telegram: receive a normal DM. With streaming enabled, a draft may appear
   temporarily; there should still be only one durable final message.
-- Restart: repeat on both channels. A fresh process does not preserve
-  conversation context or deduplication. Do not connect a production bot
-  until durable delivery exists.
+- Restart: repeat on both channels. Recent accepted deliveries are deduplicated
+  across restart. Conversation history starts empty after a daemon restart.
+- Verify WhatsApp separately on a [dedicated test handset](WHATSAPP.md).
+- Use two profiles with different personas and credentials. Submit private
+  fixture records to one profile and try to recall them in the other. Run
+  through a [manager approval](PERMISSIONS.md) and a
+  [reviewed answer promotion and rollback](PROFILE-STATE.md).
 - Keep feedback to version, OS/CPU, adapter, time, and redacted errors.
