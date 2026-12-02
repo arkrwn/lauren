@@ -435,13 +435,7 @@ impl Route<'_> {
                                 slack_payload(channel, root, &labeled),
                             )
                             .await;
-                            slack = match reply
-                                .ok()
-                                .and_then(|reply| reply["ts"].as_str().map(str::to_owned))
-                            {
-                                Some(ts) => SlackPreview::Tracked(ts),
-                                None => SlackPreview::Unconfirmed,
-                            };
+                            slack = SlackPreview::from_response(reply.as_ref().ok(), channel);
                         }
                         SlackPreview::Tracked(ts) => {
                             if slack_api(
