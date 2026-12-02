@@ -10,6 +10,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
+    path::Path,
     time::Duration,
 };
 use tokio::{
@@ -151,7 +152,10 @@ impl Runtime {
     }
 }
 
-pub async fn run(cfg: Config) -> Result<()> {
+pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
+    use crate::telegram_receipts::Receipts;
+    let settings = settings.canonicalize().context("resolve settings path")?;
+    let directory = settings.parent().context("missing settings directory")?;
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
@@ -171,9 +175,26 @@ pub async fn run(cfg: Config) -> Result<()> {
         runtime
             .check_secrets()
             .with_context(|| format!("{name}: credential check failed"))?;
-        runtimes.push((name, runtime));
+        let telegram = runtime
+            .profile
+            .telegram
+            .clone()
+            .map(|cfg| -> Result<_> {
+                let token = telegram_token(&name, &cfg)?;
+                let (bot, _) = token
+                    .split_once(':')
+                    .context("invalid Telegram token format")?;
+                let bot = bot
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("invalid Telegram bot ID"))?;
+                let receipts = Receipts::open(directory, bot)
+                    .with_context(|| format!("{name}: cannot open Telegram receipt state"))?;
+                Ok((cfg, token, receipts))
+            })
+            .transpose()?;
+        runtimes.push((name, runtime, telegram));
     }
-    for (name, runtime) in runtimes {
+    for (name, runtime, telegram) in runtimes {
         if let Some(slack) = runtime.profile.slack.clone() {
             let name = name.clone();
             let copy = Runtime {
@@ -185,8 +206,8 @@ pub async fn run(cfg: Config) -> Result<()> {
             };
             jobs.spawn(slack_forever(name, copy, slack));
         }
-        if let Some(telegram) = runtime.profile.telegram.clone() {
-            jobs.spawn(telegram_forever(name, runtime, telegram));
+        if let Some((cfg, token, receipts)) = telegram {
+            jobs.spawn(telegram_forever(name, runtime, cfg, token, receipts));
         }
     }
     ensure!(!jobs.is_empty(), "no Slack or Telegram account configured");
@@ -274,10 +295,13 @@ async fn telegram_updates(
     parse(status, retry_header.as_deref(), &bytes)
 }
 
-async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
-    let Ok(token) = telegram_token(&name, &cfg) else {
-        return;
-    };
+async fn telegram_forever(
+    name: String,
+    mut rt: Runtime,
+    cfg: Telegram,
+    token: String,
+    mut receipts: crate::telegram_receipts::Receipts,
+) {
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
     let mut offset = 0i64;
     let mut backoff = RECONNECT_INITIAL_BACKOFF;
@@ -308,12 +332,29 @@ async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
                 continue;
             }
             // Parsing validated IDs and sorted this batch before we advance.
-            offset = id + 1;
-            let Some((chat, sender, text)) = telegram_private(&update["message"]) else {
+            let Some((chat, sender, text)) = telegram_private(&update["message"])
+                .filter(|(_, sender, _)| cfg.allowed_users.contains(sender))
+            else {
+                offset = id + 1;
                 continue;
             };
-            if !cfg.allowed_users.contains(&sender) {
-                continue;
+            let claim = tokio::task::block_in_place(|| {
+                crate::telegram_receipts::now().and_then(|now| receipts.claim(id, now))
+            });
+            match claim {
+                Ok(false) => {
+                    offset = id + 1;
+                    continue;
+                }
+                Ok(true) => offset = id + 1,
+                Err(_) => {
+                    eprintln!(
+                        "{name}: Telegram receipt write failed or state full; pausing polling for 30s"
+                    );
+                    sleep(Duration::from_secs(30)).await;
+                    // Do not acknowledge this update or any later item in this batch.
+                    break;
+                }
             }
             let route = Route::Telegram {
                 token: &token,
