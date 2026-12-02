@@ -195,7 +195,7 @@ impl Form {
         );
         let old = self.selected.as_ref().and_then(|n| cfg.profiles.get(n));
         ensure!(
-            old.is_some() || !cfg.profiles.contains_key(name),
+            self.original.is_none() || old.is_some() || !cfg.profiles.contains_key(name),
             "profile already exists"
         );
         let provider = self.provider()?;
@@ -305,6 +305,15 @@ impl Form {
             None
         };
         cfg.providers.insert(provider_name, provider);
+        if self.original.is_none() {
+            // The example profile is only a template until the first save.
+            cfg.profiles.clear();
+            if let Some(key) = &profile.api_key_env
+                && !pending.iter().any(|(reference, _)| reference == key)
+            {
+                lauren::config::secret(key).context("enter the provider API key")?;
+            }
+        }
         cfg.profiles.insert(name.into(), profile);
         cfg.validate()?;
         Ok((cfg, pending))
@@ -478,7 +487,8 @@ impl Form {
         self.dirty = true;
     }
     fn editable(&self) -> bool {
-        !matches!(self.focus, 2 | 7 | 8 | 11) && (self.focus != 0 || self.selected.is_none())
+        !matches!(self.focus, 2 | 7 | 8 | 11)
+            && (self.focus != 0 || self.original.is_none() || self.selected.is_none())
     }
     fn append(&mut self, text: &str) {
         if !self.editable() {
@@ -690,6 +700,37 @@ async fn chat_check(app: &Form, path: &Path, client: &reqwest::Client) -> Result
     );
     Ok(format!("{}. No message was sent.", notes.join("; ")))
 }
+async fn fetch_models(app: &Form, path: &Path, client: &reqwest::Client) -> Result<Vec<String>> {
+    let provider = app.provider()?;
+    let key = app.secret(path, 5)?;
+    let host = endpoint(&provider.base_url)?;
+    ensure!(
+        key.is_some() || matches!(host.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        "enter the provider key before fetching models"
+    );
+    let fetch = tokio::time::timeout(
+        Duration::from_secs(12),
+        provider::list_models(client, &provider, key.as_ref().map(|k| k.as_str())),
+    );
+    tokio::pin!(fetch);
+    loop {
+        tokio::select! {
+            result = &mut fetch => return result.context("catalog timed out")?,
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                if event::poll(Duration::ZERO)?
+                    && let Event::Key(key) = event::read()?
+                    && key.kind != KeyEventKind::Release
+                    && (key.code == KeyCode::Esc
+                        || key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL))
+                {
+                    bail!("catalog lookup cancelled");
+                }
+            }
+        }
+    }
+}
+
 pub async fn run(path: &Path) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -860,6 +901,8 @@ pub async fn run(path: &Path) -> Result<()> {
             KeyCode::F(3) => {
                 let first = app.config.profiles.keys().next().unwrap().clone();
                 app.select(&first);
+                let defaults: Config = toml::from_str(crate::EXAMPLE)?;
+                app.set(6, defaults.profiles["personal"].soul.clone());
                 app.selected = None;
                 for i in [0, 1, 4, 5, 10, 14, 15] {
                     app.set(i, "");
@@ -872,25 +915,9 @@ pub async fn run(path: &Path) -> Result<()> {
                 app.status = "New profile: enter its name and choose a provider.".into();
             }
             KeyCode::F(4) => {
-                app.status = "Fetching model catalog…".into();
+                app.status = "Fetching model catalog… Esc cancels.".into();
                 term.draw(|f| draw(f, &app))?;
-                let result = async {
-                    let selected = app.provider()?;
-                    let key = app.secret(path, 5)?;
-                    let host = endpoint(&selected.base_url)?;
-                    ensure!(
-                        key.is_some()
-                            || matches!(host.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
-                        "enter the provider key before fetching models"
-                    );
-                    tokio::time::timeout(
-                        Duration::from_secs(12),
-                        provider::list_models(&client, &selected, key.as_ref().map(|k| k.as_str())),
-                    )
-                    .await
-                    .context("catalog timed out")?
-                }
-                .await;
+                let result = fetch_models(&app, path, &client).await;
                 match result {
                     Ok(ids) => {
                         app.status = format!("{} models from provider.", ids.len());

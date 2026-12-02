@@ -35,7 +35,15 @@ impl Decoder {
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Frame>> {
-        let mut out = Vec::new();
+        let mut frames = Vec::new();
+        self.feed(bytes, |frame| {
+            frames.push(frame);
+            Ok(())
+        })?;
+        Ok(frames)
+    }
+
+    pub fn feed(&mut self, bytes: &[u8], mut emit: impl FnMut(Frame) -> Result<()>) -> Result<()> {
         for &byte in bytes {
             if self.complete {
                 break;
@@ -64,17 +72,18 @@ impl Decoder {
                 self.data.extend_from_slice(value);
             } else if line.is_empty() && !self.data.is_empty() {
                 let data = std::mem::take(&mut self.data);
-                self.dispatch(&data, &mut out)?;
+                if let Some(frame) = self.dispatch(&data)? {
+                    emit(frame)?;
+                }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn dispatch(&mut self, bytes: &[u8], out: &mut Vec<Frame>) -> Result<()> {
+    fn dispatch(&mut self, bytes: &[u8]) -> Result<Option<Frame>> {
         if !self.anthropic && bytes == b"[DONE]" {
             self.complete = true;
-            out.push(Frame::Done);
-            return Ok(());
+            return Ok(Some(Frame::Done));
         }
         let v: Value = serde_json::from_slice(bytes)
             .map_err(|_| anyhow::anyhow!("invalid provider stream event"))?;
@@ -85,8 +94,7 @@ impl Decoder {
         let delta = if self.anthropic {
             if v["type"] == "message_stop" {
                 self.complete = true;
-                out.push(Frame::Done);
-                return Ok(());
+                return Ok(Some(Frame::Done));
             }
             match v["type"].as_str() {
                 Some("content_block_start") if v["content_block"]["type"] == "text" => {
@@ -100,9 +108,8 @@ impl Decoder {
         } else {
             v["choices"][0]["delta"]["content"].as_str()
         };
-        if let Some(delta) = delta.filter(|s| !s.is_empty()) {
-            out.push(Frame::Delta(delta.to_owned()));
-        }
-        Ok(())
+        Ok(delta
+            .filter(|s| !s.is_empty())
+            .map(|text| Frame::Delta(text.to_owned())))
     }
 }
