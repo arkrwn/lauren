@@ -71,6 +71,16 @@ pub struct Profile {
     pub telegram: Option<Telegram>,
     #[serde(default)]
     pub hooks: Hooks,
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    #[serde(default)]
+    pub managers: Vec<String>,
+    #[serde(default)]
+    pub reviewed_pins: bool,
 }
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +88,8 @@ pub struct Hooks {
     #[serde(default)]
     pub ignore_prefixes: Vec<String>,
     pub system_one: Option<SystemOne>,
+    #[serde(default)]
+    pub audit_completed_turns: bool,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +216,21 @@ impl Config {
                 ensure!(
                     env_name(&t.token_env) && accounts.insert(&t.token_env),
                     "{name}: invalid or reused bot credential reference"
+                );
+            }
+            ensure!(
+                !p.permissions.reviewed_pins || !p.permissions.managers.is_empty(),
+                "{name}: reviewed pins require a manager"
+            );
+            for manager in &p.permissions.managers {
+                ensure!(
+                    manager.len() <= 128
+                        && manager.split_once(':').is_some_and(|(transport, id)| {
+                            matches!(transport, "slack" | "telegram" | "whatsapp")
+                                && !id.is_empty()
+                                && !id.chars().any(char::is_whitespace)
+                        }),
+                    "{name}: invalid scoped manager ID"
                 );
             }
             if let Some(s) = &p.hooks.system_one {

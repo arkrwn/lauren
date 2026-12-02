@@ -9,8 +9,8 @@ use lauren::{
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::{
@@ -18,14 +18,24 @@ use tokio::{
     task::JoinSet,
     time::sleep,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
+
+#[derive(Default)]
+struct Session {
+    current: History,
+    previous: History,
+}
 
 struct Runtime {
     name: String,
     provider: Provider,
     profile: Profile,
     http: Client,
-    sessions: HashMap<String, History>,
+    sessions: HashMap<String, Session>,
+    settings: PathBuf,
 }
 impl Runtime {
     fn check_secrets(&self) -> Result<()> {
@@ -54,7 +64,9 @@ impl Runtime {
             return Ok(None);
         }
         if text == "/new" || text == "!new" {
-            self.sessions.remove(&session);
+            if let Some(chat) = self.sessions.get_mut(&session) {
+                chat.previous = std::mem::take(&mut chat.current);
+            }
             return Ok(Some("Started a new session.".into()));
         }
         if self
@@ -66,13 +78,50 @@ impl Runtime {
         {
             return Ok(None);
         }
+        if text == "/history" {
+            let previous = self
+                .sessions
+                .get(&session)
+                .map(|chat| chat.previous.as_slice())
+                .unwrap_or_default();
+            let reply = previous
+                .iter()
+                .map(|(user, assistant)| format!("You: {user}\nLauren: {assistant}"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            return Ok(Some(if reply.is_empty() {
+                "No previous session in this chat.".into()
+            } else {
+                reply.chars().take(3000).collect()
+            }));
+        }
+        let scope = route.scope();
+        if crate::actions::recognizes(text) {
+            let directory = self
+                .settings
+                .parent()
+                .context("missing settings directory")?;
+            return crate::actions::dispatch(
+                directory,
+                &self.name,
+                text,
+                &scope,
+                &self.profile.permissions.managers,
+                self.profile.permissions.reviewed_pins,
+            )
+            .map(Some);
+        }
         if let Some(settings) = &self.profile.hooks.system_one
             && !decision(&self.http, &self.name, settings, text).await?
         {
             return Ok(None);
         }
         let empty = Vec::new();
-        let history = self.sessions.get(&session).unwrap_or(&empty);
+        let history = self
+            .sessions
+            .get(&session)
+            .map(|s| &s.current)
+            .unwrap_or(&empty);
         let safe = if self.profile.stream_replies {
             let (tx, rx) = watch::channel(String::new());
             let produce = async {
@@ -130,13 +179,16 @@ impl Runtime {
         {
             self.sessions.remove(&old);
         }
-        let history = self.sessions.entry(session).or_default();
+        let history = &mut self.sessions.entry(session).or_default().current;
         history.push((
             text.chars().take(2000).collect(),
             safe.chars().take(2000).collect(),
         ));
         if history.len() > 4 {
             history.remove(0);
+        }
+        if self.profile.hooks.audit_completed_turns {
+            eprintln!("{}: model turn completed", self.name);
         }
         Ok((!self.profile.stream_replies).then_some(safe))
     }
@@ -181,6 +233,7 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
             profile,
             http: http.clone(),
             sessions: HashMap::new(),
+            settings: settings.clone(),
         };
         runtime
             .check_secrets()
@@ -194,7 +247,8 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
                 let bot = credential(&name, &cfg.bot_token_env)?;
                 ensure!(app.starts_with("xapp-"), "expected Slack app token");
                 ensure!(bot.starts_with("xoxb-"), "expected Slack bot token");
-                Ok((cfg, app, bot))
+                let receipts = Receipts::for_slack(directory, &name)?;
+                Ok((cfg, app, bot, receipts))
             })
             .transpose()
             .with_context(|| format!("{name}: Slack credential check failed"))?;
@@ -220,10 +274,10 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     require_distinct_slack_credentials(runtimes.iter().filter_map(|(_, _, slack, _)| {
         slack
             .as_ref()
-            .map(|(_, app, bot)| (app.as_str(), bot.as_str()))
+            .map(|(_, app, bot, _)| (app.as_str(), bot.as_str()))
     }))?;
     for (name, runtime, slack, telegram) in runtimes {
-        if let Some((cfg, app, bot)) = slack {
+        if let Some((cfg, app, bot, receipts)) = slack {
             let name = name.clone();
             let copy = Runtime {
                 name: name.clone(),
@@ -231,8 +285,9 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
                 profile: runtime.profile.clone(),
                 http: runtime.http.clone(),
                 sessions: HashMap::new(),
+                settings: settings.clone(),
             };
-            jobs.spawn(slack_forever(name, copy, cfg, app, bot));
+            jobs.spawn(slack_forever(name, copy, cfg, app, bot, receipts));
         }
         if let Some((cfg, token, receipts)) = telegram {
             jobs.spawn(telegram_forever(name, runtime, cfg, token, receipts));
@@ -240,11 +295,20 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     }
     ensure!(!jobs.is_empty(), "no Slack or Telegram account configured");
     tokio::select! {
-        signal = tokio::signal::ctrl_c() => { signal?; }
+        signal = shutdown_signal() => { signal?; }
         _ = jobs.join_next() => anyhow::bail!("adapter task stopped unexpectedly"),
     }
     jobs.shutdown().await;
     Ok(())
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = term.recv() => Ok(()),
+    }
 }
 
 async fn api_ok(response: reqwest::Response) -> Result<Value> {
@@ -387,6 +451,7 @@ async fn telegram_forever(
                 }
             }
             let route = Route::Telegram {
+                sender,
                 token: &token,
                 chat,
                 draft: id.max(1),
@@ -414,11 +479,14 @@ async fn telegram_forever(
 
 enum Route<'a> {
     Slack {
+        sender: &'a str,
+        private: bool,
         token: &'a str,
         channel: &'a str,
         root: &'a str,
     },
     Telegram {
+        sender: i64,
         token: &'a str,
         chat: i64,
         draft: i64,
@@ -438,6 +506,27 @@ async fn slack_api(http: &Client, token: &str, method: &str, body: Value) -> Res
 }
 
 impl Route<'_> {
+    fn scope(&self) -> crate::actions::Scope {
+        match self {
+            Self::Slack {
+                sender,
+                channel,
+                root,
+                private,
+                ..
+            } => crate::actions::Scope {
+                actor: format!("slack:{sender}"),
+                conversation: format!("slack:{channel}:{root}"),
+                private: *private,
+            },
+            Self::Telegram { sender, chat, .. } => crate::actions::Scope {
+                actor: format!("telegram:{sender}"),
+                conversation: format!("telegram:{chat}"),
+                private: true,
+            },
+        }
+    }
+
     async fn previews(&self, http: &Client, mut rx: watch::Receiver<String>) -> SlackPreview {
         let mut slack = SlackPreview::None;
         while rx.changed().await.is_ok() {
@@ -454,6 +543,7 @@ impl Route<'_> {
                     token,
                     channel,
                     root,
+                    ..
                 } => {
                     let labeled = format!("Generating…\n\n{text}");
                     match &slack {
@@ -483,7 +573,9 @@ impl Route<'_> {
                         SlackPreview::Unconfirmed => break,
                     }
                 }
-                Self::Telegram { token, chat, draft } => {
+                Self::Telegram {
+                    token, chat, draft, ..
+                } => {
                     let result = tokio::time::timeout(
                         Duration::from_secs(3),
                         telegram_call(
@@ -521,6 +613,7 @@ impl Route<'_> {
                 token,
                 channel,
                 root,
+                ..
             } => {
                 let unknown = matches!(preview, SlackPreview::Unconfirmed);
                 match preview.finish(text.is_some()) {
@@ -562,13 +655,49 @@ impl Route<'_> {
     }
 }
 
-struct SlackEvent {
-    id: String,
-    payload: Value,
+type SlackReceipts = crate::telegram_receipts::Receipts<String>;
+
+fn queue_slack(
+    payload: &Value,
+    cfg: &Slack,
+    receipts: &mut SlackReceipts,
+    tx: &mpsc::Sender<Value>,
+) -> Result<bool> {
+    let event = &payload["event"];
+    let Some((channel, sender, _, _)) = slack_ingress(event) else {
+        return Ok(true);
+    };
+    if !cfg.allowed_users.iter().any(|u| u == sender)
+        || (event["channel_type"] != "im" && !cfg.allowed_channels.iter().any(|c| c == channel))
+    {
+        return Ok(true);
+    }
+    let Some(id) = payload["event_id"].as_str() else {
+        return Ok(true);
+    };
+    use crate::telegram_receipts::ReceiptKey;
+    let id = id.to_owned();
+    if !id.valid() {
+        return Ok(true);
+    }
+    let Ok(slot) = tx.try_reserve() else {
+        return Ok(false);
+    };
+    if receipts.claim(id, crate::telegram_receipts::now()?)? {
+        slot.send(event.clone());
+    }
+    Ok(true)
 }
 
-async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack, app: String, bot: String) {
-    let (tx, mut rx) = mpsc::channel::<SlackEvent>(64);
+async fn slack_forever(
+    name: String,
+    mut rt: Runtime,
+    cfg: Slack,
+    app: String,
+    bot: String,
+    mut receipts: SlackReceipts,
+) {
+    let (tx, mut rx) = mpsc::channel::<Value>(64);
     let http = rt.http.clone();
     let connection = async {
         use crate::reconnect::{
@@ -577,7 +706,10 @@ async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack, app: String, b
         let mut backoff = RECONNECT_INITIAL_BACKOFF;
         loop {
             let started = std::time::Instant::now();
-            if slack_connection(&http, &app, &tx).await.is_err() {
+            if slack_connection(&http, &app, &cfg, &mut receipts, &tx)
+                .await
+                .is_err()
+            {
                 eprintln!("{name}: Slack transport disconnected");
             }
             if started.elapsed() >= RECONNECT_STABLE_AFTER {
@@ -588,26 +720,13 @@ async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack, app: String, b
         }
     };
     let worker = async {
-        let mut seen = VecDeque::<String>::new();
         while let Some(event) = rx.recv().await {
-            if seen.contains(&event.id) {
-                continue;
-            }
-            if seen.len() == 2048 {
-                seen.pop_front();
-            }
-            seen.push_back(event.id);
-            let Some((channel, sender, root, text)) = slack_ingress(&event.payload) else {
+            let Some((channel, sender, root, text)) = slack_ingress(&event) else {
                 continue;
             };
-            if !cfg.allowed_users.iter().any(|u| u == sender) {
-                continue;
-            }
-            let is_dm = event.payload["channel_type"] == "im";
-            if !is_dm && !cfg.allowed_channels.iter().any(|c| c == channel) {
-                continue;
-            }
             let route = Route::Slack {
+                sender,
+                private: event["channel_type"] == "im",
                 token: &bot,
                 channel,
                 root,
@@ -639,13 +758,32 @@ async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack, app: String, b
     tokio::join!(connection, worker);
 }
 
-async fn slack_connection(http: &Client, app: &str, tx: &mpsc::Sender<SlackEvent>) -> Result<()> {
+fn slack_retry_after(header: Option<&reqwest::header::HeaderValue>) -> Duration {
+    let seconds = header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1);
+    Duration::from_secs(seconds.clamp(1, 3600))
+}
+
+async fn slack_connection(
+    http: &Client,
+    app: &str,
+    cfg: &Slack,
+    receipts: &mut SlackReceipts,
+    tx: &mpsc::Sender<Value>,
+) -> Result<()> {
     let response = http
         .post("https://slack.com/api/apps.connections.open")
         .bearer_auth(app)
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("cannot open Slack Socket Mode"))?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let delay = slack_retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
+        sleep(delay).await;
+        anyhow::bail!("Slack connection was rate limited");
+    }
     let doc = api_ok(response).await?;
     let raw = doc["url"].as_str().context("missing Slack socket URL")?;
     let url = reqwest::Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid Slack socket URL"))?;
@@ -656,9 +794,17 @@ async fn slack_connection(http: &Client, app: &str, tx: &mpsc::Sender<SlackEvent
                 .is_some_and(|h| h == "slack.com" || h.ends_with(".slack.com")),
         "unexpected Slack socket endpoint"
     );
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), connect_async(raw)).await??;
+    let limit = Some(256 * 1024);
+    let config = WebSocketConfig::default()
+        .max_frame_size(limit)
+        .max_message_size(limit);
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(15),
+        connect_async_with_config(raw, Some(config), false),
+    )
+    .await??;
     eprintln!("Slack Socket Mode connected");
-    while let Some(frame) = ws.next().await {
+    while let Some(frame) = tokio::time::timeout(Duration::from_secs(90), ws.next()).await? {
         match frame? {
             Message::Text(raw) => {
                 let Ok(env) = serde_json::from_str::<Value>(&raw) else {
@@ -670,25 +816,23 @@ async fn slack_connection(http: &Client, app: &str, tx: &mpsc::Sender<SlackEvent
                 let Some(id) = env["envelope_id"].as_str() else {
                     continue;
                 };
-                if env["type"] == "events_api" {
-                    let payload = &env["payload"];
-                    if let Some(event_id) = payload["event_id"].as_str() {
-                        // Full queue: don't acknowledge; let Slack retry.
-                        if tx
-                            .try_send(SlackEvent {
-                                id: event_id.into(),
-                                payload: payload["event"].clone(),
-                            })
-                            .is_err()
-                        {
-                            continue;
-                        }
-                    }
+                if env["type"] == "events_api"
+                    && !tokio::task::block_in_place(|| {
+                        queue_slack(&env["payload"], cfg, receipts, tx)
+                    })?
+                {
+                    continue;
                 }
-                ws.send(Message::Text(json!({"envelope_id":id}).to_string().into()))
-                    .await?;
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    ws.send(Message::Text(json!({"envelope_id":id}).to_string().into())),
+                )
+                .await??;
             }
-            Message::Ping(bytes) => ws.send(Message::Pong(bytes)).await?,
+            Message::Ping(bytes) => {
+                tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Pong(bytes)))
+                    .await??
+            }
             Message::Close(_) => return Ok(()),
             _ => {}
         }
@@ -727,5 +871,106 @@ mod slack_profile_tests {
             assert!(!error.contains("xapp-"));
             assert!(!error.contains("xoxb-"));
         }
+    }
+}
+
+#[cfg(test)]
+mod chat_acceptance {
+    use super::*;
+
+    #[test]
+    fn slack_filters_before_claim_and_replays_after_restart_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Slack {
+            app_token_env: "APP".into(),
+            bot_token_env: "BOT".into(),
+            allowed_users: vec!["U1".into()],
+            allowed_channels: vec!["C1".into()],
+        };
+        let event = |id, user, channel| json!({"event_id":id,"event":{"type":"app_mention","channel":channel,"user":user,"ts":"1.2","text":"hi"}});
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut receipts = SlackReceipts::for_slack(dir.path(), "one").unwrap();
+        for payload in [event("Ev1", "U2", "C1"), event("Ev1", "U1", "C2")] {
+            assert!(queue_slack(&payload, &cfg, &mut receipts, &tx).unwrap());
+            assert!(rx.try_recv().is_err());
+        }
+        let first = event("Ev1", "U1", "C1");
+        assert!(queue_slack(&first, &cfg, &mut receipts, &tx).unwrap());
+        let next = event("Ev2", "U1", "C1");
+        assert!(!queue_slack(&next, &cfg, &mut receipts, &tx).unwrap());
+        assert_eq!(rx.try_recv().unwrap()["ts"], "1.2");
+        drop(receipts);
+        let mut receipts = SlackReceipts::for_slack(dir.path(), "one").unwrap();
+        assert!(queue_slack(&first, &cfg, &mut receipts, &tx).unwrap());
+        assert!(rx.try_recv().is_err());
+        assert!(queue_slack(&next, &cfg, &mut receipts, &tx).unwrap());
+        assert!(rx.try_recv().is_ok());
+        let mut isolated = SlackReceipts::for_slack(dir.path(), "two").unwrap();
+        assert!(queue_slack(&first, &cfg, &mut isolated, &tx).unwrap());
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn slack_connection_honors_bounded_retry_after() {
+        use reqwest::header::HeaderValue;
+        for (value, seconds) in [("27", 27), ("100000", 3600), ("bad", 1)] {
+            assert_eq!(
+                slack_retry_after(Some(&HeaderValue::from_static(value))),
+                Duration::from_secs(seconds)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn new_chat_history_and_denials_do_not_invoke_the_provider() {
+        let mut cfg: Config = toml::from_str(crate::EXAMPLE).unwrap();
+        let (name, profile) = cfg.profiles.pop_first().unwrap();
+        let mut runtime = Runtime {
+            provider: cfg.providers.remove(&profile.provider).unwrap(),
+            name,
+            profile,
+            http: Client::new(),
+            settings: "/unused/settings.toml".into(),
+            sessions: HashMap::new(),
+        };
+        runtime.sessions.insert(
+            "one".into(),
+            Session {
+                current: vec![("private question".into(), "private answer".into())],
+                previous: vec![],
+            },
+        );
+        let route = Route::Telegram {
+            sender: 1,
+            chat: 1,
+            token: "fixture",
+            draft: 1,
+        };
+        runtime.reply("one".into(), "/new", &route).await.unwrap();
+        assert!(runtime.sessions["one"].current.is_empty());
+        assert!(
+            runtime
+                .reply("two".into(), "/history", &route)
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("No previous")
+        );
+        assert!(
+            runtime
+                .reply("one".into(), "/history", &route)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains("private answer")
+        );
+        assert!(
+            runtime
+                .reply("one".into(), "/terminal list", &route)
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("Denied")
+        );
     }
 }

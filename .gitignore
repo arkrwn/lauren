@@ -6,3 +6,5 @@
 *.vault.lock
 
 .lauren-telegram-*
+.lauren-slack-*
+.lauren-actions-*

@@ -279,6 +279,7 @@ mod tests {
             slack: None,
             telegram: None,
             hooks: Default::default(),
+            permissions: Default::default(),
         };
         let (url, body) = request_parts(&provider, &profile, &vec![], "hello").unwrap();
         assert_eq!(url.path(), "/api/v1/chat/completions");

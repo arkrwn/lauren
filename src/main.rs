@@ -1,3 +1,4 @@
+mod actions;
 mod daemon;
 mod reconnect;
 #[cfg(feature = "tui")]
