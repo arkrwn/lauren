@@ -156,6 +156,4 @@ update can be replayed; do not connect a production bot.
 
 The initial development baseline is `0.0.1`. Subsequent releases follow
 [Semantic Versioning](https://semver.org/); `1.0.0` marks a stable public
-interface. Lauren is licensed under [Apache-2.0](LICENSE). Retained upstream
-notices are in [NOTICE-MOLTIS](NOTICE-MOLTIS). The Slack reconnect backoff
-module was adapted from Moltis at commit `8a12400d`.
+interface. Lauren is licensed under [Apache-2.0](LICENSE). Third-party notices are in [ATTRIBUTION.md](ATTRIBUTION.md).

@@ -38,6 +38,8 @@ jobs:
           cargo +stable check --locked --no-default-features
       - name: Installer fixture
         run: sh tests/install.sh
+      - name: Release archive fixture
+        run: sh tests/package.sh target/debug/lauren
   required:
     name: CI required
     needs: [check]
