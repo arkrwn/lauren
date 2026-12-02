@@ -7,7 +7,7 @@ independent profiles, each with its own model, persona and chat bindings.
 Configure it with TOML, a CLI, or a terminal settings menu. No web dashboard is
 required.
 
-**0.0.5** is a trial release for Slack and Telegram, not a production release.
+This repository contains the **0.0.6** development candidate for Slack and Telegram, not a production release.
 Use a separate test bot and a private test channel.
 
 ## Install for a trial
@@ -18,11 +18,11 @@ or root access is needed to install a binary. The installer verifies the
 archive SHA-256 checksum and defaults to `~/.local/bin`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/arkrwn/lauren/v0.0.5/install.sh | sh -s -- v0.0.5
+curl -fsSL https://raw.githubusercontent.com/arkrwn/lauren/v0.0.3/install.sh | sh -s -- v0.0.3
 ```
 
 To review before executing, download the same tagged script to a file and
-run `sh install.sh v0.0.5`. Binary checksum verification does not replace
+run `sh install.sh v0.0.3`. Binary checksum verification does not replace
 reviewing the installer or trusting the release publisher.
 
 - [Full trial guide](docs/TRIAL.md): configure a custom provider, connect a
@@ -30,6 +30,13 @@ reviewing the installer or trusting the release publisher.
 - [Development guide](docs/DEVELOPMENT.md): build, run local tests, and package releases.
 
 ## Quick start
+
+To try the development candidate with the setup wizard before a binary is published:
+
+```sh
+cargo install --git https://github.com/arkrwn/lauren --branch v0.0.6 --locked --force
+lauren setup
+```
 
 Install a current stable Rust toolchain, then:
 
