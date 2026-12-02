@@ -1,8 +1,5 @@
 name: Trial packages
 on:
-  push:
-    branches: [main]
-    paths: [Cargo.toml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +7,23 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  gate:
+    if: github.ref == 'refs/heads/main' && github.actor == 'arkrwn'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT_SHA: ${{ github.sha }}
+    steps:
+      - name: Require a successful CI run on this exact main commit
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$COMMIT_SHA&branch=main&event=push" |
+            jq -e '.workflow_runs | sort_by(.run_number, .run_attempt) | last | .conclusion == "success"'
   package:
+    needs: gate
     if: github.ref == 'refs/heads/main'
     strategy:
       matrix:
