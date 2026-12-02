@@ -297,3 +297,35 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
     server.shutdown()
 
 print("Ratatui setup, catalog paging/retry/cancel/timeout, vault rotation, manual fallback and daemon startup passed")
+
+# Verify the Ratatui WhatsApp fields round-trip and unpaired startup fails
+# locally. Keep the HTTP fixture closed for this block.
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(os.environ)
+    env.pop("LAUREN_VAULT_PASSWORD_FILE", None)
+    with setup(tmp, env) as term:
+        term.key(b"\x1b[18~" * 4)  # Custom OpenAI preset with a loopback endpoint.
+        term.key(b"\t" * 3 + b"\r")
+        term.paste("synthetic-model")
+        term.key(b"\t" * 12)
+        term.paste(passphrase)
+        term.key(b"\t")
+        term.paste(passphrase)
+        term.key(b"\t \t")
+        term.paste("15550102222")
+        term.key(b"\t")
+        term.paste("15550101111")
+        term.save_exit()
+    config = pathlib.Path(tmp, "lauren.toml").read_text()
+    assert 'account = "15550102222"' in config
+    assert 'allowed_users = ["15550101111"]' in config
+    unlock = pathlib.Path(tmp, "unlock")
+    unlock.touch(mode=0o600)
+    unlock.write_text(passphrase)
+    env["LAUREN_VAULT_PASSWORD_FILE"] = str(unlock)
+    unpaired = subprocess.run([binary, "run"], cwd=tmp, env=env, capture_output=True, timeout=8)
+    assert unpaired.returncode != 0
+    assert b"pair the configured test handset" in unpaired.stderr
+    assert_redacted(unpaired.stdout + unpaired.stderr)
+
+print("Ratatui WhatsApp settings and unpaired startup guard passed")

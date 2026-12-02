@@ -6,6 +6,7 @@ mod reconnect;
 mod setup;
 mod telegram_poll;
 mod telegram_receipts;
+mod whatsapp;
 
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Config;
@@ -21,11 +22,12 @@ const EXAMPLE: &str = include_str!("../lauren.example.toml");
 fn summary(config: &Config) {
     for (name, p) in &config.profiles {
         println!(
-            "{name}: {} / {} (Slack: {}, Telegram: {}, System One: {})",
+            "{name}: {} / {} (Slack: {}, Telegram: {}, WhatsApp: {}, System One: {})",
             p.provider,
             p.model,
             p.slack.is_some(),
             p.telegram.is_some(),
+            p.whatsapp.is_some(),
             p.hooks.system_one.as_ref().is_some_and(|s| s.enabled)
         );
     }
@@ -192,6 +194,33 @@ async fn main() -> Result<()> {
     if command == "ask" {
         return ask(args).await;
     }
+    if command == "whatsapp-pair" {
+        let profile = args
+            .next()
+            .and_then(|v| v.into_string().ok())
+            .context("profile required")?;
+        let path = args
+            .next()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("lauren.toml"))
+            .canonicalize()?;
+        ensure!(
+            args.next().is_none(),
+            "usage: lauren whatsapp-pair PROFILE [settings.toml]"
+        );
+        let settings = Config::load(&path)?;
+        let config = settings
+            .profiles
+            .get(&profile)
+            .and_then(|p| p.whatsapp.as_ref())
+            .context("configure WhatsApp for this profile first")?;
+        return whatsapp::pair(
+            path.parent().context("missing settings directory")?,
+            &profile,
+            config,
+        )
+        .await;
+    }
     if command == "vault" {
         return vault_admin(args);
     }
@@ -233,7 +262,7 @@ async fn main() -> Result<()> {
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
             println!(
-                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|state|version> [settings.toml]"
+                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|state|whatsapp-pair|version> [settings.toml]"
             )
         }
         _ => bail!("unknown command; run lauren help"),

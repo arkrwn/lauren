@@ -343,6 +343,7 @@ mod tests {
             stream_replies: false,
             slack: None,
             telegram: None,
+            whatsapp: None,
             hooks: Default::default(),
             permissions: Default::default(),
         };

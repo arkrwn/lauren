@@ -1,0 +1,447 @@
+mod queue;
+
+use crate::daemon::{Route, Runtime};
+use anyhow::{Context, Result, bail, ensure};
+use lauren::config::WhatsApp;
+use queue::{Queue, Turn};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{IsTerminal, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+use whatsapp_rust::{
+    pair_code::PairCodeOptions, prelude::*, store::DeviceStore, waproto::whatsapp::Message,
+};
+
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+pub struct Account {
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl Account {
+    pub fn open(parent: &Path, profile: &str, cfg: &WhatsApp) -> Result<Self> {
+        let directory = parent.join(format!(".lauren-whatsapp-{profile}-{}", cfg.account));
+        match fs::DirBuilder::new().mode(0o700).create(&directory) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+        let meta = fs::symlink_metadata(&directory)?;
+        ensure!(
+            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+            "WhatsApp state requires a private directory"
+        );
+        for entry in fs::read_dir(&directory)? {
+            ensure!(
+                entry?.file_type()?.is_file(),
+                "unexpected non-file in WhatsApp state"
+            );
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(directory.join("account.lock"))?;
+        lock.try_lock()
+            .context("WhatsApp account is already in use")?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    fn state_file(&self, name: &str) -> Result<PathBuf> {
+        let path = self.directory.join(name);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(path)
+    }
+
+    pub async fn device_store(&self, cfg: &WhatsApp, must_be_paired: bool) -> Result<SqliteStore> {
+        let path = self.directory.join("device.sqlite");
+        if must_be_paired {
+            ensure!(
+                path.is_file(),
+                "pair the configured test handset with lauren whatsapp-pair first"
+            );
+        }
+        let path = self.state_file("device.sqlite")?;
+        let db = SqliteStore::open(path.to_str().context("invalid device state path")?)
+            .await
+            .map_err(|_| anyhow::anyhow!("cannot open WhatsApp device state"))?;
+        let device = db
+            .load()
+            .await
+            .map_err(|_| anyhow::anyhow!("cannot read WhatsApp linked device"))?;
+        let pn = device.and_then(|d| d.pn);
+        if must_be_paired {
+            ensure!(
+                pn.is_some_and(|id| id.is_pn() && id.user.as_str() == cfg.account),
+                "linked WhatsApp account missing or mismatched; check pairing"
+            );
+        } else {
+            ensure!(pn.is_none(), "device is already paired");
+        }
+        Ok(db)
+    }
+}
+
+pub async fn pair(parent: &Path, profile: &str, cfg: &WhatsApp) -> Result<()> {
+    let tty = OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .context("pairing requires an interactive terminal")?;
+    ensure!(
+        tty.is_terminal(),
+        "pairing requires an interactive terminal"
+    );
+    let account = Account::open(parent, profile, cfg)?;
+    let db = account.device_store(cfg, false).await?;
+    let (status, mut result) = watch::channel(None);
+    let code_status = status.clone();
+    let error_status = status.clone();
+    let expected = cfg.account.clone();
+    let tty = Arc::new(Mutex::new(tty));
+    let bot=Bot::builder().with_backend(db).skip_history_sync()
+        .with_pair_code(PairCodeOptions{phone_number:cfg.account.clone(),..Default::default()})
+        .on_pair_code(move |code,_| {
+            let tty=tty.clone();
+            let status=code_status.clone();
+            async move {
+                let printed=tty.lock().ok().is_some_and(|mut tty| writeln!(tty,"In WhatsApp open Linked devices, select the phone-number option, and enter {code}.").is_ok());
+                if !printed {status.send_replace(Some(false));}
+            }
+        })
+        .on_pair_code_error(move |_,_| {error_status.send_replace(Some(false)); async {}})
+        .on_event_for(&[EventKind::PairSuccess,EventKind::PairError,EventKind::LoggedOut],move |evt,_| {
+            let success=matches!(evt.as_ref(),Event::PairSuccess(e) if e.id.is_pn() && e.id.user.as_str()==expected);
+            status.send_replace(Some(success));
+            async {}
+        })
+        .build().await.map_err(|_| anyhow::anyhow!("could not initialize WhatsApp pairing"))?;
+    let mut handle = bot.spawn();
+    let success = tokio::select! {
+        changed=result.changed() => changed.is_ok() && *result.borrow() == Some(true) ,
+        _=tokio::signal::ctrl_c()=>false,
+        _=tokio::time::sleep(Duration::from_secs(180))=>false,
+        _=&mut handle=>bail!("WhatsApp ended pairing before confirmation"),
+    };
+    let stopped = tokio::time::timeout(Duration::from_secs(10), handle.shutdown()).await;
+    ensure!(
+        matches!(stopped, Ok(report) if report.is_clean()),
+        "WhatsApp device shutdown was unconfirmed"
+    );
+    ensure!(
+        success,
+        "WhatsApp pairing was interrupted, expired or rejected"
+    );
+    account.device_store(cfg, true).await?;
+    println!("WhatsApp device paired for {profile}.");
+    Ok(())
+}
+
+struct Inbox {
+    cfg: WhatsApp,
+    queue: Queue,
+    ready: bool,
+    failed: bool,
+}
+
+impl Inbox {
+    fn next_turn(&mut self, connected: bool, now: i64) -> Result<Option<Turn>> {
+        ensure!(!self.failed, "WhatsApp event processing stopped");
+        if self.ready && connected {
+            self.queue.claim(now)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn on_event(&mut self, event: &Event) -> Result<()> {
+        match event {
+            Event::OfflineSyncCompleted(_) => self.ready = true,
+            Event::Disconnected(_) | Event::OfflineSyncInterrupted(_) => self.ready = false,
+            Event::LoggedOut(_) | Event::PairingQrCode(_) => self.failed = true,
+            Event::Messages(_) => {
+                let observed = now()?;
+                for msg in event.messages() {
+                    let info = &msg.info;
+                    let source = &info.source;
+                    let chat = &source.chat;
+                    if info.is_status_stanza
+                        || info.multicast
+                        || source.is_group
+                        || !(chat.is_pn() || chat.is_lid())
+                    {
+                        continue;
+                    }
+                    if !source.is_from_me && source.sender.to_non_ad() != chat.to_non_ad() {
+                        continue;
+                    }
+                    let alternate = if source.is_from_me {
+                        source.recipient_alt.as_ref()
+                    } else {
+                        source.sender_alt.as_ref()
+                    };
+                    let (pn, lid) = if chat.is_pn() {
+                        (Some(chat), alternate.filter(|v| v.is_lid()))
+                    } else {
+                        (alternate.filter(|v| v.is_pn()), Some(chat))
+                    };
+                    let phone = if let Some(pn) = pn {
+                        if !self
+                            .cfg
+                            .allowed_users
+                            .iter()
+                            .any(|id| id == pn.user.as_str())
+                        {
+                            continue;
+                        }
+                        if let Some(lid) = lid {
+                            self.queue.remember_alias(&lid.user, &pn.user)?;
+                        }
+                        Some(pn.user.to_string())
+                    } else {
+                        self.queue.phone_for(&chat.user)?
+                    };
+                    let stamp = info.timestamp.as_secs();
+                    if let Some(phone) = phone {
+                        self.queue.observe(
+                            &phone,
+                            &info.id,
+                            source.is_from_me,
+                            msg.message.text_content(),
+                            stamp,
+                            observed,
+                        )?;
+                    } else if source.is_from_me
+                        && (observed - 48 * 3600..=observed + 60).contains(&stamp)
+                    {
+                        self.queue.unknown_owner(&info.id, stamp)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Handler(Arc<Mutex<Inbox>>);
+impl Handler {
+    fn lock(&self) -> Result<MutexGuard<'_, Inbox>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("WhatsApp inbox unavailable"))
+    }
+}
+impl EventHandler for Handler {
+    fn interest(&self) -> EventInterest {
+        EventInterest::of(&[
+            EventKind::OfflineSyncCompleted,
+            EventKind::OfflineSyncInterrupted,
+            EventKind::Disconnected,
+            EventKind::LoggedOut,
+            EventKind::PairingQrCode,
+            EventKind::Messages,
+        ])
+    }
+    fn handle_event(&self, evt: Arc<Event>) {
+        if let Ok(mut inbox) = self.lock()
+            && !inbox.failed
+            && inbox.on_event(&evt).is_err()
+        {
+            inbox.failed = true;
+        }
+    }
+}
+
+async fn dispatch(rt: &mut Runtime, handler: &Handler, client: &Client, turn: Turn) -> Result<()> {
+    let jid = format!("{}@s.whatsapp.net", turn.chat);
+    let allowed = || {
+        let inbox = handler.lock()?;
+        Ok(inbox.ready && !inbox.failed && client.is_logged_in() && inbox.queue.current(&turn)?)
+    };
+    let route = Route::WhatsApp {
+        chat: &jid,
+        still_allowed: &allowed,
+    };
+    let reply = match rt
+        .reply(format!("whatsapp:{jid}"), &turn.text, &route)
+        .await
+    {
+        Ok(Some(reply)) if !reply.trim().is_empty() => reply,
+        Ok(_) => return Ok(()),
+        Err(_) => {
+            eprintln!("WhatsApp model turn failed");
+            return Ok(());
+        }
+    };
+    let id = client.generate_message_id();
+    {
+        let inbox = handler.lock()?;
+        if !inbox.ready || inbox.failed || !inbox.queue.record_send(&turn, id.as_str(), now()?)? {
+            return Ok(());
+        }
+    }
+    let request = SendRequest::new(&jid.parse()?, Message::text(reply))
+        .with_options(SendOptions::default().with_message_id(id));
+    if matches!(
+        tokio::time::timeout(Duration::from_secs(30), client.send(request)).await,
+        Ok(Ok(_))
+    ) {
+        handler.lock()?.queue.confirmed(&turn, now()?)?;
+    } else {
+        eprintln!("WhatsApp delivery unconfirmed; turn will not be retried");
+    }
+    Ok(())
+}
+
+pub async fn run(
+    mut rt: Runtime,
+    cfg: WhatsApp,
+    account: Account,
+    db: SqliteStore,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
+    let queue = Queue::open(&account.state_file("turns.sqlite")?, &cfg.allowed_users)?;
+    let handler = Handler(Arc::new(Mutex::new(Inbox {
+        cfg,
+        queue,
+        ready: false,
+        failed: false,
+    })));
+    let bot = Bot::builder()
+        .with_backend(db)
+        .skip_history_sync()
+        .with_event_handler(handler.clone())
+        .build()
+        .await
+        .map_err(|_| anyhow::anyhow!("could not initialize WhatsApp adapter"))?;
+    let client = bot.client();
+    let mut handle = bot.spawn();
+    let worker = async {
+        loop {
+            let turn = handler.lock()?.next_turn(client.is_logged_in(), now()?)?;
+            if let Some(turn) = turn {
+                dispatch(&mut rt, &handler, &client, turn).await?;
+            } else {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    };
+    let result = tokio::select! {
+        result=worker=>result,
+        _=stop.changed()=>Ok(()),
+        _=&mut handle=>return Err(anyhow::anyhow!("WhatsApp connection stopped")),
+    };
+    let stopped = tokio::time::timeout(Duration::from_secs(8), handle.shutdown()).await;
+    ensure!(
+        matches!(stopped, Ok(report) if report.is_clean()),
+        "WhatsApp shutdown was incomplete"
+    );
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whatsapp_rust::{
+        Timestamp,
+        types::{
+            events::{BatchOrigin, InboundMessage, MessageBatch, OfflineSyncCompleted},
+            message::{MessageInfo, MessageSource},
+        },
+    };
+
+    const PEER: &str = "15550101111";
+
+    fn message(id: &str, timestamp: i64, from_me: bool) -> Event {
+        let peer: Jid = format!("{PEER}@s.whatsapp.net").parse().unwrap();
+        let owner: Jid = "15550102222@s.whatsapp.net".parse().unwrap();
+        let info = MessageInfo {
+            source: MessageSource {
+                chat: peer.clone(),
+                sender: if from_me { owner } else { peer },
+                is_from_me: from_me,
+                ..Default::default()
+            },
+            id: id.into(),
+            timestamp: Timestamp::from_secs(timestamp).unwrap(),
+            ..Default::default()
+        };
+        let inbound = InboundMessage::builder()
+            .message(Arc::new(Message::text("fixture")))
+            .info(Arc::new(info))
+            .build();
+        Event::Messages(
+            MessageBatch::builder()
+                .messages(Arc::from([inbound]))
+                .origin(BatchOrigin::OfflineDrain)
+                .build(),
+        )
+    }
+
+    #[test]
+    fn restart_waits_for_manual_outbound_sync_before_releasing_due_turns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("queue");
+        let open = || -> Result<Inbox> {
+            let cfg = WhatsApp {
+                account: "15550102222".into(),
+                allowed_users: vec![PEER.into()],
+            };
+            let queue = Queue::open(&path, &cfg.allowed_users)?;
+            Ok(Inbox {
+                cfg,
+                queue,
+                ready: false,
+                failed: false,
+            })
+        };
+        let start = now()?;
+        let mut first = open()?;
+        first.on_event(&message("incoming", start, false))?;
+        drop(first);
+
+        let mut restarted = open()?;
+        assert!(restarted.next_turn(true, start + 300)?.is_none());
+        restarted.on_event(&message("handset", start + 1, true))?;
+        restarted.on_event(&Event::OfflineSyncCompleted(
+            OfflineSyncCompleted::builder().count(1).build(),
+        ))?;
+        assert!(restarted.next_turn(true, start + 301)?.is_none());
+
+        restarted.on_event(&message("new-incoming", start + 2, false))?;
+        let turn = restarted
+            .next_turn(true, start + 302)?
+            .context("new message due")?;
+        assert_eq!(turn.text, "fixture");
+        assert!(restarted.queue.current(&turn)?);
+        assert!(restarted.queue.record_send(&turn, "bot-id", start + 302)?);
+        restarted.on_event(&message("bot-id", start + 3, true))?;
+        assert!(restarted.queue.current(&turn)?);
+        restarted.on_event(&message("new-handset", start + 4, true))?;
+        assert!(!restarted.queue.current(&turn)?);
+        Ok(())
+    }
+}

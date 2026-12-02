@@ -1,13 +1,13 @@
 # Lauren
 
-**Quick setup:** Run `lauren setup` for the Ratatui wizard. Configure providers, models, Telegram, Slack, and the encrypted vault without editing TOML. See the [interactive setup guide](docs/SETUP.md).
+**Quick setup:** Run `lauren setup` for the Ratatui wizard. Configure providers, models, Telegram, Slack, WhatsApp settings, and the encrypted vault without editing TOML. See the [interactive setup guide](docs/SETUP.md).
 
 A self-hosted personal assistant in Rust. One daemon can host multiple
 independent profiles, each with its own model, persona and chat bindings.
 Configure it with TOML, a CLI, or a terminal settings menu. No web dashboard is
 required.
 
-This repository contains the **0.0.6** development candidate for Slack and Telegram, not a production release.
+The current development build includes Slack, Telegram and the WhatsApp test-handset adapter. See the [readiness gates](docs/V0.1.0-READINESS.md) for owner acceptance.
 Use a separate test bot and a private test channel.
 
 ## Install for a trial
@@ -35,7 +35,7 @@ reviewing the installer or trusting the release publisher.
 To try the development candidate with the setup wizard before a binary is published:
 
 ```sh
-cargo install --git https://github.com/arkrwn/lauren --branch v0.0.6 --locked --force
+cargo install --git https://github.com/arkrwn/lauren --branch main --locked --force
 lauren setup
 ```
 
@@ -130,36 +130,29 @@ numeric user IDs to the profile. Do not run a webhook or another polling process
 for the same test bot. Send a text in a private chat. Replies are ordinary
 messages in that chat, without reply quotes. Groups are not processed.
 
-### Sessions and hooks
+### WhatsApp
 
-Context is bounded and held in memory. Slack keys it by thread and user;
-Telegram keys it by private chat and user. A new Slack thread starts clean;
-send `!new` to reset a conversation explicitly. Restart clears context.
-Use separate bot accounts for independent profiles.
+Use a dedicated test handset. Configure it in Ratatui and run
+`lauren whatsapp-pair PROFILE` to link it. Lauren holds an allowlisted direct
+message for five minutes before invoking the model. A manual handset reply
+observed during that window cancels the turn. See the
+[test-handset procedure](docs/WHATSAPP.md).
 
-The pre-model hook can ignore configured prefixes without calling a model.
-Experimental System One can veto model calls through a trusted decision
-endpoint. Its optional pre-model adapter sends `{model,event,text}` and accepts
-`{"decision":"allow"}`, `deny`, or `review`; only `allow` proceeds. Disabled by
-default. Enabling it sends message text to that service. Custom plugin
-attachment, post-hook actions, and compatibility with specific System One
-implementations are not part of this baseline.
+### Sessions, permissions and profile state
 
-## Current limits
+Conversation history is bounded and held in memory. Use `/new` to reset the
+current session and `/history` to request the preceding session in the same
+chat. The [permissions guide](docs/PERMISSIONS.md) covers the action policy,
+hooks, and manager-reviewed pins.
 
-No shell, external tools, MCP, or cross-profile recall are enabled. Manager
-approvals, scheduled jobs, tiered memory, knowledge, skill evaluation,
-and WhatsApp are follow-up work. Live Talk, STT, and TTS are reserved for
-optional experimental integrations. Keep testing on a separate bot.
+The local operator curates [profile memory, knowledge and reviewed answers](docs/PROFILE-STATE.md).
+Lookups require an explicit chat command scoped to the profile, actor and
+conversation. Voice, STT/TTS and System One are experimental and off by default.
 
-Before starting a Telegram turn, Lauren saves a receipt by bot and update ID
-for 48 hours. The directory containing the resolved settings file must be
-writable and private to the service account. Keep its hidden
-`.lauren-telegram-*` files across restarts, do not edit them while running, and
-run only one poller per bot. Receipts contain IDs and timestamps, not chat
-text or credentials. A crash after a receipt is saved but before a reply is
-sent may leave a message unanswered rather than cause a duplicate reply.
-Use a new message to retry. Slack deduplication is still in memory.
+Slack and Telegram record authorized event IDs before dispatch and retain them
+for 48 hours. Keep the hidden receipt files in a private settings directory
+across restarts. A crash after a receipt is saved can leave a message
+unanswered. Send a new message to retry an unanswered turn.
 
 ## Versions and license
 

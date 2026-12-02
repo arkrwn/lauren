@@ -4,7 +4,9 @@ use crossterm::{
     execute,
 };
 use lauren::{
-    config::{Config, Profile, Protocol, Provider, Slack, Telegram, VaultSettings, endpoint},
+    config::{
+        Config, Profile, Protocol, Provider, Slack, Telegram, VaultSettings, WhatsApp, endpoint,
+    },
     provider,
     vault::Vault,
 };
@@ -23,7 +25,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const LABELS: [&str; 18] = [
+const LABELS: [&str; 21] = [
     "Profile",
     "Provider",
     "Protocol",
@@ -42,6 +44,9 @@ const LABELS: [&str; 18] = [
     "Slack allowed channel IDs",
     "Vault passphrase",
     "Confirm new vault passphrase",
+    "Enable WhatsApp",
+    "WhatsApp handset (international digits)",
+    "WhatsApp allowed numbers",
 ];
 const PRESETS: [(&str, &str, &str); 6] = [
     (
@@ -180,6 +185,18 @@ impl Form {
             self.set(14, s.allowed_users.join(", "));
             self.set(15, s.allowed_channels.join(", "));
         }
+        self.set(
+            18,
+            if profile.whatsapp.is_some() {
+                "on"
+            } else {
+                "off"
+            },
+        );
+        if let Some(w) = profile.whatsapp {
+            self.set(19, w.account);
+            self.set(20, w.allowed_users.join(", "));
+        }
         self.dirty = false;
     }
     fn draft(&self) -> Result<(Config, PendingSecrets)> {
@@ -234,6 +251,7 @@ impl Form {
             stream_replies: false,
             slack: None,
             telegram: None,
+            whatsapp: None,
             hooks: Default::default(),
             permissions: Default::default(),
         });
@@ -304,6 +322,10 @@ impl Form {
         } else {
             None
         };
+        profile.whatsapp = self.on(18).then(|| WhatsApp {
+            account: self.get(19).trim().into(),
+            allowed_users: split(self.get(20)).map(str::to_owned).collect(),
+        });
         cfg.providers.insert(provider_name, provider);
         if self.original.is_none() {
             // The example profile is only a template until the first save.
@@ -487,7 +509,7 @@ impl Form {
         self.dirty = true;
     }
     fn editable(&self) -> bool {
-        !matches!(self.focus, 2 | 7 | 8 | 11)
+        !matches!(self.focus, 2 | 7 | 8 | 11 | 18)
             && (self.focus != 0 || self.original.is_none() || self.selected.is_none())
     }
     fn append(&mut self, text: &str) {
@@ -834,7 +856,7 @@ pub async fn run(path: &Path) -> Result<()> {
             KeyCode::Enter => {
                 app.replace = app.editable();
             }
-            KeyCode::Char(' ') if matches!(app.focus, 2 | 7 | 8 | 11) => {
+            KeyCode::Char(' ') if matches!(app.focus, 2 | 7 | 8 | 11 | 18) => {
                 let i = app.focus;
                 let value = if i == 2 {
                     if app.get(i) == "openai_compatible" {
@@ -904,12 +926,13 @@ pub async fn run(path: &Path) -> Result<()> {
                 let defaults: Config = toml::from_str(crate::EXAMPLE)?;
                 app.set(6, defaults.profiles["personal"].soul.clone());
                 app.selected = None;
-                for i in [0, 1, 4, 5, 10, 14, 15] {
+                for i in [0, 1, 4, 5, 10, 14, 15, 19, 20] {
                     app.set(i, "");
                 }
                 app.set(7, "off");
                 app.set(8, "off");
                 app.set(11, "off");
+                app.set(18, "off");
                 app.preset();
                 app.focus = 0;
                 app.status = "New profile: enter its name and choose a provider.".into();

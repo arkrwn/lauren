@@ -1,6 +1,6 @@
 # Development
 
-Run from a clone of the repository with stable Rust, Cargo, Python 3 and Git.
+Run from a clone of the repository with stable Rust (1.95 or newer), Cargo, Python 3 and Git.
 On macOS, install Xcode Command Line Tools. On Linux, install a C compiler and
 linker for the TLS dependency. Use only fixtures and synthetic credentials for the local test gate.
 
@@ -22,6 +22,8 @@ sh tests/package.sh target/debug/lauren
 - `src/config.rs`: strict TOML and profile-scoped credential resolution.
 - `src/provider.rs`, `src/stream.rs`: provider dialects and SSE decoding.
 - `src/daemon.rs`: channel transport, authorization, and session handling.
+- `src/whatsapp/`: handset pairing and durable pending replies.
+- `src/actions.rs`, `src/profile_state/`: scoped approvals, memory, knowledge, and reviewed answers.
 - `src/delivery.rs`: streaming completion and ambiguous-delivery rules.
 - `src/vault.rs`: encrypted credential storage, update locking, and atomic writes.
 - `tests/`: local fixtures for protocol, CLI, installer, and response routing.

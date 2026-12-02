@@ -207,11 +207,13 @@ pub fn dispatch(
             Err(e) => Err(e.into()),
         }
     };
-    // Denied capabilities and non-managers cannot allocate action state.
-    if !enabled
-        || !matches!(text.split_whitespace().next(), Some("/request" | "/pins"))
-            && !managers.contains(&scope.actor)
-    {
+    let permitted = enabled
+        && match text.split_whitespace().next() {
+            Some("/request" | "/pins") => true,
+            Some("/requests" | "/approve" | "/deny") => managers.contains(&scope.actor),
+            _ => false,
+        };
+    if !permitted {
         return Ok("Denied by this profile's action policy.".into());
     }
     regular_private(&lock_path)?;
