@@ -5,8 +5,27 @@ independent profiles, each with its own model, persona and chat bindings.
 Configure it with TOML, a CLI, or a terminal settings menu. No web dashboard is
 required.
 
-**0.0.2** adds CLI streaming and an optional encrypted vault to the initial
-Slack and Telegram test baseline. This is not a production release. Use a separate test bot and a private test channel.
+**0.0.3** is a trial release for Slack and Telegram, not a production release.
+Use a separate test bot and a private test channel.
+
+## Install for a trial
+
+The [trial packages](https://github.com/arkrwn/lauren/releases/tag/v0.0.3)
+cover macOS and Linux (glibc) on both x86_64 and ARM64. No Rust toolchain
+or root access is needed to install a binary. The installer verifies the
+archive SHA-256 checksum and defaults to `~/.local/bin`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arkrwn/lauren/v0.0.3/install.sh | sh -s -- v0.0.3
+```
+
+To review before executing, download the same tagged script to a file and
+run `sh install.sh v0.0.3`. Binary checksum verification does not replace
+reviewing the installer or trusting the release publisher.
+
+- [Full trial guide](docs/TRIAL.md): configure a custom provider, connect a
+  Slack or Telegram test bot, verify thread/DM behavior, and troubleshoot.
+- [Development guide](docs/DEVELOPMENT.md): build, run local tests, and package releases.
 
 ## Quick start
 
@@ -30,7 +49,8 @@ apply on restart. `VISUAL` or `EDITOR`, if set, should be an executable path.
 Define a provider's endpoint and wire format under `[providers.NAME]`. Select it,
 the exact model ID, and a credential reference under
 `[profiles.NAME]`. Each profile can choose different credentials for the same
-provider. Without the vault, references resolve to environment variables. Do not
+provider. Set `stream_replies = true` under a profile to enable chat previews.
+Without the vault, references resolve to environment variables. Do not
 put key values in TOML or pass them as CLI arguments.
 
 - `openai_compatible` appends `/chat/completions` to the base URL. OpenRouter's
@@ -52,8 +72,10 @@ printf '%s\n' 'Summarize this idea' | lauren ask personal --output jsonl
 Both provider dialects stream over SSE. JSONL writes one record per event:
 `{"type":"delta","text":"..."}`, followed by `{"type":"done"}` on success or
 `{"type":"error"}` and a nonzero exit on a stream failure. Diagnostics go to
-stderr. CLI turns are stateless. This version streams CLI output only; Slack
-and Telegram still send one complete reply.
+stderr. CLI turns are stateless. Slack can edit one threaded preview in place; Telegram uses temporary drafts and
+sends one completed DM. Existing profiles keep buffered delivery unless
+`stream_replies = true`. Failed Slack previews are cleaned up when possible
+and ambiguous sends are not blindly retried.
 
 ### Encrypted vault
 

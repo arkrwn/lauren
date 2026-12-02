@@ -2,7 +2,8 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use lauren::{
     config::{Config, Profile, Provider, Slack, Telegram, credential},
-    provider::{History, answer, decision},
+    delivery::{Final, SlackPreview},
+    provider::{History, answer, decision, stream_answer},
     slack_ingress, slack_payload, telegram_payload, telegram_private,
 };
 use reqwest::Client;
@@ -11,7 +12,11 @@ use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
 };
-use tokio::{sync::mpsc, task::JoinSet, time::sleep};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::sleep,
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 struct Runtime {
@@ -47,7 +52,12 @@ impl Runtime {
         }
         Ok(())
     }
-    async fn reply(&mut self, session: String, text: &str) -> Result<Option<String>> {
+    async fn reply(
+        &mut self,
+        session: String,
+        text: &str,
+        route: &Route<'_>,
+    ) -> Result<Option<String>> {
         let text = text.trim();
         if text.is_empty() || text.len() > 16_384 {
             return Ok(None);
@@ -72,16 +82,57 @@ impl Runtime {
         }
         let empty = Vec::new();
         let history = self.sessions.get(&session).unwrap_or(&empty);
-        let reply = answer(
-            &self.http,
-            &self.name,
-            &self.provider,
-            &self.profile,
-            history,
-            text,
-        )
-        .await?;
-        let safe: String = reply.chars().take(3000).collect();
+        let safe = if self.profile.stream_replies {
+            let (tx, rx) = watch::channel(String::new());
+            let produce = async {
+                let mut reply = String::new();
+                let mut count = 0usize;
+                let result = stream_answer(
+                    &self.http,
+                    &self.name,
+                    &self.provider,
+                    &self.profile,
+                    history,
+                    text,
+                    |delta| {
+                        let remaining = 3000 - count;
+                        if remaining > 0 {
+                            for c in delta.chars().take(remaining) {
+                                reply.push(c);
+                                count += 1;
+                            }
+                            tx.send_replace(reply.clone());
+                        }
+                        Ok(())
+                    },
+                )
+                .await;
+                drop(tx);
+                result.map(|_| reply)
+            };
+            let (result, preview) = tokio::join!(produce, route.previews(&self.http, rx));
+            route
+                .finalize(
+                    &self.http,
+                    preview,
+                    result.as_ref().ok().map(String::as_str),
+                )
+                .await?;
+            result?
+        } else {
+            answer(
+                &self.http,
+                &self.name,
+                &self.provider,
+                &self.profile,
+                history,
+                text,
+            )
+            .await?
+            .chars()
+            .take(3000)
+            .collect()
+        };
         if self.sessions.len() >= 32
             && !self.sessions.contains_key(&session)
             && let Some(old) = self.sessions.keys().next().cloned()
@@ -96,7 +147,7 @@ impl Runtime {
         if history.len() > 4 {
             history.remove(0);
         }
-        Ok(Some(safe))
+        Ok((!self.profile.stream_replies).then_some(safe))
     }
 }
 
@@ -219,7 +270,12 @@ async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
             if !cfg.allowed_users.contains(&sender) {
                 continue;
             }
-            match rt.reply(format!("{chat}:{sender}"), text).await {
+            let route = Route::Telegram {
+                token: &token,
+                chat,
+                draft: id.max(1),
+            };
+            match rt.reply(format!("{chat}:{sender}"), text, &route).await {
                 Ok(Some(reply)) => {
                     if telegram_call(
                         &rt.http,
@@ -237,6 +293,162 @@ async fn telegram_forever(name: String, mut rt: Runtime, cfg: Telegram) {
                 Err(_) => eprintln!("{name}: Telegram turn failed"),
             }
         }
+    }
+}
+
+enum Route<'a> {
+    Slack {
+        token: &'a str,
+        channel: &'a str,
+        root: &'a str,
+    },
+    Telegram {
+        token: &'a str,
+        chat: i64,
+        draft: i64,
+    },
+}
+
+async fn slack_api(http: &Client, token: &str, method: &str, body: Value) -> Result<Value> {
+    let response = http
+        .post(format!("https://slack.com/api/{method}"))
+        .timeout(Duration::from_secs(4))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Slack send status unknown"))?;
+    api_ok(response).await
+}
+
+impl Route<'_> {
+    async fn previews(&self, http: &Client, mut rx: watch::Receiver<String>) -> SlackPreview {
+        let mut slack = SlackPreview::None;
+        while rx.changed().await.is_ok() {
+            // Skip a late preview when a quick response is already complete.
+            if rx.has_changed().is_err() {
+                break;
+            }
+            let text = rx.borrow_and_update().clone();
+            if text.trim().is_empty() {
+                continue;
+            }
+            match self {
+                Self::Slack {
+                    token,
+                    channel,
+                    root,
+                } => {
+                    let labeled = format!("Generating…\n\n{text}");
+                    match &slack {
+                        SlackPreview::None => {
+                            let reply = slack_api(
+                                http,
+                                token,
+                                "chat.postMessage",
+                                slack_payload(channel, root, &labeled),
+                            )
+                            .await;
+                            slack = match reply
+                                .ok()
+                                .and_then(|reply| reply["ts"].as_str().map(str::to_owned))
+                            {
+                                Some(ts) => SlackPreview::Tracked(ts),
+                                None => SlackPreview::Unconfirmed,
+                            };
+                        }
+                        SlackPreview::Tracked(ts) => {
+                            if slack_api(
+                                http,
+                                token,
+                                "chat.update",
+                                json!({"channel":channel,"ts":ts,"text":labeled,"mrkdwn":false}),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        SlackPreview::Unconfirmed => break,
+                    }
+                }
+                Self::Telegram { token, chat, draft } => {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        telegram_call(
+                            http,
+                            token,
+                            "sendMessageDraft",
+                            json!({"chat_id":chat,"draft_id":draft,"text":text}),
+                        ),
+                    )
+                    .await;
+                    if !matches!(result, Ok(Ok(_))) {
+                        break;
+                    }
+                }
+            }
+            sleep(Duration::from_millis(1000)).await;
+        }
+        slack
+    }
+
+    async fn finalize(
+        &self,
+        http: &Client,
+        preview: SlackPreview,
+        text: Option<&str>,
+    ) -> Result<()> {
+        match self {
+            Self::Telegram { token, chat, .. } => {
+                if let Some(text) = text {
+                    telegram_call(http, token, "sendMessage", telegram_payload(*chat, text))
+                        .await?;
+                }
+            }
+            Self::Slack {
+                token,
+                channel,
+                root,
+            } => {
+                let unknown = matches!(preview, SlackPreview::Unconfirmed);
+                match preview.finish(text.is_some()) {
+                    Final::Post => {
+                        slack_api(
+                            http,
+                            token,
+                            "chat.postMessage",
+                            slack_payload(channel, root, text.unwrap_or_default()),
+                        )
+                        .await?;
+                    }
+                    Final::Update(ts) => {
+                        slack_api(
+                            http,
+                            token,
+                            "chat.update",
+                            json!({"channel":channel,"ts":ts,"text":text,"mrkdwn":false}),
+                        )
+                        .await?;
+                    }
+                    Final::Delete(ts) => {
+                        slack_api(
+                            http,
+                            token,
+                            "chat.delete",
+                            json!({"channel":channel,"ts":ts}),
+                        )
+                        .await?;
+                    }
+                    Final::None if unknown => {
+                        anyhow::bail!("Slack preview creation unconfirmed; not reposting")
+                    }
+                    Final::None => {}
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -291,7 +503,15 @@ async fn slack_forever(name: String, mut rt: Runtime, cfg: Slack) {
             if !is_dm && !cfg.allowed_channels.iter().any(|c| c == channel) {
                 continue;
             }
-            match rt.reply(format!("{channel}:{root}:{sender}"), text).await {
+            let route = Route::Slack {
+                token: &bot,
+                channel,
+                root,
+            };
+            match rt
+                .reply(format!("{channel}:{root}:{sender}"), text, &route)
+                .await
+            {
                 Ok(Some(reply)) => {
                     let result = rt
                         .http

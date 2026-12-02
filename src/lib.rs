@@ -97,5 +97,6 @@ mod delivery_tests {
     }
 }
 
+pub mod delivery;
 pub mod stream;
 pub mod vault;

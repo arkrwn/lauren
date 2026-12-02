@@ -126,9 +126,15 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         {
             bail!("turn denied by profile decision hook");
         }
-        lauren::provider::stream_answer(&client, &name, provider, profile, prompt.trim(), |text| {
-            emit("delta", text)
-        })
+        lauren::provider::stream_answer(
+            &client,
+            &name,
+            provider,
+            profile,
+            &Vec::new(),
+            prompt.trim(),
+            |text| emit("delta", text),
+        )
         .await
     }
     .await;
