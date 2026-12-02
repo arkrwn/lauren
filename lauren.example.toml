@@ -1,3 +1,7 @@
+# Optional: use encrypted credentials for all configured profiles.
+# [vault]
+# path = "secrets.vault"
+
 [providers.openrouter]
 protocol = "openai_compatible"
 base_url = "https://openrouter.ai/api/v1"

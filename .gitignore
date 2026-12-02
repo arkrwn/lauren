@@ -2,3 +2,5 @@
 /lauren.toml
 /.env
 /.env.*
+*.vault
+*.vault.lock

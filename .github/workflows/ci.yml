@@ -29,3 +29,7 @@ jobs:
           cargo +stable run --locked -- version
           cargo +stable run --locked -- init "$RUNNER_TEMP/lauren.toml"
           cargo +stable run --locked -- check "$RUNNER_TEMP/lauren.toml"
+      - name: Streaming CLI fixture
+        run: |
+          cargo +stable build --locked
+          python3 tests/stream_cli.py target/debug/lauren

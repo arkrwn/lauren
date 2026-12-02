@@ -1,4 +1,4 @@
-use crate::config::{Profile, Protocol, Provider, endpoint, secret};
+use crate::config::{Profile, Protocol, Provider, credential, endpoint};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::{Value, json};
@@ -42,20 +42,33 @@ fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<String>) -
     };
     match (protocol, key) {
         (Protocol::OpenaiCompatible, Some(key)) => builder.bearer_auth(key),
-        (Protocol::AnthropicCompatible, Some(key)) => builder.header("x-api-key", key),
+        (Protocol::AnthropicCompatible, Some(key)) => {
+            match reqwest::header::HeaderValue::from_str(&key) {
+                Ok(mut header) => {
+                    header.set_sensitive(true);
+                    builder.header("x-api-key", header)
+                }
+                Err(_) => builder.header("x-api-key", key),
+            }
+        }
         (_, None) => builder,
     }
 }
 
 pub async fn answer(
     client: &Client,
+    profile_name: &str,
     provider: &Provider,
     profile: &Profile,
     history: &History,
     prompt: &str,
 ) -> Result<String> {
     let (url, body) = request_parts(provider, profile, history, prompt)?;
-    let key = profile.api_key_env.as_deref().map(secret).transpose()?;
+    let key = profile
+        .api_key_env
+        .as_deref()
+        .map(|name| credential(profile_name, name))
+        .transpose()?;
     let res = authorize(client.post(url).json(&body), provider.protocol, key)
         .send()
         .await
@@ -84,13 +97,14 @@ pub async fn answer(
 /// Experimental external policy can veto a turn, never grant permissions.
 pub async fn decision(
     client: &Client,
+    profile_name: &str,
     settings: &crate::config::SystemOne,
     prompt: &str,
 ) -> Result<bool> {
     if !settings.enabled {
         return Ok(true);
     }
-    let key = secret(&settings.token_env)?;
+    let key = credential(profile_name, &settings.token_env)?;
     let response = client
         .post(endpoint(&settings.endpoint)?)
         .bearer_auth(key)
@@ -108,6 +122,72 @@ pub async fn decision(
         Some("deny" | "review") => Ok(false),
         _ => anyhow::bail!("unknown decision; defaulting to deny"),
     }
+}
+
+pub async fn stream_answer(
+    client: &Client,
+    profile_name: &str,
+    provider: &Provider,
+    profile: &Profile,
+    prompt: &str,
+    mut delta: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    use crate::stream::{Decoder, Frame};
+    use futures_util::StreamExt;
+    let (url, mut body) = request_parts(provider, profile, &Vec::new(), prompt)?;
+    body["stream"] = json!(true);
+    let key = profile
+        .api_key_env
+        .as_deref()
+        .map(|name| credential(profile_name, name))
+        .transpose()?;
+    let response = authorize(client.post(url).json(&body), provider.protocol, key)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("provider connection failed"))?;
+    ensure!(
+        response.status().is_success(),
+        "provider returned {}",
+        response.status()
+    );
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    ensure!(
+        mime.split(';')
+            .next()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream")),
+        "provider did not return an SSE stream"
+    );
+    let mut frames = response.bytes_stream();
+    let mut decoder = match provider.protocol {
+        Protocol::OpenaiCompatible => Decoder::openai(),
+        Protocol::AnthropicCompatible => Decoder::anthropic(),
+    };
+    let mut output_bytes = 0usize;
+    while let Some(chunk) = frames.next().await {
+        for frame in
+            decoder.push(&chunk.map_err(|_| anyhow::anyhow!("provider stream interrupted"))?)?
+        {
+            match frame {
+                Frame::Delta(text) => {
+                    output_bytes += text.len();
+                    ensure!(
+                        output_bytes <= 1024 * 1024,
+                        "provider output limit exceeded"
+                    );
+                    delta(&text)?;
+                }
+                Frame::Done => {
+                    ensure!(output_bytes > 0, "provider returned no text");
+                    return Ok(());
+                }
+            }
+        }
+    }
+    anyhow::bail!("provider stream ended before completion")
 }
 
 #[cfg(test)]

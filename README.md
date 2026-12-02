@@ -5,8 +5,8 @@ independent profiles, each with its own model, persona and chat bindings.
 Configure it with TOML, a CLI, or a terminal settings menu. No web dashboard is
 required.
 
-**0.0.1** is the initial Slack and Telegram test baseline, not a production
-release. Use a separate test bot and a private test channel.
+**0.0.2** adds CLI streaming and an optional encrypted vault to the initial
+Slack and Telegram test baseline. This is not a production release. Use a separate test bot and a private test channel.
 
 ## Quick start
 
@@ -28,9 +28,10 @@ apply on restart. `VISUAL` or `EDITOR`, if set, should be an executable path.
 ### Providers
 
 Define a provider's endpoint and wire format under `[providers.NAME]`. Select it,
-the exact model ID, and an environment-variable reference to its API key under
+the exact model ID, and a credential reference under
 `[profiles.NAME]`. Each profile can choose different credentials for the same
-provider. Do not put keys in TOML or pass them as CLI arguments.
+provider. Without the vault, references resolve to environment variables. Do not
+put key values in TOML or pass them as CLI arguments.
 
 - `openai_compatible` appends `/chat/completions` to the base URL. OpenRouter's
   base URL is `https://openrouter.ai/api/v1`.
@@ -40,6 +41,47 @@ provider. Do not put keys in TOML or pass them as CLI arguments.
 
 HTTPS is required except for loopback. Only use a trusted endpoint: it receives
 the selected credential, persona, and conversation context.
+
+### Streaming CLI
+
+```sh
+printf '%s\n' 'Summarize this idea' | lauren ask personal --output text
+printf '%s\n' 'Summarize this idea' | lauren ask personal --output jsonl
+```
+
+Both provider dialects stream over SSE. JSONL writes one record per event:
+`{"type":"delta","text":"..."}`, followed by `{"type":"done"}` on success or
+`{"type":"error"}` and a nonzero exit on a stream failure. Diagnostics go to
+stderr. CLI turns are stateless. This version streams CLI output only; Slack
+and Telegram still send one complete reply.
+
+### Encrypted vault
+
+Enable this in the TOML, in a directory accessible only to the daemon account:
+
+```toml
+[vault]
+path = "secrets.vault"
+```
+
+Then add entries using their existing config reference names. The command
+prompts without echoing the secret.
+
+```sh
+lauren vault set personal LAUREN_PERSONAL_API_KEY
+lauren vault set personal LAUREN_SLACK_BOT_TOKEN
+lauren vault remove personal UNUSED_KEY
+```
+
+When enabled, every configured credential resolves from the vault by profile
+and reference. Missing entries do not fall back to environment variables.
+The vault uses ChaCha20-Poly1305 with a randomly salted PBKDF2-HMAC-SHA256 key.
+Use a strong unique passphrase. For unattended start, set
+`LAUREN_VAULT_PASSWORD_FILE` to a file owned by the service account with mode
+`0600`, preferably provided by the service manager at runtime. Keep the unlock
+file and encrypted backups separate. Restart Lauren after rotating entries.
+Secrets are available in the daemon's memory while it runs; the vault does not
+protect against a compromised host or configured provider.
 
 ### Slack
 
@@ -75,9 +117,8 @@ implementations are not part of this baseline.
 
 ## Current limits
 
-Text replies are non-streaming. No shell, external tools, MCP, or cross-profile
-recall are enabled. Durable delivery deduplication, an encrypted vault,
-manager approvals, scheduled jobs, tiered memory, knowledge, skill evaluation,
+No shell, external tools, MCP, or cross-profile recall are enabled. Durable
+delivery deduplication, manager approvals, scheduled jobs, tiered memory, knowledge, skill evaluation,
 and WhatsApp are follow-up work. Live Talk, STT, and TTS are reserved for
 optional experimental integrations. After a restart, an unconfirmed inbound
 update can be replayed; do not connect a production bot.
