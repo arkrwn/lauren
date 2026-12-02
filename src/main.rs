@@ -2,6 +2,7 @@ mod daemon;
 mod reconnect;
 #[cfg(feature = "tui")]
 mod setup;
+mod telegram_poll;
 
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Config;

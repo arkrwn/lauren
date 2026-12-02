@@ -1,0 +1,140 @@
+use serde_json::Value;
+use std::time::Duration;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Throttled(Option<Duration>),
+    Conflict,
+    InvalidCredentials,
+    Malformed,
+    Transient,
+}
+
+pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RETRY_SECONDS: u64 = 24 * 60 * 60;
+
+pub fn parse(status: u16, retry_header: Option<&str>, body: &[u8]) -> Result<Vec<Value>, Failure> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(Failure::Malformed);
+    }
+    let doc = serde_json::from_slice::<Value>(body).ok();
+    let application_status = doc
+        .as_ref()
+        .filter(|v| v["ok"] == false)
+        .and_then(|v| v["error_code"].as_u64())
+        .and_then(|v| u16::try_from(v).ok());
+    match if (200..300).contains(&status) {
+        application_status.unwrap_or(status)
+    } else {
+        status
+    } {
+        429 | 503 => {
+            let head = retry_header
+                .and_then(|h| h.parse::<u64>().ok())
+                .filter(|&v| v > 0);
+            let json = doc
+                .as_ref()
+                .and_then(|v| v["parameters"]["retry_after"].as_u64())
+                .filter(|&v| v > 0);
+            let seconds = head
+                .into_iter()
+                .chain(json)
+                .max()
+                .map(|n| n.min(MAX_RETRY_SECONDS));
+            if status == 503 && seconds.is_none() {
+                Err(Failure::Transient)
+            } else {
+                Err(Failure::Throttled(seconds.map(Duration::from_secs)))
+            }
+        }
+        409 => Err(Failure::Conflict),
+        401 | 403 => Err(Failure::InvalidCredentials),
+        200..=299 => match doc {
+            Some(mut response) if response["ok"] == true => match response["result"].take() {
+                Value::Array(updates) => Ok(updates),
+                _ => Err(Failure::Malformed),
+            },
+            Some(response) if response["ok"] == false => Err(Failure::Transient),
+            _ => Err(Failure::Malformed),
+        },
+        _ => Err(Failure::Transient),
+    }
+}
+
+pub fn delay(failure: &Failure, backoff: Duration) -> Duration {
+    let floor = match failure {
+        Failure::Throttled(Some(retry)) => *retry,
+        Failure::Conflict | Failure::InvalidCredentials => Duration::from_secs(30),
+        _ => Duration::ZERO,
+    };
+    floor.max(backoff)
+}
+
+impl Failure {
+    pub fn summary(&self) -> &'static str {
+        match self {
+            Self::Throttled(_) => "rate limited",
+            Self::Conflict => "polling conflict; check for another poller or an active webhook",
+            Self::InvalidCredentials => "bot credentials rejected",
+            Self::Malformed => "invalid polling response",
+            Self::Transient => "polling transport unavailable",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumes_explicit_update_arrays_only() {
+        assert_eq!(parse(200, None, br#"{"ok":true,"result":[]}"#), Ok(vec![]));
+        assert_eq!(
+            parse(200, None, br#"{"ok":true,"result":null}"#),
+            Err(Failure::Malformed)
+        );
+        assert_eq!(parse(200, None, b"not json"), Err(Failure::Malformed));
+    }
+
+    #[test]
+    fn respects_body_and_header_rate_limits_without_tight_retries() {
+        let blocked = parse(
+            429,
+            Some("20"),
+            br#"{"ok":false,"error_code":429,"parameters":{"retry_after":40}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(blocked, Failure::Throttled(Some(Duration::from_secs(40))));
+        assert_eq!(
+            delay(&blocked, Duration::from_secs(2)),
+            Duration::from_secs(40)
+        );
+        assert_eq!(
+            parse(
+                200,
+                None,
+                br#"{"ok":false,"error_code":429,"parameters":{"retry_after":17}}"#
+            ),
+            Err(Failure::Throttled(Some(Duration::from_secs(17))))
+        );
+        assert_eq!(parse(429, Some("0"), b""), Err(Failure::Throttled(None)));
+    }
+
+    #[test]
+    fn backs_off_for_conflicts_without_logging_remote_content() {
+        assert_eq!(
+            parse(409, None, br#"{"description":"untrusted string"}"#),
+            Err(Failure::Conflict)
+        );
+        assert_eq!(parse(403, None, b""), Err(Failure::InvalidCredentials));
+        assert_eq!(parse(502, None, b"upstream error"), Err(Failure::Transient));
+        assert_eq!(
+            delay(&Failure::Conflict, Duration::from_secs(2)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            delay(&Failure::Transient, Duration::from_secs(60)),
+            Duration::from_secs(60)
+        );
+    }
+}
