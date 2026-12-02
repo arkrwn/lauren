@@ -1,0 +1,46 @@
+name: Keep the three newest version branches
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: lauren-prune-version-branches
+  cancel-in-progress: false
+jobs:
+  prune:
+    if: github.repository == 'arkrwn/lauren' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Delete only older version branches already merged to main
+        shell: bash
+        env:
+          CHECKED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
+          if [[ "$(git rev-parse refs/remotes/origin/main)" != "$CHECKED_SHA" ]]; then
+            echo 'A newer main commit exists; wait for its CI.'
+            exit 0
+          fi
+          git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin |
+            awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -Vr | tail -n +4 |
+          while IFS= read -r branch; do
+            remote_ref="refs/heads/$branch"
+            tip=$(git rev-parse "refs/remotes/origin/$branch")
+            if git merge-base --is-ancestor "$tip" "$CHECKED_SHA"; then
+              git push --force-with-lease="$remote_ref:$tip" origin ":$remote_ref"
+            else
+              echo "Retaining $branch: not fully merged into main."
+            fi
+          done

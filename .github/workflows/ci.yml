@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
+    name: Check (${{ matrix.os }})
     strategy:
       matrix:
         os: [ubuntu-24.04, macos-latest]
@@ -37,3 +38,13 @@ jobs:
           cargo +stable check --locked --no-default-features
       - name: Installer fixture
         run: sh tests/install.sh
+  required:
+    name: CI required
+    needs: [check]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all platform checks to pass
+        env:
+          MATRIX_RESULT: ${{ needs.check.result }}
+        run: test "$MATRIX_RESULT" = success
