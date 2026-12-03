@@ -1,5 +1,6 @@
 mod pairing;
 mod settings;
+mod tls;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::{BodyExt, Full, Limited};
@@ -30,8 +31,16 @@ struct App {
 pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Result<()> {
     let mut port = PORT;
     let mut file = None;
+    let (mut cert, mut key_file, mut init_cert) = (None, None, false);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--cert") if cert.is_none() => {
+                cert = Some(PathBuf::from(args.next().context("--cert needs a file")?))
+            }
+            Some("--key") if key_file.is_none() => {
+                key_file = Some(PathBuf::from(args.next().context("--key needs a file")?))
+            }
+            Some("--init-cert") if !init_cert => init_cert = true,
             Some("--port") => {
                 port = args
                     .next()
@@ -47,9 +56,6 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             _ => bail!("unknown option; run lauren portal --help"),
         }
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .with_context(|| format!("cannot bind portal to 127.0.0.1:{port}"))?;
     let file = match file {
         Some(file) => file,
         None if setup => {
@@ -66,8 +72,29 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
         file.is_file(),
         "no settings file; use lauren setup or provide --config PATH"
     );
+    let (cert, key_file) = match (cert, key_file) {
+        (Some(cert), Some(key)) if !init_cert => (cert, key),
+        (Some(_), Some(_)) => {
+            bail!("--init-cert generates a local certificate; omit --cert and --key")
+        }
+        (None, None) => tls::ensure_local(&file)?,
+        _ => bail!("--cert and --key must be supplied together"),
+    };
+    let identity = tls::load(&cert, &key_file)?;
+    if init_cert {
+        println!(
+            "Certificate: {}
+SHA-256: {}",
+            cert.display(),
+            identity.sha256
+        );
+        return Ok(());
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .with_context(|| format!("cannot bind portal to 127.0.0.1:{port}"))?;
     let authority = listener.local_addr()?.to_string();
-    let origin = format!("http://{authority}");
+    let origin = format!("https://{authority}");
     let random = SystemRandom::new();
     let token = zeroize::Zeroizing::new(crate::portal::token(&random)?);
     let key = hmac::Key::generate(hmac::HMAC_SHA256, &random)
@@ -84,6 +111,11 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     println!("{}/#{}", app.origin, token.as_str());
     std::io::stdout().flush()?;
     eprintln!("Open the private URL above. Ctrl+C stops the portal. Do not share the URL.");
+    eprintln!(
+        "TLS certificate: {}\nSHA-256: {}",
+        cert.display(),
+        identity.sha256
+    );
     drop(token);
     let jobs = Arc::new(Semaphore::new(32));
     let shutdown = tokio::signal::ctrl_c();
@@ -95,8 +127,12 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
                 let (stream, _) = connection?;
                 if let Ok(slot) = jobs.clone().try_acquire_owned() {
                     let app = app.clone();
+                    let acceptor = identity.acceptor.clone();
                     tokio::spawn(async move {
                         let _slot = slot;
+                        let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)).await else {
+                            return;
+                        };
                         let service = service_fn(move |request| {
                             let app = app.clone();
                             async move { Ok::<_,std::convert::Infallible>(app.handle(request).await) }

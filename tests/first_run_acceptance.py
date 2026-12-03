@@ -1,5 +1,5 @@
 import platform
-import hashlib, http.server, json, os, pathlib, re, shutil, signal, subprocess, sys, threading, time
+import hashlib, http.server, json, os, pathlib, re, shutil, signal, ssl, subprocess, sys, threading, time
 from urllib.request import Request, urlopen
 
 root, source, archive = map(lambda arg: pathlib.Path(arg).resolve(), sys.argv[1:])
@@ -70,16 +70,17 @@ initial = settings.read_bytes()
 portal = subprocess.Popen([str(bin),"setup","--port","0"],cwd=workspace,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 try:
     line=portal.stdout.readline()
-    found=re.search(r"(http://127\.0\.0\.1:\d+)/#([0-9a-f]{64})",line)
+    found=re.search(r"(https://127\.0\.0\.1:\d+)/#([0-9a-f]{64})",line)
     assert found, line
     portal_origin,token=found.groups()
+    context=ssl.create_default_context(cafile=str(home/".lauren/portal-tls/cert.pem"))
     def api(route,data):
         req=Request(portal_origin+"/api/"+route,data=json.dumps(data).encode(),headers={
             "Origin":portal_origin,"Authorization":"Bearer "+token,"Content-Type":"application/json"})
-        with urlopen(req,timeout=10) as result: return json.load(result)
+        with urlopen(req,timeout=10,context=context) as result: return json.load(result)
     def current():
         return api("profile",{"name":"personal"})
-    assert b"Profiles" in urlopen(portal_origin,timeout=5).read()
+    assert b"Profiles" in urlopen(portal_origin,timeout=5,context=context).read()
     p=current()
     assert settings.read_bytes()==initial and p["settings"]["model"]=="openrouter/free"
     api("provider",{"revision":p["revision"],"name":"fixture","provider":{

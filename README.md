@@ -3,7 +3,7 @@
 Lauren is a self-hosted personal assistant written in Rust. One daemon runs
 independent bot profiles with their own provider, model, persona, rules,
 credentials, chat bindings, and state. Start with `lauren setup` to save
-starter files and launch the local settings portal on port 35148. Use
+starter files and launch the local HTTPS settings portal on port 35148. Use
 `lauren chat` for terminal chat and `lauren portal` to manage profiles or
 connect Slack, Telegram, or WhatsApp. TOML remains the source of truth.
 

@@ -6,7 +6,7 @@ Usage: lauren <COMMAND> [OPTIONS]
 
 Start here
   setup           Create missing starter files and start the web portal
-  portal          Manage saved profiles at http://127.0.0.1:35148
+  portal          Manage saved profiles at https://127.0.0.1:35148
   chat            Chat with a saved profile in your terminal
   ask             Send one prompt from stdin; output text or JSON Lines
 
@@ -47,10 +47,10 @@ pub fn show(command: Option<&str>) -> Result<()> {
     let help = match command {
         None | Some("help" | "--help" | "-h") => MAIN,
         Some("portal" | "settings") => {
-            "Usage: lauren portal [--config PATH] [--port PORT]\n\nStart the local profile settings portal. Open the private URL printed in the terminal.\n  --config PATH  Settings file; defaults to the usual Lauren config\n  --port PORT    Listen on 127.0.0.1 only (default: 35148)\nThe messaging gateway is not started. Press Ctrl+C to stop the portal."
+            "Usage: lauren portal [--config PATH] [--port PORT] [--cert PEM --key PEM]\n       lauren portal --init-cert [--config PATH]\n\nStart the local profile settings portal. Open the private URL printed in the terminal.\n  --config PATH  Settings file; defaults to the usual Lauren config\n  --port PORT    Listen on 127.0.0.1 only (default: 35148)\n  --cert/--key    Use a local PEM certificate chain and private key\n  --init-cert     Create or inspect the default local certificate without listening\nHTTPS is always enabled. Without a supplied certificate, Lauren generates a local one.\nThe messaging gateway is not started. Press Ctrl+C to stop the portal."
         }
         Some("setup") => {
-            "Usage: lauren setup [--config PATH] [--port PORT]\n\nCreate a starter profile if needed and start the local settings portal (default port 35148).\nExisting files are not overwritten. Then run lauren chat for a terminal test."
+            "Usage: lauren setup [--config PATH] [--port PORT] [--cert PEM --key PEM]\n\nCreate a starter profile if needed and start the local settings portal (default port 35148).\nExisting files are not overwritten. Then run lauren chat for a terminal test."
         }
         Some("config") => {
             "Usage: lauren config set PROFILE [--provider NAME] [--model ID] [--key-ref NAME] [--config PATH]\n       lauren config vault-init [--config PATH]\n       lauren config unlock-file DEST [--config PATH]\n\nUpdate only the specified fields. Key references name environment or vault entries, not the secret itself. See lauren vault --help."
