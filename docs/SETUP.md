@@ -86,7 +86,14 @@ only ciphertext, never the passphrase, and sends neither to Lauren's server.
 Restore uses the same browser origin, profile, model route and passphrase.
 It restores into the active tab, replacing existing chats only after
 confirmation. Restoration turns off unencrypted tab retention for that profile.
-Delete the archive separately if you no longer want that copy.
+Delete the archive separately if you no longer want that copy. **Download encrypted backup** creates a
+separately encrypted file from the saved snapshot. Keep the file and its
+passphrase somewhere safe. To move it to another browser or installation,
+select the same profile name and model route, choose the backup file, enter
+the original passphrase, and select **Import encrypted backup**. It saves a
+new encrypted local archive; **Restore archive** separately opens the chats.
+Neither the backup file nor its passphrase is uploaded. To replace an archive
+protected by a different passphrase, export or remove that archive first.
 
 In **Activity & handoffs**, the profile that started a task can use **Stop
 task** while it is running. Lauren stops waiting locally and discards any

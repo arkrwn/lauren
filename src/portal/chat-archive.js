@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const pass = $("archive-pass"), repeat = $("archive-repeat"), status = $("archive-status");
+  const pass = $("archive-pass"), repeat = $("archive-repeat"), status = $("archive-status"), file = $("archive-file");
   const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8",{fatal:true});
   const maxArchive = 768 * 1024;
   const prefix = "laurenArchiveV1:";
@@ -17,7 +17,7 @@
     const now = context();
     return panel === "chat" && now?.state === start.state && now.key === start.key && now.route === start.route;
   }
-  function emptyInputs() { pass.value = repeat.value = ""; }
+  function emptyInputs() { pass.value = repeat.value = file.value = ""; }
   function sync() {
     const ctx = context(), identity = ctx ? ctx.key+"\n"+ctx.route : "";
     if (identity !== current) {
@@ -35,6 +35,8 @@
     $("archive-save").disabled = !available || working || pending;
     $("archive-restore").disabled = !available || working || pending || !exists;
     $("archive-delete").disabled = !available || working || !exists;
+    $("archive-export").disabled = !available || working || !exists;
+    $("archive-import").disabled = !available || working || !file.files.length;
   }
   function b64(data) {
     let result = "";
@@ -69,6 +71,19 @@
       finally { plain.fill(0); }
     } catch { throw Error("Could not open this archive. Check the archive passphrase."); }
   }
+  async function seal(ctx,password,data) {
+    const plain = encoder.encode(JSON.stringify(data));
+    try {
+      if (plain.length > maxArchive) throw Error("This snapshot is too large to save.");
+      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await keyFor(password,salt);
+      const cipher = new Uint8Array(await crypto.subtle.encrypt(parameters(ctx,iv),key,plain));
+      return JSON.stringify({version:1,salt:b64(salt),iv:b64(iv),cipher:b64(cipher)});
+    } finally { plain.fill(0); }
+  }
+  function portable(ctx) {
+    return {key:"laurenChatBackupV1:"+ctx.name};
+  }
   function snapshot(ctx) {
     const threads = ctx.state.threads.filter(t=>t.turns.length > 0);
     // Keep the active thread in a bounded archive even when it is older than the six most recent.
@@ -97,21 +112,49 @@
     const original = localStorage.getItem(ctx.key), data = snapshot(ctx);
     if (!data.threads.length) throw Error("Complete a conversation before saving an archive.");
     if (original === null && password !== confirmation) throw Error("Repeat the same archive passphrase.");
-    const plain = encoder.encode(JSON.stringify(data));
-    try {
-      if (plain.length > maxArchive) throw Error("This snapshot is too large to save.");
-      if (original !== null) {
-        await open(ctx,password,original);
-        if (!sameContext(ctx) || !confirm("Replace the existing encrypted archive for this profile?")) return "";
-      }
-      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-      const key = await keyFor(password,salt);
-      const cipher = new Uint8Array(await crypto.subtle.encrypt(parameters(ctx,iv),key,plain));
-      if (!sameContext(ctx)) return "";
-      if (localStorage.getItem(ctx.key) !== original) throw Error("Another tab changed this archive. Check it before saving again.");
-      localStorage.setItem(ctx.key,JSON.stringify({version:1,salt:b64(salt),iv:b64(iv),cipher:b64(cipher)}));
-      return "Encrypted archive saved in this browser.";
-    } finally { plain.fill(0); }
+    if (original !== null) {
+      await open(ctx,password,original);
+      if (!sameContext(ctx) || !confirm("Replace the existing encrypted archive for this profile?")) return "";
+    }
+    const raw = await seal(ctx,password,data);
+    if (!sameContext(ctx)) return "";
+    if (localStorage.getItem(ctx.key) !== original) throw Error("Another tab changed this archive. Check it before saving again.");
+    localStorage.setItem(ctx.key,raw);
+    return "Encrypted archive saved in this browser.";
+  }
+  async function download(ctx,password) {
+    const original = localStorage.getItem(ctx.key), data = await open(ctx,password,original);
+    if (data?.route !== ctx.route) throw Error("This archive belongs to a different model route for this profile.");
+    restoredThreads(data);
+    const raw = await seal(portable(ctx),password,data);
+    if (!sameContext(ctx)) return "";
+    if (localStorage.getItem(ctx.key) !== original) throw Error("Another tab changed this archive. Reopen it before downloading.");
+    const url = URL.createObjectURL(new Blob([raw],{type:"application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "lauren-chat-backup.json";
+    try { link.click(); }
+    finally { setTimeout(()=>URL.revokeObjectURL(url),30000); }
+    return "Encrypted backup downloaded.";
+  }
+  async function importBackup(ctx,password,_confirmation,selectedFile) {
+    if (!selectedFile || selectedFile.size > maxArchive*2) throw Error("Choose a supported encrypted backup file.");
+    if (password.length < 16) throw Error("Enter the original archive passphrase.");
+    const original = localStorage.getItem(ctx.key);
+    const data = await open(portable(ctx),password,await selectedFile.text());
+    if (!sameContext(ctx)) return "";
+    if (data?.route !== ctx.route) throw Error("This backup belongs to a different model route for this profile.");
+    restoredThreads(data);
+    if (original !== null) {
+      // Only someone who can open the existing archive may replace it here.
+      await open(ctx,password,original);
+      if (!sameContext(ctx) || !confirm("Replace the existing encrypted archive with this backup? Active chats will remain.")) return "";
+    }
+    const raw = await seal(ctx,password,data);
+    if (!sameContext(ctx)) return "";
+    if (localStorage.getItem(ctx.key) !== original) throw Error("Another tab changed this archive. Reopen it before importing.");
+    localStorage.setItem(ctx.key,raw);
+    return "Encrypted backup imported. Use Restore archive to open the chats.";
   }
   async function restore(ctx,password) {
     const original = localStorage.getItem(ctx.key);
@@ -144,12 +187,12 @@
       const ctx = context();
       if (working || !ctx || $(id).disabled) return;
       working = true;
-      const password = pass.value, confirmation = repeat.value;
+      const password = pass.value, confirmation = repeat.value, selectedFile = file.files[0];
       emptyInputs();
       status.textContent = "";
       sync();
       try {
-        const result = await action(ctx,password,confirmation);
+        const result = await action(ctx,password,confirmation,selectedFile);
         if (sameContext(ctx) && result) status.textContent = result;
       } catch (error) {
         if (sameContext(ctx)) status.textContent = error.name === "QuotaExceededError"
@@ -161,6 +204,9 @@
   bind("archive-save",save);
   bind("archive-restore",restore);
   bind("archive-delete",remove);
+  bind("archive-export",download);
+  bind("archive-import",importBackup);
+  file.addEventListener("change",sync);
   window.addEventListener("storage",event=>{ if (!event.key || event.key.startsWith(prefix)) sync(); });
   window.addEventListener("pagehide",emptyInputs);
   $("chat-archive").addEventListener("toggle",event=>{ if (!event.target.open) emptyInputs(); });

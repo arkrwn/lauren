@@ -128,6 +128,12 @@
               <button type="button" id="archive-restore" disabled>Restore archive</button>
               <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
             </div>
+            <div class="archive-backup">
+              <button type="button" id="archive-export" disabled>Download encrypted backup</button>
+              <p class="note">Move the encrypted file to another Lauren installation with the same profile name and model route. The file and passphrase never go to Lauren’s server.</p>
+              <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
+              <button type="button" id="archive-import" disabled>Import encrypted backup</button>
+            </div>
             <p class="note" id="archive-status" role="status"></p>
           </details>
         </aside>

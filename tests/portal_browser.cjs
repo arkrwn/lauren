@@ -424,6 +424,18 @@ async function main() {
   const stored = await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith("laurenArchiveV1:")));
   assert.equal(stored.length,1);
   assert(!stored[0][1].includes("Browser streaming proof") && !stored[0][1].includes(archivePassword));
+  await archive.getByLabel("Archive passphrase").fill(archivePassword);
+  const [downloaded] = await Promise.all([
+    page.waitForEvent("download",{timeout:9000}),
+    archive.getByRole("button",{name:"Download encrypted backup",exact:true}).click({timeout:4000}),
+  ]);
+  const downloadedPath = path.join(scratch, "transferred-chat-backup.json");
+  await downloaded.saveAs(downloadedPath);
+  assert.equal(downloaded.suggestedFilename(),"lauren-chat-backup.json");
+  const transfer = fs.readFileSync(downloadedPath,"utf8");
+  assert(JSON.parse(transfer).cipher);
+  assert(!transfer.includes("Browser streaming proof") && !transfer.includes(archivePassword));
+  assert.notEqual(transfer,stored[0][1],"portable backup must use a fresh encrypted envelope");
   const archiveProfile = await page.locator("#title").innerText();
   const otherArchiveProfile = archiveProfile === "work" ? "personal" : "work";
   await archive.getByLabel("Archive passphrase").fill("profile switch clears this");
@@ -431,6 +443,12 @@ async function main() {
   await waitText(page.locator("#title"),otherArchiveProfile);
   assert.equal(await archive.getByLabel("Archive passphrase").inputValue(),"");
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
+  await archive.getByLabel("Encrypted backup file").setInputFiles(downloadedPath);
+  await archive.getByLabel("Archive passphrase").fill(archivePassword);
+  await archive.getByRole("button",{name:"Import encrypted backup",exact:true}).click();
+  await waitText(archive.getByRole("status"),"Could not open");
+  assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
+
   await page.locator("#chat-bots").getByRole("button",{name:archiveProfile,exact:true}).click();
   await waitText(page.locator("#title"),archiveProfile);
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isEnabled());
@@ -463,6 +481,32 @@ async function main() {
   page.once("dialog", dialog=>dialog.accept());
   await archive.getByRole("button",{name:"Delete archive",exact:true}).click();
   await waitText(archive.getByRole("status"),"Encrypted archive deleted");
+  // Change only the installation namespace while keeping the actual profile and
+  // route. The original encrypted envelope cannot open in the new namespace.
+  const originScope = await page.evaluate(()=>{
+    const previous = historyScope;
+    historyScope = previous.replace(/./g,"f");
+    window.laurenArchive.sync();
+    return previous;
+  });
+  await archive.getByLabel("Encrypted backup file").setInputFiles(downloadedPath);
+  await archive.getByLabel("Archive passphrase").fill("incorrect import password");
+  await archive.getByRole("button",{name:"Import encrypted backup",exact:true}).click();
+  await waitText(archive.getByRole("status"),"Could not open");
+  assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
+  await archive.getByLabel("Encrypted backup file").setInputFiles(downloadedPath);
+  await archive.getByLabel("Archive passphrase").fill(archivePassword);
+  await archive.getByRole("button",{name:"Import encrypted backup",exact:true}).click();
+  await waitText(archive.getByRole("status"),"Encrypted backup imported");
+  assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isEnabled());
+  const imported = await page.evaluate(()=>localStorage.getItem("laurenArchiveV1:"+historyScope+":"+selected));
+  assert(imported && imported !== transfer && !imported.includes("Browser streaming proof"));
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),stored[0][0]),null);
+  page.once("dialog", dialog => dialog.accept());
+  await archive.getByRole("button",{name:"Delete archive",exact:true}).click();
+  await waitText(archive.getByRole("status"),"Encrypted archive deleted");
+  await page.evaluate(scope=>{ historyScope=scope; window.laurenArchive.sync(); },originScope);
+
   assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith("laurenArchiveV1:")).length),0);
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check();
   const conversations = page.locator("#conversation");
