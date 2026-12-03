@@ -129,10 +129,21 @@ The sidebar separates Workspace, Configuration, and Operations. Start at
 use **Navigation** to open the page menu. Channels are separate views for
 Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
 
-- **Chat:** send messages using the saved profile's model and fallback routes.
-  Enter the vault passphrase for encrypted credentials. Browser history is
-  in memory only; a reload, profile switch, or New chat clears it. Local
-  references are off by default for browser chat.
+- **Chat:** pick a bot and conversation in the left rail. No messaging platform
+  is needed. The selected route uses the profile's provider and fallbacks.
+  Browser conversations are temporary and separated from other bots. In chat,
+  use `/help`, `/model`, `/new`, `/activity`, or `/usage`. Usage counts
+  replied turns in the current conversation, not tokens or costs. A model route
+  change clears that profile's browser conversations.
+- **Activity & handoffs:** run a single text-only worker or explicitly share
+  one task with a mutually allowed profile. Neither includes saved chat or
+  references or grants tools. Jobs and their results stay in portal memory.
+  Reviewed remote handoffs are shown as metadata only; approval and delivery
+  stay in the existing manager-reviewed channel workflow.
+- **Vault:** verify referenced credentials for the active profile. The
+  dashboard returns presence status, not secret values or secret suffixes.
+  Provider presets fill endpoints only; they do not validate credentials.
+  Configure **System One** under Tools & handoff and save its token in Vault.
 - **Memory & knowledge:** add private work, daily, or long-term notes and
   versioned knowledge. Reuse a knowledge key to save a new version. The panel
   shows local-owner records, not private remote channel records. Search by

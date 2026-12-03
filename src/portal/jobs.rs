@@ -1,0 +1,181 @@
+use crate::{handoff, settings_store as store};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zeroize::Zeroizing;
+
+use super::chat::{self, Turn};
+
+const MAX_ACTIVE: usize = 2;
+const MAX_RECORDS: usize = 24;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    name: String,
+    revision: String,
+    mode: Mode,
+    #[serde(default)]
+    source: Option<String>,
+    prompt: String,
+    #[serde(default)]
+    passphrase: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Worker,
+    Consult,
+}
+
+#[derive(Clone, Serialize)]
+struct Job {
+    id: u64,
+    mode: Mode,
+    source: String,
+    target: String,
+    task: String,
+    state: &'static str,
+    reply: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    items: VecDeque<Job>,
+    last: u64,
+}
+
+#[derive(Default)]
+pub struct Jobs(Arc<Mutex<State>>);
+
+impl Jobs {
+    pub fn list(&self) -> Result<Value> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        Ok(json!({"jobs":state.items.iter().rev().collect::<Vec<_>>()}))
+    }
+
+    pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
+        let input: Start =
+            serde_json::from_value(request).context("Invalid worker or consultation request.")?;
+        let pass = Zeroizing::new(input.passphrase);
+        ensure!(
+            pass.len() <= 4096 && !input.prompt.trim().is_empty() && input.prompt.len() <= 2048,
+            "Enter a task of up to 2 KiB."
+        );
+        let source = match input.mode {
+            Mode::Worker if input.source.is_none() => input.name.clone(),
+            Mode::Consult => input.source.context("Select a source profile.")?,
+            _ => bail!("A worker uses the selected profile only."),
+        };
+        let expected = input.revision.clone();
+        let mode = input.mode;
+        let job_target = input.name.clone();
+        let peer = source.clone();
+        let snapshot = path.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let (revision, config) = store::snapshot(&snapshot)?;
+            if expected != revision {
+                return Err(store::Stale.into());
+            }
+            let target = config
+                .profiles
+                .get(&job_target)
+                .context("Unknown target profile.")?;
+            let from = config
+                .profiles
+                .get(&peer)
+                .context("Unknown source profile.")?;
+            if matches!(mode, Mode::Consult) {
+                ensure!(
+                    peer != job_target
+                        && target.handoff_peers.contains(&peer)
+                        && from.handoff_peers.contains(&job_target),
+                    "Both profiles must allow each other in Tools & handoff."
+                );
+            }
+            Ok(())
+        })
+        .await??;
+        let id = {
+            let mut state = self
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+            ensure!(
+                state
+                    .items
+                    .iter()
+                    .filter(|job| job.state == "running")
+                    .count()
+                    < MAX_ACTIVE,
+                "Two jobs are already running. Wait for one to finish."
+            );
+            if state.items.len() == MAX_RECORDS {
+                let index = state
+                    .items
+                    .iter()
+                    .position(|job| job.state != "running")
+                    .context("Activity is full.")?;
+                state.items.remove(index);
+            }
+            state.last = state
+                .last
+                .checked_add(1)
+                .context("Activity ID limit reached.")?;
+            let id = state.last;
+            state.items.push_back(Job {
+                id,
+                mode,
+                source,
+                target: input.name.clone(),
+                task: input.prompt.clone(),
+                state: "running",
+                reply: None,
+                error: None,
+            });
+            id
+        };
+        let ledger = Arc::clone(&self.0);
+        let turn = Turn::isolated(input.name, input.revision, input.prompt, pass);
+        tokio::spawn(async move {
+            let result = chat::answer(path, turn).await;
+            if let Ok(mut state) = ledger.lock()
+                && let Some(job) = state.items.iter_mut().find(|job| job.id == id)
+            {
+                match result {
+                    Ok(reply) => {
+                        job.state = "complete";
+                        job.reply = Some(reply[..reply.floor_char_boundary(24_576)].to_owned());
+                    }
+                    Err(error) => {
+                        job.state = "failed";
+                        job.error = Some(error.to_string());
+                    }
+                }
+            }
+        });
+        Ok(json!({"id":id}))
+    }
+}
+
+pub fn handoffs(path: &Path) -> Result<Value> {
+    let parent = path.parent().context("Settings directory unavailable.")?;
+    if !parent.join(".lauren-handoffs").exists() {
+        return Ok(json!({"handoffs":[]}));
+    }
+    let (_, cfg) = store::snapshot(path)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let store = handoff::Store::open(parent)?;
+    Ok(json!({"handoffs":store.statuses(&cfg, now)}))
+}
