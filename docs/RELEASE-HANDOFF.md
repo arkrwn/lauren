@@ -16,6 +16,21 @@ The source version is `0.1.0`. The owner will merge after acceptance. Follow
   SHA-256 `2ed168f912572adc9b43709f055b7bab6f64730922b285705b0870dc41b82cc9`.
   Its `ATTRIBUTION.md` matches the tested revision byte for byte.
 
+## Current distribution candidate
+
+Packaging revision `e3abe1ff0e0f41263324963abb3868cf001d4834` retains the tested Rust source and
+extends the archive with `DEPENDENCY-LICENSES.txt`. The notices were resolved
+from the locked dependency graph for Linux and macOS, on both x86-64 and
+ARM64. Regeneration matched byte for byte. The current native Linux package
+passed the installer, archive, streaming, System One, Ratatui, and startup
+fixtures with all three notice files present. The source kit was checked
+against the same packaging revision.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `lauren-v0.1.0-linux-x86_64.tar.gz` | `b5c27b916794f0f6497fe12c123a7064c5883c3beccb09782ba661c5f9bf4ea1` |
+| `lauren-macos-test-source.tar.gz` | `9665bc5c1c5ea8ce7449441e4a4b15ecb9f4dd41a75ac2de09bf1a567546b5fa` |
+
 ## Remaining release gates
 
 | Gate | Who and what to verify |
@@ -23,7 +38,7 @@ The source version is `0.1.0`. The owner will merge after acceptance. Follow
 | Native macOS | Run the [Mac build and test guide](MACOS-TEST.md) on each advertised architecture. Record the commit, `sw_vers`, `uname -m`, package hash and fixture results. |
 | Dedicated chat accounts | Follow the [owner acceptance run](TRIAL.md#v010-owner-acceptance-run). Record Slack thread routing and Telegram private replies, allowlist denials, and restart/reconnect results. |
 | Dedicated WhatsApp handset | Follow the [handset procedure](WHATSAPP.md). Record zero model calls when the owner takes over before the deadline, including while Lauren is stopped. Confirm a bot echo preserves the active window. |
-| Distribution notices | Review required notices for bundled dependencies against `Cargo.lock` and verify the release archives include the current notices. |
+| Distribution notices | Use the generated notice file and the attribution table. At the final release commit, confirm each native archive contains both files and `LICENSE`. Review notice changes if the lockfile or bundled sources change. |
 | Publication | Record owner approval and the release commit. Verify native archives and the combined `SHA256SUMS` against that commit before tagging and publishing. |
 
 Keep tokens, pairing codes and private conversation content out of handoff
