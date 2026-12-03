@@ -18,14 +18,52 @@ for (const name of Object.keys(env)) {
 }
 const fakeKey = "fixture-browser-key";
 const fakePassphrase = "fixture-browser-passphrase";
-let models = 0, chatCalls = 0;
+let models = 0, chatCalls = 0, finishedStreaming = false;
+function testWav(samples=1600) {
+  const audio=Buffer.alloc(44+2*samples);
+  audio.write("RIFF"); audio.writeUInt32LE(audio.length-8,4); audio.write("WAVEfmt ",8);
+  audio.writeUInt32LE(16,16); audio.writeUInt16LE(1,20); audio.writeUInt16LE(1,22);
+  audio.writeUInt32LE(16000,24); audio.writeUInt32LE(32000,28);
+  audio.writeUInt16LE(2,32); audio.writeUInt16LE(16,34); audio.write("data",36);
+  audio.writeUInt32LE(2*samples,40);
+  return audio;
+}
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/v1/audio/transcriptions") {
+    let bytes=[];
+    req.on("data", chunk=>bytes.push(chunk));
+    req.on("end",()=>{
+      const body=Buffer.concat(bytes);
+      if (!body.includes(Buffer.from("RIFF")) || !body.includes(Buffer.from("fixture-stt"))) return res.writeHead(400).end();
+      res.writeHead(200,{"Content-Type":"application/json"}).end('{"text":"Test microphone"}');
+    });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/v1/audio/speech") {
+    req.resume();
+    req.on("end",()=>res.writeHead(200,{"Content-Type":"audio/wav"}).end(testWav(24000)));
+    return;
+  }
   if (req.method === "POST" && req.url === "/v1/chat/completions" && req.headers.authorization === "Bearer " + fakeKey) {
     chatCalls++;
-    req.resume();
-    req.on("end", () => res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
-      choices:[{message:{content:"Browser fixture chat reply"}}]
-    })));
+    let body = "";
+    req.on("data", chunk=>body+=chunk);
+    req.on("end", () => {
+      const input = JSON.parse(body);
+      if (input.stream && input.messages.at(-1).content === "Browser streaming proof") {
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        const delta = content => "data: "+JSON.stringify({choices:[{delta:{content}}]})+"\n\n";
+        res.write(delta("First fragment"));
+        setTimeout(() => {
+          finishedStreaming = true;
+          res.end(delta(" and the rest")+"data: [DONE]\n\n");
+        }, 1800);
+        return;
+      }
+      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+        choices:[{message:{content:"Browser fixture chat reply"}}]
+      }));
+    });
     return;
   }
   if (req.method !== "GET" || req.url !== "/v1/models" || req.headers.authorization !== "Bearer " + fakeKey) {
@@ -43,6 +81,9 @@ async function waitText(locator, value) {
 }
 async function main() {
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  // A release install seeds the starter before the user runs setup.
+  const installStarter = spawnSync(binary, ["bootstrap"], {env, encoding:"utf8"});
+  assert.equal(installStarter.status,0,installStarter.stderr);
   proc = spawn(binary, ["setup","--port","0"], {env, stdio:["ignore","pipe","ignore"]});
   const output = createInterface({input:proc.stdout});
   const tokenUrl = await new Promise((resolve,reject) => {
@@ -58,12 +99,42 @@ async function main() {
   });
   const ctx = await browser.newContext({ignoreHTTPSErrors:true, serviceWorkers:"block", viewport:{width:1440,height:980}});
   await ctx.route("**/*", req => new URL(req.request().url()).origin === origin ? req.continue() : req.abort());
+  await ctx.addInitScript(()=>{
+    if (!navigator.mediaDevices) return;
+    Object.defineProperty(navigator.mediaDevices,"getUserMedia",{value:async ()=>{
+      const sourceContext=new AudioContext({sampleRate:16000});
+      await sourceContext.resume();
+      const wave=sourceContext.createOscillator(), level=sourceContext.createGain();
+      const destination=sourceContext.createMediaStreamDestination();
+      const now=sourceContext.currentTime;
+      level.gain.setValueAtTime(0,now);
+      level.gain.setValueAtTime(.25,now+.3);
+      level.gain.setValueAtTime(0,now+1.1);
+      wave.connect(level);level.connect(destination);wave.start();
+      window.fixtureMicrophone=destination.stream.getAudioTracks()[0];
+      window.fixtureMicContext=sourceContext;
+      return destination.stream;
+    }});
+  });
   const page = await ctx.newPage();
   const unexpected = [];
   page.on("pageerror", error => unexpected.push(error.message));
   await page.goto(tokenUrl);
   await waitText(page.locator("#title"), "personal");
   assert.equal(new URL(page.url()).hash, "");
+  const startSetup = page.getByRole("button",{name:"Get started",exact:true});
+  const wizard = page.getByRole("dialog",{name:"Get started with Lauren"});
+  await wizard.getByRole("heading",{name:"Get started with Lauren"}).waitFor({timeout:5000});
+  assert.equal(await wizard.evaluate(el=>Math.round(el.getBoundingClientRect().width)),1440,"first-run welcome fills the window");
+  await wizard.getByRole("button",{name:"Choose a model"}).click();
+  const initialKey = page.getByRole("dialog",{name:"What should power Lauren?"}).getByLabel("API key",{exact:true});
+  assert(await initialKey.evaluate(el=>el.required),"fresh OpenRouter setup requires a key before chat");
+  await page.getByRole("button",{name:"Back",exact:true}).click();
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"onboarding-desktop.png"),animations:"disabled"});
+  await page.keyboard.press("Escape");
+  assert.equal(await wizard.isVisible(),false);
+  assert(await startSetup.evaluate(element => element === document.activeElement));
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
   assert.equal(await page.locator('#sections [aria-current="page"]').innerText(),"Overview");
   if (process.env.LAUREN_TEST_SCREENSHOTS)
@@ -88,7 +159,7 @@ async function main() {
   await waitText(page.locator("#status"), "Provider added");
   await page.locator("#profile").getByLabel("Provider",{exact:true}).selectOption("fixture");
   await page.getByLabel("API key reference",{exact:true}).fill("LAUREN_FIXTURE_KEY");
-  await page.getByLabel("Model ID",{exact:true}).fill("fixture-first");
+  await page.locator("#profile").getByLabel("Model ID",{exact:true}).fill("fixture-first");
   await waitText(page.locator("#change-state"),"Unsaved profile changes");
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
@@ -109,7 +180,7 @@ async function main() {
   await waitText(page.locator("#status"),"Profile saved");
   await page.reload();
   await waitText(page.locator("#title"),"personal");
-  assert.equal(await page.getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
+  assert.equal(await page.locator("#profile").getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
   await page.getByRole("button",{name:"Memory & knowledge",exact:true}).click();
   await page.getByText("Add a reference",{exact:true}).click();
   await page.getByLabel("Reference text").fill("A local browser fixture reference");
@@ -269,13 +340,94 @@ async function main() {
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"navigation-mobile.png")});
     await page.locator("#mobile-menu").click();
   }
+  await mobileNav("Overview");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await startSetup.click();
+  assert.equal(await wizard.locator(".setup-values li").first().evaluate(el=>getComputedStyle(el).animationName),"none");
+  await wizard.getByRole("button",{name:"Choose a model"}).click();
+  const connect = page.getByRole("dialog",{name:"What should power Lauren?"});
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"onboarding-mobile.png"),animations:"disabled"});
+  await connect.getByRole("combobox",{name:"Provider",exact:true}).selectOption("fixture");
+  await connect.getByLabel("API key",{exact:true}).fill(fakeKey);
+  await connect.getByRole("button",{name:"Find models"}).click();
+  await waitText(page.locator("#setup-status"),"2 models available");
+  await connect.getByRole("combobox",{name:"Discovered models"}).selectOption("fixture-first");
+  await connect.getByLabel("Vault passphrase",{exact:true}).fill("wrong-but-long-passphrase");
+  await connect.getByRole("button",{name:"Save and open chat"}).click();
+  await waitText(page.locator("#setup-status"),"vault");
+  await connect.getByLabel("API key",{exact:true}).fill(fakeKey);
+  await connect.getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
+  await connect.getByRole("button",{name:"Save and open chat"}).click();
+  await page.getByRole("heading",{level:1,name:"Chat",exact:true}).waitFor();
+  assert.equal(await connect.isVisible(),false);
+  assert(await page.getByLabel("Message",{exact:true}).evaluate(el=>el === document.activeElement));
+  await page.getByLabel("Message",{exact:true}).fill("Browser streaming proof");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-lines"),"First fragment");
+  assert.equal(finishedStreaming,false,"first delta must be visible before end of response");
+  await waitText(page.locator("#chat-lines"),"First fragment and the rest");
+  assert(finishedStreaming);
+  await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check({timeout:3000});
+  await page.reload();
+  await waitText(page.locator("#chat-lines"),"First fragment and the rest");
+  await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).uncheck();
+  await page.reload();
+  assert.equal(await page.locator("#chat-lines li").count(),0);
+  await mobileNav("Tools & handoff");
+  await page.getByRole("textbox",{name:"Skill name"}).fill("fixture-skill");
+  await page.getByRole("textbox",{name:"Instructions",exact:true}).fill("Use the fixture convention.");
+  await page.getByRole("button",{name:"Save skill",exact:true}).click();
+  const skillRow=page.getByRole("row",{name:/fixture-skill/});
+  await waitText(skillRow,"Disabled");
+  page.once("dialog", dialog=>dialog.accept());
+  await skillRow.getByRole("button",{name:"Enable",exact:true}).click();
+  await waitText(skillRow,"Enabled");
+  await skillRow.getByRole("button",{name:"Disable"}).click();
+  await waitText(skillRow,"Disabled");
+  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await waitText(page.locator("#title"),"personal");
+  assert.equal(await skillRow.count(),0);
+
+  await mobileNav("Voice");
+  const voice=page.locator("#speech-config");
+  await voice.getByLabel("Enable Live Mode").check({timeout:3000});
+  await voice.getByLabel("Speech API base URL").fill("http://127.0.0.1:"+server.address().port+"/v1");
+  await voice.getByLabel("Transcription model").fill("fixture-stt");
+  await voice.getByLabel("Speech model").fill("fixture-tts");
+  await voice.getByLabel("Voice name").fill("fixture-voice");
+  await voice.getByRole("button",{name:"Save voice settings"}).click();
+  await waitText(page.locator("#status"),"Voice settings saved");
+  const speech = await page.evaluate(async wav=>{
+    const headers={"Authorization":"Bearer "+sessionStorage.getItem("laurenPortal"),"Content-Type":"application/json"};
+    const post=(route,body)=>fetch("/api/"+route,{method:"POST",headers,body:JSON.stringify(body)});
+    const {revision}=await post("profile",{name:"personal"}).then(r=>r.json());
+    const state={name:"personal",revision};
+    const transcript=await post("voice/transcribe",{...state,wav}).then(r=>r.json());
+    const audio=await post("voice/speak",{...state,text:transcript.text});
+    const denied=await post("voice/transcribe",{...state,name:"work",wav});
+    return {transcript:transcript.text,audio:audio.headers.get("content-type"),denied:denied.status};
+  }, testWav().toString("base64"));
+  assert.deepEqual(speech,{transcript:"Test microphone",audio:"audio/wav",denied:400});
+  await mobileNav("Chat");
+  await page.getByRole("button",{name:"Start Live Mode"}).waitFor();
+  await page.getByLabel("Live Mode vault passphrase").fill(fakePassphrase);
+  await page.getByRole("button",{name:"Start Live Mode"}).click();
+  await waitText(page.locator("#chat-lines"),"Test microphone");
+  await waitText(page.locator("#live-status"),"Speaking.");
+  await page.getByRole("button",{name:"Interrupt",exact:true}).click();
+  await waitText(page.locator("#live-status"),"Listening for you");
+  await page.getByRole("button",{name:"Stop Live Mode"}).click();
+  assert.equal(await page.evaluate(()=>window.fixtureMicrophone.readyState),"ended");
+  await page.evaluate(()=>window.fixtureMicContext.close());
+
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
   assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase) && !saved.includes("fixture-backup-secret"));
-  assert.equal(models,1);
+  assert.equal(models,2);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: desktop and mobile navigation, reference pagination, profile isolation, masked vault, chat, model selection, and simulated WhatsApp passed.");
+  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated WhatsApp, and virtual-mic Live Mode passed.");
 }
 main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();

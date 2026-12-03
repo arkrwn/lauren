@@ -41,7 +41,15 @@ impl Turn {
     }
 }
 
-pub async fn answer(path: PathBuf, mut turn: Turn) -> Result<String> {
+pub async fn answer(path: PathBuf, turn: Turn) -> Result<String> {
+    run(path, turn, None::<fn(&str) -> Result<()>>).await
+}
+
+pub async fn run(
+    path: PathBuf,
+    mut turn: Turn,
+    emit: Option<impl FnMut(&str) -> Result<()>>,
+) -> Result<String> {
     ensure!(store::name_valid(&turn.name), "Choose a saved profile.");
     ensure!(
         !turn.prompt.trim().is_empty() && turn.prompt.len() <= 8192,
@@ -127,10 +135,22 @@ pub async fn answer(path: PathBuf, mut turn: Turn) -> Result<String> {
             anyhow::bail!("{reason}");
         }
     }
-    tokio::time::timeout(Duration::from_secs(50), ModelTurn {
-        client: &http, profile_name: &turn.name, providers: &cfg.providers, profile,
-        history: &turn.history, prompt: context.as_deref().unwrap_or(&turn.prompt),
-    }.answer_with_credentials(|| Ok(true), resolve)).await
+    let model = ModelTurn {
+        client: &http,
+        profile_name: &turn.name,
+        providers: &cfg.providers,
+        profile,
+        history: &turn.history,
+        prompt: context.as_deref().unwrap_or(&turn.prompt),
+    };
+    tokio::time::timeout(Duration::from_secs(50), async {
+        if let Some(delta) = emit {
+            model.stream_with_credentials(|| Ok(true), delta, resolve, true).await?;
+            Ok(String::new())
+        } else {
+            model.answer_with_credentials(|| Ok(true), resolve).await
+        }
+    }).await
         .context("The model turn timed out.")?
         .map_err(|e| {
             if matches!(e.downcast_ref::<lauren::provider::ServiceError>(), Some(lauren::provider::ServiceError::Http(code)) if *code == reqwest::StatusCode::UNAUTHORIZED || *code == reqwest::StatusCode::FORBIDDEN) {

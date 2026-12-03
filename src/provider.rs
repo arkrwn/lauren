@@ -150,8 +150,11 @@ async fn answer_with_key(
         .send()
         .await
         .map_err(request_error)?;
-    let result = setup_json(res).await?;
-    let text = match provider.protocol {
+    reply_text(provider.protocol, setup_json(res).await?)
+}
+
+fn reply_text(protocol: Protocol, result: Value) -> Result<String> {
+    let text = match protocol {
         Protocol::OpenaiCompatible => result["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
@@ -247,9 +250,14 @@ fn decision_error(error: reqwest::Error) -> anyhow::Error {
     }
 }
 
+struct StreamCredential<'a> {
+    key: Option<&'a str>,
+    accept_json: bool,
+}
+
 async fn stream_answer_once(
     client: &Client,
-    profile_name: &str,
+    authorization: StreamCredential<'_>,
     provider: &Provider,
     profile: &Profile,
     history: &History,
@@ -260,15 +268,10 @@ async fn stream_answer_once(
     use futures_util::StreamExt;
     let (url, mut body) = request_parts(provider, profile, history, prompt)?;
     body["stream"] = json!(true);
-    let key = profile
-        .api_key_env
-        .as_deref()
-        .map(|name| credential(profile_name, name))
-        .transpose()?;
     let response = authorize(
         client.post(url).json(&body),
         provider.protocol,
-        key.as_deref(),
+        authorization.key,
     )
     .send()
     .await
@@ -279,6 +282,15 @@ async fn stream_answer_once(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    if authorization.accept_json
+        && mime
+            .split(';')
+            .next()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+    {
+        let reply = reply_text(provider.protocol, setup_json(response).await?)?;
+        return delta(&reply);
+    }
     ensure!(
         mime.split(';')
             .next()
@@ -522,7 +534,24 @@ impl ModelTurn<'_> {
     pub async fn stream(
         self,
         allowed: impl Fn() -> Result<bool>,
+        delta: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let name = self.profile_name;
+        self.stream_with_credentials(
+            allowed,
+            delta,
+            |reference| credential(name, reference),
+            false,
+        )
+        .await
+    }
+
+    pub async fn stream_with_credentials(
+        self,
+        allowed: impl Fn() -> Result<bool>,
         mut delta: impl FnMut(&str) -> Result<()>,
+        resolve: impl Fn(&str) -> Result<String>,
+        accept_json: bool,
     ) -> Result<()> {
         let routes = self.routes()?;
         let mut pass = 0_u8;
@@ -532,9 +561,18 @@ impl ModelTurn<'_> {
                 for (provider, profile) in &routes {
                     ensure!(allowed()?, "turn no longer authorized");
                     let mut emitted = false;
+                    let key = profile
+                        .api_key_env
+                        .as_deref()
+                        .map(&resolve)
+                        .transpose()?
+                        .map(zeroize::Zeroizing::new);
                     let result = stream_answer_once(
                         self.client,
-                        self.profile_name,
+                        StreamCredential {
+                            key: key.as_deref().map(String::as_str),
+                            accept_json,
+                        },
                         provider,
                         profile,
                         self.history,
@@ -643,6 +681,7 @@ calendar = "Use local time."
             skills: Default::default(),
             skill_files: Default::default(),
             loaded_skills: Default::default(),
+            disabled_skills: Default::default(),
             hooks: Default::default(),
             permissions: Default::default(),
         };

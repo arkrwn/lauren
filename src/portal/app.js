@@ -16,6 +16,7 @@ const pages = {
   persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
   vault:["Configuration","Vault","Save encrypted provider and messaging credentials."],
   channels:["Operations","Channels","Configure the platforms and people that may reach this profile."],
+  voice:["Operations","Voice","Connect a speech service for optional Live Mode."],
   gateway:["Operations","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
   advanced:["Operations","Tools & handoff","See configured tools and control which profiles may receive handoffs."]
 };
@@ -26,9 +27,9 @@ function routeFromHash() {
 let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
-let referenceEpoch = 0, activeVault = false, botProfiles = [];
+let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
 const chats = new Map();
-let chatSequence = 0, activityEpoch = 0, activityTimer = null;
+let activityEpoch = 0, activityTimer = null, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
   $("status").textContent = text;
@@ -51,6 +52,41 @@ async function api(route, body = {}, signal) {
   }
   return data;
 }
+async function streamChat(body, update, signal) {
+  const timeout = AbortSignal.timeout(72000);
+  const response = await fetch("/api/chat/stream",{
+    method:"POST",cache:"no-store",signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
+    headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+    body:JSON.stringify(body)
+  });
+  if (!response.ok) throw Error((await response.json()).error || "Chat request failed.");
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let buffered = "", text = "", done = false;
+  try {
+    while (true) {
+      const packet = await reader.read();
+      if (packet.done) break;
+      buffered += decoder.decode(packet.value,{stream:true});
+      let end;
+      while ((end=buffered.indexOf("\n")) !== -1) {
+        const line = JSON.parse(buffered.slice(0,end));
+        buffered = buffered.slice(end+1);
+        if (line.error) throw Error(line.error);
+        if (line.done) { done=true; break; }
+        if (typeof line.delta !== "string") throw Error("Invalid chat stream.");
+        text += line.delta;
+        update(text);
+      }
+      if (done) break;
+      if (buffered.length > 2_100_000) throw Error("Chat response is too large.");
+    }
+  } finally {
+    await reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+  if (!done || !text.trim()) throw Error("The response ended before a complete reply arrived.");
+  return text;
+}
 function stopPreview() {
   if (qrUrl) URL.revokeObjectURL(qrUrl);
   qrUrl = "";
@@ -62,6 +98,7 @@ function showPanel(view) {
   if (view !== "model") $("catalog-pass").value = "";
   panel = view;
   if (view !== "chat") {
+    window.laurenVoice?.stop();
     $("chat-form").elements.passphrase.value = "";
     $("job-form").elements.passphrase.value = "";
     clearTimeout(activityTimer);
@@ -115,7 +152,18 @@ async function list(preferred) {
     };
     $("profiles").append(button);
   }
-  await openProfile(preferred || result.profiles[0].name);
+  historyScope = result.browser_chat_scope;
+  let recent;
+  try { recent = sessionStorage.getItem("laurenActiveV1:" + historyScope); } catch {}
+  await openProfile(preferred || result.profiles.find(bot=>bot.name===recent)?.name || result.profiles[0].name);
+  if (!preferred && result.offer_setup && panel==="overview") {
+    try {
+      if (sessionStorage.getItem("laurenSetupSeen:"+historyScope)!=="yes") {
+        sessionStorage.setItem("laurenSetupSeen:"+historyScope,"yes");
+        $("get-started").click();
+      }
+    } catch { /* The setup button still works without session storage. */ }
+  }
 }
 async function openProfile(name) {
   stopPreview();
@@ -135,12 +183,14 @@ async function openProfile(name) {
     showPlatform("telegram");
   }
   if (selected !== name || revision !== result.revision) {
+    window.laurenVoice?.stop();
     $("chat-form").reset();
     $("job-form").reset();
     $("job-target").hidden = true;
   }
   selected = name;
   activeVault = result.vault;
+  providerKeyMissing = result.provider_key_missing;
   $("chat-unlock").hidden = !activeVault;
   $("gateway-unlock").hidden = !activeVault;
   $("job-unlock").hidden = !activeVault;
@@ -154,8 +204,21 @@ async function openProfile(name) {
   $("credential-unlock").hidden = !activeVault;
   renderSystemOne(result.system_one);
   const routeIdentity = JSON.stringify([result.settings.provider,result.settings.model,result.settings.key_ref,result.providers[result.settings.provider]?.base_url]);
+  historyScope = result.browser_chat_scope;
+  try { sessionStorage.setItem("laurenActiveV1:" + historyScope,name); } catch {}
   if (botChat(name).route && botChat(name).route !== routeIdentity) chats.delete(name);
+  if (!botChat(name).route) {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(historyKey(name)) || "null"); } catch {}
+    if (saved?.route === routeIdentity && Array.isArray(saved.threads) && saved.threads.length) {
+      const threads = saved.threads.slice(0,6).map(item=>({
+        ...newThread(), id:item.id,title:item.title,turns:item.turns.slice(-12),count:item.count
+      }));
+      chats.set(name,{threads,current:threads.some(t=>t.id===saved.current)?saved.current:threads[0].id, route:routeIdentity,keep:true});
+    } else if (saved) forgetHistory(name);
+  }
   botChat(name).route = routeIdentity;
+  renderSkills(result.skill_library);
   renderBots();
   renderChat();
   $("reference-folders").textContent = "Markdown folders: profiles/" + name + "/memory/ and profiles/" + name + "/knowledge/ beside lauren.toml.";
@@ -197,6 +260,7 @@ async function openProfile(name) {
   $("sections").hidden = false;
   $("mobile-menu").hidden = false;
   profile.hidden = false;
+  window.laurenVoice?.configure(result.speech);
   dirty = false;
   updateDirty();
   updateProviderNote();
@@ -325,6 +389,138 @@ $("provider-preset").onchange = event => {
   const fields = $("provider").elements;
   [fields.namedItem("name").value,fields.protocol.value,fields.base_url.value] = preset;
 };
+const wizard = $("quick-setup"), setup = $("setup-form"), setupFields = setup.elements;
+const presetModels = {openrouter:"openrouter/free",openai:"gpt-4.1-mini",anthropic:"",deepseek:"deepseek-chat",groq:"",ollama:""};
+let setupSnapshot = null, setupBusy = false, catalogEpoch = 0;
+function setupStage(onModel) {
+  $("setup-welcome").hidden = onModel;
+  $("setup-model").hidden = !onModel;
+  wizard.setAttribute("aria-labelledby",onModel ? "setup-model-title" : "setup-title");
+  (onModel ? $("setup-model-title") : $("setup-title")).focus();
+}
+function setupCredentialFields() {
+  const savingKey = setupFields.secret.value.length > 0;
+  $("setup-vault-fields").hidden = !savingKey;
+  $("setup-confirm-label").hidden = activeVault;
+  setupFields.passphrase.required = savingKey;
+  setupFields.confirm.required = savingKey && !activeVault;
+  if (!savingKey) {
+    setupFields.passphrase.value = "";
+    setupFields.confirm.value = "";
+  }
+}
+function setupSelectProvider() {
+  catalogEpoch++;
+  $("setup-catalog").disabled=false;
+  $("setup-model-list").hidden=true;
+  $("setup-status").textContent="";
+  const name = setupFields.provider.value;
+  const old = setupSnapshot.provider;
+  const preset = Object.values(providerPresets).find(([key]) => key === name);
+  const endpoint = providers[name]?.base_url || preset?.[2] || "";
+  $("setup-endpoint").textContent = endpoint;
+  const local = name === "ollama" && endpoint === "http://127.0.0.1:11434/v1";
+  const same = name === old;
+  const keyRequired = !local && (!same || setupSnapshot.keyMissing);
+  setupFields.secret.required = keyRequired;
+  $("setup-key-help").textContent = local ? "Leave empty for a local model without authentication."
+    : keyRequired ? "Enter the provider API key. Lauren stores it in an encrypted vault."
+    : "Enter a new key to replace your saved credential, or leave it unchanged.";
+  setupFields.model.value = same ? setupSnapshot.model : presetModels[name] || "";
+  setupFields.secret.value = "";
+  setupCredentialFields();
+}
+$("get-started").onclick = () => {
+  if (!selected || setupBusy) return;
+  if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
+  setup.reset();
+  setupSnapshot = {name:selected,revision,provider:loadedProvider,model:$("overview-model").textContent,keyMissing:providerKeyMissing};
+  const names = new Map(Object.entries(providerPresets).map(([label,[name]])=>[name,label]));
+  for (const p of Object.keys(providers)) if (!names.has(p)) names.set(p,p);
+  setupFields.provider.replaceChildren(...[...names].map(([value,label]) => {
+    const option = document.createElement("option");
+    option.value = value; option.textContent = label;
+    return option;
+  }));
+  setupFields.provider.value = loadedProvider;
+  $("setup-status").textContent = "";
+  setupSelectProvider();
+  // Anchor native dialog focus restoration even when opened automatically.
+  $("get-started").focus();
+  wizard.showModal();
+  setupStage(false);
+};
+$("setup-next").onclick = () => setupStage(true);
+$("setup-back").onclick = () => setupStage(false);
+$("setup-close").onclick = () => wizard.close();
+wizard.addEventListener("cancel", event => { if (setupBusy) event.preventDefault(); });
+wizard.addEventListener("close", () => {
+  setup.reset();
+  setupSnapshot = null;
+  catalogEpoch++;
+  if (panel === "overview") $("get-started").focus();
+});
+setupFields.provider.onchange = setupSelectProvider;
+setupFields.secret.oninput = setupCredentialFields;
+$("setup-catalog").onclick = async () => {
+  if (!setupSnapshot || setupBusy) return;
+  const chosen = setupFields.provider.value, epoch = ++catalogEpoch, button = $("setup-catalog");
+  const {name,revision:rev} = setupSnapshot;
+  button.disabled=true;
+  $("setup-status").textContent="Finding models…";
+  $("setup-model-list").hidden=true;
+  try {
+    const {models}=await api("setup/models",{name,revision:rev,provider:chosen,secret:setupFields.secret.value.trim()},AbortSignal.timeout(11000));
+    if (epoch !== catalogEpoch) return;
+    $("setup-model-picker").replaceChildren(...models.map(value=>{
+      const option=document.createElement("option");option.value=option.textContent=value;return option;
+    }));
+    $("setup-model-picker").selectedIndex=-1;
+    $("setup-model-list").hidden=!models.length;
+    $("setup-status").textContent=models.length ? models.length+" models available. Pick one or enter an ID."
+      : "No models found. Enter a model ID.";
+  } catch(error) {
+    if (epoch === catalogEpoch) $("setup-status").textContent=error.message;
+  } finally {
+    if (epoch === catalogEpoch) button.disabled=false;
+  }
+};
+$("setup-model-picker").onchange=event=>{
+  if(event.target.value) setupFields.model.value=event.target.value;
+};
+
+setup.onsubmit = async event => {
+  event.preventDefault();
+  if (setupBusy || !setupSnapshot || $("setup-model").hidden) return;
+  const configured = setupSnapshot;
+  const secret = setupFields.secret.value.trim(), passphrase = setupFields.passphrase.value;
+  const confirm = setupFields.confirm.value;
+  if (secret && (new TextEncoder().encode(passphrase).length < 12 || (!activeVault && passphrase !== confirm))) {
+    $("setup-status").textContent = "Use at least 12 bytes and confirm the new passphrase.";
+    return;
+  }
+  const body = {name:configured.name,revision:configured.revision,provider:setupFields.provider.value,
+    model:setupFields.model.value.trim(),secret,passphrase,confirm};
+  const controls = Array.from(setup.querySelectorAll("button,input,select"));
+  setupBusy = true;
+  controls.forEach(el => el.disabled = true);
+  $("setup-status").textContent = "Saving your model…";
+  try {
+    await api("setup/model",body,AbortSignal.timeout(20000));
+    await openProfile(configured.name);
+    wizard.close();
+    navigate("chat");
+    if (secret && activeVault) $("chat-form").elements.passphrase.value = passphrase;
+    $("chat-form").elements.prompt.focus();
+  } catch (error) {
+    $("setup-status").textContent = error.status === 409 ? "Settings changed. Close setup, refresh and try again." : error.message;
+  } finally {
+    setupBusy = false;
+    setupFields.secret.value = "";
+    controls.forEach(el => el.disabled = false);
+    setupCredentialFields();
+  }
+};
 function addRow(table,cells) {
   const row = document.createElement("tr");
   for (const [index,value] of cells.entries()) {
@@ -359,6 +555,42 @@ action($("credential-check"), async () => {
   await loadCredentials(pass);
 });
 const systemOne = $("system-one");
+function renderSkills(entries) {
+  const table = $("skill-rows");
+  table.replaceChildren();
+  if (!entries.length) addRow(table,["No skills","—","—"]);
+  for (const item of entries) {
+    addRow(table,[item.id,item.enabled?"Enabled":"Disabled",""]);
+    const controls = table.lastElementChild.lastElementChild;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = item.enabled ? "Disable" : "Enable";
+    toggle.onclick = () => {
+      if (!item.enabled && !confirm("Send this skill’s instructions to the selected model on future turns?")) return;
+      changeSkill(item.enabled?"disable":"enable",item.id).catch(error=>status(error.message,true));
+    };
+    controls.append(toggle);
+    if (item.editable) {
+      const remove = document.createElement("button");
+      remove.type="button"; remove.textContent="Remove";
+      remove.onclick=()=>{
+        if (confirm("Remove this skill from the selected profile?")) changeSkill("remove",item.id).catch(error=>status(error.message,true));
+      };
+      controls.append(" ",remove);
+    }
+  }
+}
+async function changeSkill(action,id,instructions) {
+  if (dirty || fallbackDirty) throw Error("Save profile changes before editing skills.");
+  const name = selected;
+  const result = await api("skills",{name,revision,action,id,instructions});
+  if (name === selected) { await openProfile(name); status(result.message); }
+}
+action($("skill-form"),async ()=>{
+  const form = $("skill-form");
+  await changeSkill("save",form.elements.skill_id.value,form.elements.instructions.value);
+  form.reset();
+});
 function renderSystemOne(settings) {
   systemOne.reset();
   $("remove-system-one").hidden = !settings;
@@ -608,8 +840,35 @@ $("cancel").onclick = async () => {
   }
   if (attempt === pairing) renderPairing();
 };
+function historyKey(name) { return "laurenHistoryV1:" + historyScope + ":" + name; }
+function forgetHistory(name) {
+  try { sessionStorage.removeItem(historyKey(name)); } catch {}
+}
+function saveHistory(name) {
+  const state = botChat(name);
+  if (!state.keep) return;
+  const threads = state.threads.slice(0,6).map(({id,title,turns,count})=>({
+    id,title,count,turns:turns.slice(-12).map(turn=>turn.map(text=>text.slice(0,4096)))
+  }));
+  try {
+    sessionStorage.setItem(historyKey(name),JSON.stringify({route:state.route,current:state.current,threads}));
+  } catch {
+    state.keep = false;
+    forgetHistory(name);
+    if (selected === name) {
+      $("keep-chat").checked=false;
+      status("Browser storage is unavailable. This chat will not survive reload.",true);
+    }
+  }
+}
+$("keep-chat").onchange = event => {
+  const name = selected;
+  botChat(name).keep = event.target.checked;
+  if (event.target.checked) saveHistory(name);
+  else forgetHistory(name);
+};
 function newThread() {
-  return {id:String(++chatSequence), title:"New chat", turns:[], count:0, pending:false, error:""};
+  return {id:crypto.randomUUID(), title:"New chat", turns:[], count:0, pending:false, error:""};
 }
 function botChat(name) {
   if (!chats.has(name)) {
@@ -646,6 +905,7 @@ function renderBots() {
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const picker = $("conversation"), lines = $("chat-lines");
+  $("keep-chat").checked = Boolean(session.keep);
   const button = $("chat-form").querySelector("button");
   picker.replaceChildren();
   for (const candidate of session.threads) {
@@ -662,11 +922,17 @@ function renderChat() {
     appendRecord(lines,"Lauren",reply);
   }
   if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
+  if (thread.partial) {
+    const row = appendRecord(lines,"Lauren",thread.partial);
+    row.dataset.partial = "true";
+  }
   lines.scrollTop = lines.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
   button.disabled = thread.pending;
+  $("chat-stop").hidden = !thread.abort;
 }
 function resetChat() {
+  window.laurenVoice?.stop();
   const session = botChat(selected), thread = newThread();
   if (session.threads.length >= 12) {
     const last = session.threads.findLastIndex(candidate => !candidate.pending);
@@ -675,11 +941,14 @@ function resetChat() {
   }
   session.threads.unshift(thread);
   session.current = thread.id;
+  saveHistory(selected);
   $("chat-form").reset();
   renderChat();
 }
 $("conversation").onchange = event => {
+  window.laurenVoice?.stop();
   botChat(selected).current = event.target.value;
+  saveHistory(selected);
   $("chat-form").reset();
   renderChat();
 };
@@ -692,6 +961,7 @@ function appendRecord(list, title, value) {
   body.textContent = value;
   row.append(label, body);
   list.append(row);
+  return row;
 }
 function boundedText(value) {
   // Four bytes per scalar is the UTF-8 upper bound.
@@ -718,10 +988,20 @@ function handleCommand(command,name) {
   $("chat-status").textContent = "Unknown local command. Try /help.";
 }
 $("chat-help").onclick = () => handleCommand("/help",selected);
+$("chat-stop").onclick = () => currentThread(selected).abort?.abort();
+$("chat-form").elements.prompt.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.repeat) {
+    event.preventDefault();
+    $("chat-form").requestSubmit();
+  }
+};
+
 $("chat-form").onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget, name = selected, thread = currentThread(name);
   if (thread.pending) return;
+  window.laurenVoice?.stop();
+
   if (dirty || fallbackDirty) {
     status("Save or discard settings changes before starting a model turn.",true);
     return;
@@ -739,20 +1019,30 @@ $("chat-form").onsubmit = async event => {
   form.elements.passphrase.value = "";
   form.elements.prompt.value = "";
   thread.pending = true;
+  thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
   thread.error = "";
   if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
   renderChat();
   try {
-    const result = await api("chat",body,AbortSignal.timeout(72000));
-    thread.turns = [...thread.turns,[prompt,result.reply]].slice(-40);
+    const reply = await streamChat(body,value => {
+      thread.partial = value;
+      if (name !== selected || currentThread(name) !== thread) return;
+      const line = $("chat-lines").querySelector("[data-partial] p");
+      if (line) line.textContent = value;
+      else renderChat();
+    },thread.abort.signal);
+    thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
+    if (chats.has(name)) saveHistory(name);
   } catch(error) {
-    thread.error = error.message;
+    thread.error = thread.abort.signal.aborted ? "Reply stopped." : error.message;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = prompt;
   } finally {
     thread.pending = false;
+    delete thread.abort;
     delete thread.pendingPrompt;
+    delete thread.partial;
     if (name === selected && currentThread(name) === thread) renderChat();
   }
 };

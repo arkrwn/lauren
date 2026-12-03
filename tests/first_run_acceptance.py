@@ -1,6 +1,7 @@
 import platform
 import atexit
 import hashlib, http.server, json, os, pathlib, re, shutil, signal, ssl, subprocess, sys, threading, time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 root, source, archive = map(lambda arg: pathlib.Path(arg).resolve(), sys.argv[1:])
@@ -103,8 +104,18 @@ try:
     def current():
         return api("profile",{"name":"personal"})
     assert b"Profiles" in urlopen(portal_origin,timeout=5,context=context).read()
+    assert api("profiles", {})["offer_setup"] is True, "a release install must offer onboarding"
     p=current()
     assert settings.read_bytes()==initial and p["settings"]["model"]=="openrouter/free"
+    assert p["provider_key_missing"]
+    try:
+        api("setup/model", {"name":"personal", "revision":p["revision"],
+           "provider":"openrouter", "model":"openrouter/free"})
+    except HTTPError as exc:
+        assert exc.code == 400 and b"Enter an API key" in exc.read()
+    else:
+        raise AssertionError("model setup allowed a missing required provider key")
+    assert settings.read_bytes()==initial
     api("provider",{"revision":p["revision"],"name":"fixture","provider":{
          "protocol":"openai_compatible","base_url":origin+"/v1"}})
     def edit_profile(**values):
@@ -115,9 +126,9 @@ try:
         api("secret",{"name":"personal","revision":current()["revision"],
             "kind":kind,"secret":value,"passphrase":fake_pass,"confirm":confirm})
     edit_profile(provider="fixture",model="fixture-v1",key_ref="LAUREN_FIXTURE_API_KEY")
+    assert not api("profiles", {}).get("offer_setup"), "configured profiles must not be interrupted"
     api("create",{"name":"work","revision":current()["revision"]})
     secret("provider",fake_key,fake_pass)
-    from urllib.error import HTTPError
     def status_for_models(data):
         try:
             api("models",data)

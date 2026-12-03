@@ -54,6 +54,14 @@ impl Speech<'_> {
             "expected a WAV file up to 16 MiB"
         );
 
+        self.transcribe_wav(audio).await
+    }
+
+    async fn transcribe_wav(&self, audio: Vec<u8>) -> Result<String> {
+        ensure!(
+            audio.len() <= MAX_AUDIO && wave(&audio),
+            "Expected WAV audio."
+        );
         let mut random = [0; 16];
         SystemRandom::new()
             .fill(&mut random)
@@ -92,7 +100,7 @@ impl Speech<'_> {
         Ok(text.into())
     }
 
-    async fn speak(&self, text: &str, output: &Path) -> Result<()> {
+    async fn synthesize_wav(&self, text: &str) -> Result<Vec<u8>> {
         ensure!(
             !text.trim().is_empty() && text.len() <= MAX_TEXT,
             "speech input must be 1–16384 bytes"
@@ -108,6 +116,11 @@ impl Speech<'_> {
             .map_err(|_| anyhow::anyhow!("speech request failed"))?;
         let audio = read(response, MAX_AUDIO).await?;
         ensure!(wave(&audio), "speech service did not return WAV audio");
+        Ok(audio)
+    }
+
+    async fn speak(&self, text: &str, output: &Path) -> Result<()> {
+        let audio = self.synthesize_wav(text).await?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -119,6 +132,103 @@ impl Speech<'_> {
             .map_err(|error| error.error)
             .context("cannot save WAV output")?;
         Ok(())
+    }
+}
+
+pub(crate) enum PortalSpeechReply {
+    Transcript(String),
+    Audio(Vec<u8>),
+}
+
+pub(crate) async fn portal_speech(
+    path: PathBuf,
+    transcribe: bool,
+    mut body: Value,
+) -> Result<PortalSpeechReply> {
+    use crate::settings_store as store;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use zeroize::Zeroizing;
+    let name = body["name"]
+        .as_str()
+        .filter(|v| store::name_valid(v))
+        .context("Choose a profile.")?
+        .to_owned();
+    let expected = body["revision"]
+        .as_str()
+        .context("Reload voice settings.")?
+        .to_owned();
+    let pass = Zeroizing::new(body["passphrase"].take().as_str().unwrap_or("").to_owned());
+    ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
+    let (settings, auth) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (revision, cfg) = store::snapshot(&path)?;
+        if revision != expected {
+            return Err(store::Stale.into());
+        }
+        let settings = cfg
+            .profiles
+            .get(&name)
+            .and_then(|profile| profile.speech.clone())
+            .context("Live Mode is disabled for this profile.")?;
+        let auth = settings
+            .api_key_env
+            .as_ref()
+            .map(|reference| -> Result<_> {
+                if let Some(file) = cfg.vault_path(&path) {
+                    ensure!(!pass.is_empty(), "Enter the vault passphrase for voice.");
+                    let vault = lauren::vault::Vault::read(&file, pass.as_bytes())
+                        .context("Cannot unlock the vault.")?;
+                    Ok(Zeroizing::new(
+                        vault
+                            .get(&name, reference)
+                            .context("Save the speech credential in Vault.")?
+                            .to_owned(),
+                    ))
+                } else {
+                    Ok(Zeroizing::new(
+                        lauren::config::secret(reference)
+                            .context("Save the speech credential in Vault.")?,
+                    ))
+                }
+            })
+            .transpose()?;
+        Ok((settings, auth))
+    })
+    .await??;
+    let backend = Speech {
+        settings: &settings,
+        auth,
+        base: endpoint(&settings.base_url)?,
+        client: Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(25))
+            .build()?,
+    };
+    if transcribe {
+        let encoded = body["wav"].as_str().context("WAV recording is required.")?;
+        ensure!(
+            encoded.len() <= 2_800_000,
+            "Recording exceeds the voice limit."
+        );
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|_| anyhow::anyhow!("Invalid WAV encoding."))?;
+        ensure!(
+            bytes.len() <= 2_000_000 && wave(&bytes),
+            "Invalid WAV recording."
+        );
+        let result = backend
+            .transcribe_wav(bytes)
+            .await
+            .context("Speech provider could not transcribe this recording.")?;
+        Ok(PortalSpeechReply::Transcript(result))
+    } else {
+        let text = body["text"].as_str().context("Speech text is required.")?;
+        let bytes = backend
+            .synthesize_wav(text)
+            .await
+            .context("Speech provider could not read this reply.")?;
+        Ok(PortalSpeechReply::Audio(bytes))
     }
 }
 

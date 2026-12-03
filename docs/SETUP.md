@@ -23,17 +23,19 @@ Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
 1. Run `lauren setup`, then open the private URL it prints. The default port is
    **35148** at **https://127.0.0.1:35148**. The secret part after the hash grants local admin
    access for this portal process. Do not share the URL or forward the port.
-2. Select **personal**. Set a provider and model under **Model**. For a custom
-   API use **Add a custom provider** and select OpenAI-compatible or
-   Anthropic-compatible. Enter the model ID, use a new key reference when switching providers, and save.
-3. Use **Vault** to set the API key. Enter and confirm a new passphrase on first use.
-   Existing environment credentials are migrated. References that have no
-   value remain unconfigured; they never fall back to the environment after
-   enabling the vault. Set them before using that profile or channel.
-   After saving a provider and its key, use **Find models on this provider** to
-   load its catalog. Providers without a compatible catalog accept manual IDs.
-4. Open a new terminal and run `lauren chat personal`. Use `/model` to inspect the
-   configured route, `/reset` to clear just the session, and `/quit` to leave.
+2. On a fresh install, Lauren opens the setup guide for **personal**. On an
+   existing install, use **Overview → Get started** to reopen it. Choose
+   a provider, pick a model or enter its ID, and add its API key if needed.
+   **Find models** sends the entered key only to the displayed provider's
+   catalog endpoint. It doesn't save the key or run inference.
+3. Verify the endpoint before adding a key. To use a custom API, go to
+   **Model → Add a custom provider**, enter its base URL and protocol, then
+   return to the guide. When saving a new key, set or unlock your vault.
+   Turning on the vault migrates configured environment credentials; missing
+   ones stay unconfigured. The first reply confirms the selected route works.
+4. **Save and open chat** opens the web conversation. No Slack, Telegram,
+   WhatsApp, or gateway setup is required. For terminal chat, run
+   `lauren chat personal` and use `/help`, `/model`, or `/quit`.
 
 Run `lauren portal` later to manage settings, or close it with Ctrl+C. The
 portal never starts the messaging gateway and cannot execute agent tools.
@@ -131,10 +133,30 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
 
 - **Chat:** pick a bot and conversation in the left rail. No messaging platform
   is needed. The selected route uses the profile's provider and fallbacks.
-  Browser conversations are temporary and separated from other bots. In chat,
-  use `/help`, `/model`, `/new`, `/activity`, or `/usage`. Usage counts
-  replied turns in the current conversation, not tokens or costs. A model route
-  change clears that profile's browser conversations.
+  Replies stream when the provider supports it. Use **Stop reply** to cancel
+  locally; this does not undo a request already received by the provider.
+  Chats are temporary and profile-separated. For optional reload recovery in
+  the same tab, **Keep chats in this browser tab after reload** stores a bounded,
+  unencrypted copy in browser session storage. It stores no keys or vault
+  passphrase. Turn it off to clear the stored copy. A changed model route
+  clears the old state. Use `/help`, `/model`, `/new`, `/activity`, or `/usage`;
+  usage counts completed turns, not provider tokens or costs.
+- **Skills:** in **Tools & handoff**, save text instructions under a skill name.
+  New skills are disabled. Enable only instructions you trust: active skills
+  are included in model requests for that profile, not installed as code or
+  granted tools. File-backed skills can be toggled in the portal; edit their
+  content on disk. Restart a running messaging gateway after skill changes.
+- **Voice:** in **Voice**, enter an OpenAI-compatible speech endpoint,
+  transcription model, speech model, and voice. For a remote service, set a
+  speech key reference and save its secret in **Vault → Speech API key**.
+  To start a voice conversation, open **Chat → Live Mode (Experimental)**,
+  unlock if needed, and allow browser microphone access. The browser detects
+  speech locally and sends each utterance to the configured speech provider,
+  then reads the model's reply aloud. Start and stop are explicit. Speak
+  louder to interrupt playback, or use **Interrupt**. Background noise and
+  speakers can affect detection; a headset helps. Live Mode sends both audio
+  and reply text to the speech service and is not a full-duplex provider API.
+  It intentionally does not enable external tools or chat memory context.
 - **Activity & handoffs:** run a single text-only worker or explicitly share
   one task with a mutually allowed profile. Neither includes saved chat or
   references or grants tools. Jobs and their results stay in portal memory.

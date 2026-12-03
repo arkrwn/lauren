@@ -74,6 +74,53 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
 
 pub async fn list(path: PathBuf, request: Lookup) -> Result<Vec<String>> {
     let route = tokio::task::spawn_blocking(move || resolve(&path, request)).await??;
+    catalog(route).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    name: String,
+    revision: String,
+    provider: String,
+    #[serde(default)]
+    secret: String,
+}
+pub async fn preview(path: PathBuf, request: Preview) -> Result<Vec<String>> {
+    let key = Zeroizing::new(request.secret);
+    ensure!(
+        key.len() <= 16_384 && !key.chars().any(char::is_control),
+        "Invalid API key."
+    );
+    let route = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (revision, cfg) = store::snapshot(&path)?;
+        if revision != request.revision {
+            return Err(store::Stale.into());
+        }
+        ensure!(
+            cfg.profiles.contains_key(&request.name),
+            "Choose a profile."
+        );
+        let provider = match cfg.providers.get(&request.provider) {
+            Some(value) => value.clone(),
+            None => super::settings::preset_provider(&request.provider)?,
+        };
+        let local =
+            request.provider == "ollama" && provider.base_url == "http://127.0.0.1:11434/v1";
+        ensure!(
+            !key.is_empty() || local,
+            "Enter a key to discover models in setup, or enter the model ID manually."
+        );
+        Ok(Route {
+            provider,
+            key: (!key.is_empty()).then_some(key),
+        })
+    })
+    .await??;
+    catalog(route).await
+}
+
+async fn catalog(route: Route) -> Result<Vec<String>> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
