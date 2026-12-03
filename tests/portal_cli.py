@@ -232,6 +232,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.1)
             assert state["state"] == "complete" and state["source"] == "work" and state["target"] == "personal"
             assert [job["id"] for job in call("chat/jobs", {"name":"work"})["jobs"]] == [consult["id"]]
+            drafts = {item["id"]: item for item in call("chat/prepared", {"name":"personal"})["drafts"]}
+            assert drafts[worker["id"]]["draft"] == "Fixture dashboard reply"
+            assert drafts[worker["id"]]["review"] == "pending"
+            assert [item["id"] for item in call("chat/prepared", {"name":"work"})["drafts"]] == [consult["id"]]
+            call("chat/prepared/review", {"name":"work","id":worker["id"],"review":"reviewed"}, want=400)
+            call("chat/prepared/review", {"name":"personal","id":consult["id"],"review":"reviewed"}, want=400)
+            prior_calls = len(requests)
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"reviewed"})
+            assert call("chat/prepared", {"name":"personal"})["drafts"][0]["review"] == "reviewed"
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"dismissed"})
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"pending"})
+            assert len(requests) == prior_calls, "Review states must not dispatch a model or channel."
+
             slow = call("chat/jobs/start", profile_payload(mode="worker",prompt="Fixture stop running worker",passphrase=passphrase))
             for _ in range(50):
                 if any(m.get("content") == "Fixture stop running worker" for _,_,item in requests for m in item.get("messages", [])):

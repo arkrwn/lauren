@@ -97,6 +97,23 @@ enum Mode {
     Consult,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Review {
+    #[default]
+    Pending,
+    Reviewed,
+    Dismissed,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewRequest {
+    name: String,
+    id: u64,
+    review: Review,
+}
+
 #[derive(Clone, Serialize)]
 struct Job {
     id: u64,
@@ -112,6 +129,8 @@ struct Job {
     #[serde(skip_serializing_if = "Option::is_none")]
     series: Option<String>,
     durable: bool,
+    #[serde(skip)]
+    review: Review,
     reply: Option<String>,
     error: Option<String>,
 }
@@ -173,6 +192,60 @@ impl Jobs {
             .filter(|job| job.source == name || job.target == name)
             .collect();
         Ok(json!({"jobs": jobs,"durable_available":self.1.is_some()}))
+    }
+
+    pub fn prepared(&self, path: &Path, request: Value) -> Result<Value> {
+        let (name, _) = activity_profile(path, &request)?;
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        let drafts: Vec<_> = state
+            .items
+            .iter()
+            .rev()
+            .filter(|job| job.source == name && job.state == "complete")
+            .filter_map(|job| {
+                job.reply.as_ref().map(|draft| {
+                    json!({
+                        "id":job.id,
+                        "mode":job.mode,
+                        "requested_task":job.task,
+                        "draft":draft,
+                        "target":job.target,
+                        "scheduled":job.run_at.is_some(),
+                        "review":job.review,
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({"drafts":drafts}))
+    }
+
+    pub fn review(&self, path: &Path, request: Value) -> Result<Value> {
+        let input: ReviewRequest =
+            serde_json::from_value(request).context("Invalid draft review.")?;
+        let (_, config) = store::snapshot(path)?;
+        ensure!(
+            config.profiles.contains_key(&input.name),
+            "Unknown profile."
+        );
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        let job = state
+            .items
+            .iter_mut()
+            .find(|job| {
+                job.id == input.id
+                    && job.source == input.name
+                    && job.state == "complete"
+                    && job.reply.is_some()
+            })
+            .context("No draft owned by this profile.")?;
+        job.review = input.review;
+        Ok(json!({"review":job.review}))
     }
 
     pub async fn cancel(&self, path: PathBuf, request: Value) -> Result<Value> {
@@ -527,6 +600,7 @@ impl Jobs {
                 durable: durable_record.is_some(),
                 durable_record,
                 series,
+                review: Review::Pending,
                 reply: None,
                 error: None,
             });

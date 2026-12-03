@@ -12,6 +12,7 @@ const pages = {
   overview:["Workspace","Overview","Set up your profile, then test it before connecting a messaging platform."],
   chat:["Workspace","Chat","Talk to your selected profile locally."],
   tasks:["Workspace","Tasks","Run a worker, consult another bot, or check the results for this profile."],
+  prepared:["Workspace","Prepared","Review the drafts generated for this profile."],
   memory:["Workspace","Memory & knowledge","Manage the local references this profile can use in chat."],
   model:["Configuration","Model","Choose a provider, a primary model, and optional fallbacks."],
   persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
@@ -30,7 +31,7 @@ const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
 const chats = new Map();
-let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, historyScope = "";
+let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
   $("status").textContent = text;
@@ -135,6 +136,7 @@ function showPanel(view) {
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
   if (view === "tasks" && selected) refreshTasks();
+  if (view === "prepared" && selected) refreshPrepared();
   if (view === "chat" && selected && !$("activity-panel").hidden) refreshHandoffs();
 }
 function updateProviderNote() {
@@ -1226,6 +1228,75 @@ async function refreshTasks() {
     if (isCurrent()) $("job-status").textContent = error.message;
   }
 }
+async function refreshPrepared() {
+  const name = selected, epoch = ++preparedEpoch, list = $("prepared-list"), status = $("prepared-status");
+  const current = () => panel === "prepared" && selected === name && preparedEpoch === epoch;
+  if (list.dataset.profile !== name) {
+    list.dataset.profile = name;
+    list.replaceChildren();
+    status.textContent = "";
+  }
+  try {
+    const {drafts} = await api("chat/prepared",{name});
+    if (!current()) return;
+    list.replaceChildren();
+    if (!drafts.length) {
+      status.textContent = "No prepared drafts. Complete a worker task or consultation first.";
+      return;
+    }
+    status.textContent = "";
+    for (const item of drafts) {
+      const article = document.createElement("article"), heading = document.createElement("h3");
+      const source = document.createElement("p"), state = document.createElement("p");
+      const draft = document.createElement("div"), buttons = document.createElement("div");
+      article.className = "surface prepared-draft";
+      heading.textContent = item.requested_task;
+      source.className = "note";
+      source.textContent = (item.scheduled ? "Scheduled task" : item.mode === "consult" ? "Consultation" : "Worker task") + " · " + item.target + " · #" + item.id;
+      state.textContent = {pending:"Needs review",reviewed:"Reviewed locally",dismissed:"Dismissed"}[item.review];
+      state.className = "prepared-state";
+      draft.className = "prepared-text";
+      window.renderChatMarkdown(draft,item.draft);
+      buttons.className = "button-row prepared-actions";
+      for (const [value,label] of [["reviewed","Mark reviewed"],["dismissed","Dismiss draft"],["pending","Return to review"]]) {
+        if (value === item.review) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.onclick = async () => {
+          for (const child of buttons.children) child.disabled = true;
+          try {
+            await api("chat/prepared/review",{name,id:item.id,review:value});
+            if (current()) {
+              await refreshPrepared();
+              list.querySelector("[data-draft='" + item.id + "'] h3")?.focus({preventScroll:true});
+            }
+          } catch (error) {
+            if (current()) status.textContent = error.message;
+          } finally { for (const child of buttons.children) child.disabled = false; }
+        };
+        buttons.append(button);
+      }
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.textContent = "Copy draft";
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(item.draft);
+          if (current()) status.textContent = "Draft copied.";
+        } catch { if (current()) status.textContent = "Clipboard is unavailable. Select the draft text to copy it."; }
+      };
+      buttons.append(copy);
+      article.dataset.draft = item.id;
+      heading.tabIndex = -1;
+      article.append(heading,source,state,draft,buttons);
+      list.append(article);
+    }
+  } catch(error) {
+    if (current()) status.textContent = error.message;
+  }
+}
+$("prepared-refresh").onclick = refreshPrepared;
 async function refreshHandoffs() {
   const epoch = ++handoffEpoch, name = selected, list = $("handoff-list");
   const isCurrent = () => panel === "chat" && !$("activity-panel").hidden && epoch === handoffEpoch && name === selected;
