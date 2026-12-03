@@ -66,17 +66,56 @@
       </div>
     </section>
     <section data-view="chat" hidden>
-      <div class="section-intro section-bar"><div><h2>Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-reset">New chat</button></div>
-      <p class="note">Sends the message and up to six recent turn pairs to the configured provider. Reloading or switching profiles clears this browser chat.</p>
-      <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>Messages here do not go to Slack, Telegram, or WhatsApp.</p></div>
-      <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
-      <form id="chat-form">
-        <label>Message <textarea name="prompt" rows="4" maxlength="8192" required></textarea></label>
-        <label class="flag"><input name="context" type="checkbox"> Include matching local memory and knowledge in this turn</label>
-        <label id="chat-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
-        <button class="primary">Send message</button>
-      </form>
-      <p id="chat-status" role="status"></p>
+      <div class="chat-layout">
+        <aside class="bot-sidebar" aria-label="Chat bots and threads">
+          <p class="eyebrow">Bots</p>
+          <nav id="chat-bots" aria-label="Chat bots"></nav>
+          <label>Conversation <select id="conversation"></select></label>
+          <button type="button" id="chat-reset">New chat</button>
+          <p class="note">Conversations stay in this browser tab until reload.</p>
+        </aside>
+        <div class="chat-stack">
+          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div></div>
+          <nav class="channel-tabs" aria-label="Chat workspace">
+            <button type="button" id="conversation-tab" aria-pressed="true">Conversation</button>
+            <button type="button" id="activity-tab" aria-pressed="false">Activity &amp; handoffs</button>
+          </nav>
+          <div id="conversation-panel">
+            <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>This chat is local. Your saved model receives only the message, up to six recent turns, and any context you opt into.</p></div>
+            <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
+            <form id="chat-form">
+              <label>Message <textarea name="prompt" rows="4" maxlength="8192" required></textarea></label>
+              <label class="flag"><input name="context" type="checkbox"> Include matching local memory and knowledge in this turn</label>
+              <label id="chat-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
+              <div class="button-row"><button class="primary">Send message</button><button type="button" id="chat-help">Commands</button></div>
+            </form>
+            <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
+              <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Count replied turns in this tab · <code>/activity</code> Show jobs and handoffs.</p>
+            </details>
+            <p id="chat-status" role="status"></p>
+          </div>
+          <div id="activity-panel" hidden>
+            <details class="surface" id="job-create">
+              <summary>Run a worker or consult another bot</summary>
+              <p class="note">A worker handles one text task with no tools or history. A consultation shares only the task below with a mutually allowed bot. Neither approves a channel handoff.</p>
+              <form id="job-form">
+                <label>Job type <select name="mode"><option value="worker">Text worker for this bot</option><option value="consult">Consult another bot</option></select></label>
+                <label id="job-target" hidden>Target bot <select name="target" id="job-target-select"></select></label>
+                <label>Task to share <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
+                <label id="job-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
+                <button class="primary">Run task</button>
+              </form>
+            </details>
+            <div class="section-bar"><h3>Worker and consultation activity</h3><button type="button" id="activity-refresh">Refresh activity</button></div>
+            <p role="status" id="job-status"></p>
+            <ul id="job-list" class="record-list"></ul>
+            <h3>Reviewed channel handoffs</h3>
+            <p class="note">Pending approvals and ready items from the gateway. Only profile names and status are shown; approval stays in the channel.</p>
+            <p role="status" id="handoff-status"></p>
+            <ul id="handoff-list" class="record-list"></ul>
+          </div>
+        </div>
+      </div>
     </section>
     <section data-view="memory" hidden>
       <div class="section-intro"><h2>Profile library</h2></div>
@@ -119,6 +158,7 @@
         </div>
       </form>
       <p id="gateway-status" role="status"></p>
+      <div class="table-wrap"><table><caption>Configured channels by profile</caption><thead><tr><th scope="col">Profile</th><th scope="col">Telegram</th><th scope="col">Slack</th><th scope="col">WhatsApp</th></tr></thead><tbody id="gateway-profiles"></tbody></table></div>
     </section>
     <form id="profile" hidden novalidate>
       <section data-view="model"><div class="section-intro"><h2>Primary route</h2><p>Changes apply to this profile only.</p></div>
@@ -185,7 +225,7 @@
       <section data-view="advanced" hidden><div class="section-intro"><h2>Tools and handoff</h2></div>
         <label>Allowed peer profiles <input name="handoff_peers" placeholder="work, research"></label>
         <p class="note">Both profiles must opt in. Manager approvals remain required.</p>
-        <p id="tools-info"></p>
+        <div class="table-wrap"><table><caption>Saved tools and peer profiles</caption><thead><tr><th scope="col">Category</th><th scope="col">Configured entries</th></tr></thead><tbody id="tools-info"></tbody></table></div>
         <p class="note">Edit tool grants, MCP endpoints, fallback model routes and reviewer roles in TOML with <code>lauren edit</code>.</p>
       </section>
       <div class="save" id="save"><p id="change-state">No unsaved changes</p><button type="button" id="discard" hidden>Discard changes</button><button class="primary">Save profile</button></div>
@@ -193,6 +233,7 @@
     <section id="provider-section" hidden>
       <details><summary>Add a custom provider</summary>
         <form id="provider">
+          <label>Provider preset <select id="provider-preset"><option value="">Custom endpoint</option><option>OpenRouter</option><option>OpenAI</option><option>Anthropic</option><option>DeepSeek</option><option>Groq</option><option>Ollama (local)</option></select></label>
           <label>Provider name <input name="name" required placeholder="my-provider"></label>
           <label>Protocol <select name="protocol"><option value="openai_compatible">OpenAI-compatible</option><option value="anthropic_compatible">Anthropic-compatible</option></select></label>
           <label>Base URL <input name="base_url" type="url" required placeholder="https://provider.example/v1"></label>
@@ -200,10 +241,31 @@
         </form>
       </details>
     </section>
-    <section id="vault" data-view="vault" hidden><div class="section-intro"><h2>Save a credential</h2></div>
+    <section data-view="advanced" class="surface separate-panel" hidden>
+      <div class="section-intro"><h2>System One</h2><p>Optional decision service that can allow, deny, or require review before a model call. Turning it on sends the prompt to this endpoint.</p></div>
+      <form id="system-one">
+        <label class="flag"><input type="checkbox" name="enabled"> Enable decision checks</label>
+        <label>Decision endpoint <input type="url" name="endpoint" placeholder="https://decision.example/api"></label>
+        <label>Decision model <input name="model" placeholder="Configured decision model"></label>
+        <label>Token reference <input name="token_env" placeholder="LAUREN_SYSTEM_ONE_TOKEN"></label>
+        <label>Timeout (ms) <input type="number" name="timeout_ms" min="100" max="15000" value="3000"></label>
+        <button class="primary">Save System One</button>
+        <button type="button" id="remove-system-one">Remove System One configuration</button>
+      </form>
+      <p class="note">After saving, add the actual decision token in Vault. Removing the configuration does not delete the encrypted token.</p>
+    </section>
+    <section id="vault" data-view="vault" hidden>
+      <div class="section-intro"><h2>Credential inventory</h2><p>References are names, not key values. Unlock to verify which entries are saved.</p></div>
+      <form id="credential-check">
+        <label id="credential-unlock">Verify with vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
+        <button>Check credential status</button>
+      </form>
+      <p id="credential-status" role="status"></p>
+      <div class="table-wrap"><table><caption>References for the selected profile</caption><thead><tr><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Value</th></tr></thead><tbody id="credential-rows"></tbody></table></div>
+      <div class="section-intro"><h2>Save a credential</h2></div>
       <p class="note">Values are never shown after saving. To add a fallback key, save that route and its key reference in Model first.</p>
       <form id="secret">
-        <label>Credential <select name="kind"><option value="provider">Provider API key</option><option value="telegram">Telegram bot token</option><option value="slack-app">Slack app token</option><option value="slack-bot">Slack bot token</option></select></label>
+        <label>Credential <select name="kind"><option value="provider">Provider API key</option><option value="telegram">Telegram bot token</option><option value="slack-app">Slack app token</option><option value="slack-bot">Slack bot token</option><option value="system-one">System One decision token</option></select></label>
         <label>Value <input type="password" name="secret" autocomplete="new-password" required></label>
         <label>Vault passphrase <input type="password" name="passphrase" autocomplete="off" required></label>
         <label id="confirm">Confirm new passphrase <input type="password" name="confirm" autocomplete="off"></label>

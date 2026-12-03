@@ -23,6 +23,24 @@ pub struct Turn {
     passphrase: String,
 }
 
+impl Turn {
+    pub(super) fn isolated(
+        name: String,
+        revision: String,
+        prompt: String,
+        mut passphrase: Zeroizing<String>,
+    ) -> Self {
+        Self {
+            name,
+            revision,
+            prompt,
+            history: Vec::new(),
+            use_context: false,
+            passphrase: std::mem::take(&mut *passphrase),
+        }
+    }
+}
+
 pub async fn answer(path: PathBuf, mut turn: Turn) -> Result<String> {
     ensure!(store::name_valid(&turn.name), "Choose a saved profile.");
     ensure!(

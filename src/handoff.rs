@@ -188,6 +188,22 @@ impl Store {
         })
     }
 
+    /// Metadata for the authenticated local operator. Never includes remote actors or payloads.
+    pub(crate) fn statuses(&self, policy: &impl Policy, now: u64) -> Vec<serde_json::Value> {
+        self.state.records.values().rev().filter(|item| item.live(now)).map(|item| {
+            let state = if !item.currently_allowed(policy, now) {
+                "blocked"
+            } else if item.approved(policy, now) {
+                "ready for recipient"
+            } else if item.source_approved(policy) {
+                "awaiting destination manager"
+            } else {
+                "awaiting source manager"
+            };
+            serde_json::json!({"id":item.id,"source":item.from.profile,"target":item.to.profile,"state":state})
+        }).collect()
+    }
+
     pub(crate) fn pending(
         &self,
         policy: &impl Policy,

@@ -10,6 +10,7 @@ import subprocess
 import ssl
 import socket
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -26,6 +27,12 @@ with tempfile.TemporaryDirectory() as tmp:
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), payload))
+            if self.path == "/decide":
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.end_headers()
+                self.wfile.write(b'{"decision":"deny"}')
+                return
             if payload.get("model") == "dashboard-rate-limit":
                 self.send_error(429)
                 return
@@ -186,6 +193,47 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("Bearer local-model-key","dashboard-rate-limit"),
                 ("Bearer local-backup-key","dashboard-backup"),
             ]
+            assert call("chat/jobs")["jobs"] == []
+            worker = call("chat/jobs/start", profile_payload(mode="worker", prompt="Isolated worker notes",passphrase=passphrase))
+            for _ in range(50):
+                state = next(j for j in call("chat/jobs")["jobs"] if j["id"] == worker["id"])
+                if state["state"] != "running":
+                    break
+                time.sleep(.1)
+            assert state["state"] == "complete" and state["reply"] == "Fixture dashboard reply"
+            assert state["target"] == "personal" and "passphrase" not in state
+            count = len(requests)
+            call("chat/jobs/start", profile_payload(mode="consult", source="work", prompt="Ask another bot",passphrase=passphrase), want=400)
+            assert len(requests) == count
+            work = call("profile", {"name":"work"})
+            ws = work["settings"]
+            ws.update(handoff_peers="personal")
+            call("save", {"name":"work","revision":work["revision"],"settings":ws})
+            vals.update(handoff_peers="work")
+            call("save", profile_payload(settings=vals))
+            consult = call("chat/jobs/start", profile_payload(mode="consult",source="work",prompt="Ask another bot",passphrase=passphrase))
+            for _ in range(50):
+                state = next(j for j in call("chat/jobs")["jobs"] if j["id"] == consult["id"])
+                if state["state"] != "running":
+                    break
+                time.sleep(.1)
+            assert state["state"] == "complete" and state["source"] == "work" and state["target"] == "personal"
+            assert call("chat/handoffs")["handoffs"] == []
+            locked = call("credentials",profile_payload())
+            assert locked["locked"] and all(row["status"] == "locked" for row in locked["entries"])
+            checked = call("credentials",profile_payload(passphrase=passphrase))
+            assert not checked["locked"]
+            assert next(row for row in checked["entries"] if row["reference"] == "LAUREN_DASHBOARD_BACKUP_KEY")["status"] == "saved"
+            assert "local-backup-key" not in json.dumps(checked)
+            call("credentials",profile_payload(passphrase="wrong"),want=400)
+            call("system-one", profile_payload(settings={"enabled":True,"endpoint":fixture_url+"/decide",
+                "token_env":"LAUREN_DASHBOARD_POLICY","model":"test-policy","timeout_ms":2000}))
+            call("secret",profile_payload(kind="system-one",secret="fixture-policy-key",passphrase=passphrase))
+            start_count = len(requests)
+            call("chat",profile_payload(prompt="This must be blocked",passphrase=passphrase),want=400)
+            assert [r[0] for r in requests[start_count:]] == ["/decide"]
+            assert requests[-1][1] == "Bearer fixture-policy-key"
+            call("system-one",profile_payload(settings=None))
             vals.update(telegram=True, telegram_key="LAUREN_DASHBOARD_BOT", telegram_users="123")
             call("save", profile_payload(settings=vals))
             call("secret", profile_payload(kind="telegram",secret="123:syntheticBotToken",passphrase=passphrase))

@@ -26,7 +26,9 @@ function routeFromHash() {
 let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
-let historyPairs = [], chatEpoch = 0, referenceEpoch = 0, activeVault = false;
+let referenceEpoch = 0, activeVault = false, botProfiles = [];
+const chats = new Map();
+let chatSequence = 0, activityEpoch = 0, activityTimer = null;
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
   $("status").textContent = text;
@@ -59,9 +61,18 @@ function showPanel(view) {
   if (view !== "channels") stopPreview();
   if (view !== "model") $("catalog-pass").value = "";
   panel = view;
-  if (view !== "chat") $("chat-form").elements.passphrase.value = "";
+  if (view !== "chat") {
+    $("chat-form").elements.passphrase.value = "";
+    $("job-form").elements.passphrase.value = "";
+    clearTimeout(activityTimer);
+    activityEpoch++;
+  }
   if (view !== "gateway") $("gateway-form").elements.passphrase.value = "";
-  if (view !== "vault") $("secret").reset();
+  if (view !== "vault") {
+    $("secret").reset();
+    $("credential-check").reset();
+    $("credential-rows").replaceChildren();
+  }
   const [group,title,description] = pages[view];
   $("page-group").textContent = group;
   $("page-title").textContent = title;
@@ -78,7 +89,9 @@ function showPanel(view) {
   $("provider-section").hidden = view !== "model";
   renderPairing();
   if (view === "memory" && selected) refreshReferences();
+  if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
+  if (view === "chat" && selected && !$("activity-panel").hidden) refreshActivity();
 }
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
@@ -88,6 +101,7 @@ async function list(preferred) {
   const result = await api("profiles");
   revision = result.revision;
   $("profiles").replaceChildren();
+  botProfiles = result.profiles;
   $("create").hidden = false;
   $("create-panel").hidden = false;
   for (const item of result.profiles) {
@@ -120,12 +134,30 @@ async function openProfile(name) {
     referencePage = 1;
     showPlatform("telegram");
   }
-  if (selected !== name || revision !== result.revision) resetChat();
+  if (selected !== name || revision !== result.revision) {
+    $("chat-form").reset();
+    $("job-form").reset();
+    $("job-target").hidden = true;
+  }
   selected = name;
   activeVault = result.vault;
   $("chat-unlock").hidden = !activeVault;
   $("gateway-unlock").hidden = !activeVault;
+  $("job-unlock").hidden = !activeVault;
   $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
+  $("chat-bot-title").textContent = name;
+  const summary = botProfiles.find(bot => bot.name === name);
+  if (summary) Object.assign(summary,{model:result.settings.model,provider:result.settings.provider,
+    telegram:result.settings.telegram,slack:result.settings.slack,whatsapp:result.settings.whatsapp});
+  $("gateway-profiles").replaceChildren();
+  for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>bot[c] ? "Configured" : "Off")]);
+  $("credential-unlock").hidden = !activeVault;
+  renderSystemOne(result.system_one);
+  const routeIdentity = JSON.stringify([result.settings.provider,result.settings.model,result.settings.key_ref,result.providers[result.settings.provider]?.base_url]);
+  if (botChat(name).route && botChat(name).route !== routeIdentity) chats.delete(name);
+  botChat(name).route = routeIdentity;
+  renderBots();
+  renderChat();
   $("reference-folders").textContent = "Markdown folders: profiles/" + name + "/memory/ and profiles/" + name + "/knowledge/ beside lauren.toml.";
   revision = result.revision;
   providers = result.providers;
@@ -157,7 +189,10 @@ async function openProfile(name) {
   $("confirm").hidden = result.vault;
   $("vault").hidden = true;
   renderFallback(result.fallback);
-  $("tools-info").textContent = "MCP: " + (result.mcp.join(", ") || "None") + " · Skills: " + (result.skills.join(", ") || "None");
+  $("tools-info").replaceChildren();
+  for (const [type, entries] of Object.entries({MCP:result.mcp, Skills:result.skills, Peers:result.peers,
+    "Built-in tools":Object.keys(result.builtins||{}).filter(k=>result.builtins[k])}))
+    addRow($("tools-info"),[type,entries.join(", ") || "None"]);
   for (const button of $("profiles").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.name === name));
   $("sections").hidden = false;
   $("mobile-menu").hidden = false;
@@ -276,6 +311,80 @@ action($("secret"), async () => {
   await openProfile(selected);
   status(result.message);
 });
+const providerPresets = {
+  OpenRouter:["openrouter","openai_compatible","https://openrouter.ai/api/v1"],
+  OpenAI:["openai","openai_compatible","https://api.openai.com/v1"],
+  Anthropic:["anthropic","anthropic_compatible","https://api.anthropic.com/v1"],
+  DeepSeek:["deepseek","openai_compatible","https://api.deepseek.com"],
+  Groq:["groq","openai_compatible","https://api.groq.com/openai/v1"],
+  "Ollama (local)":["ollama","openai_compatible","http://127.0.0.1:11434/v1"]
+};
+$("provider-preset").onchange = event => {
+  const preset = providerPresets[event.target.value];
+  if (!preset) return;
+  const fields = $("provider").elements;
+  [fields.namedItem("name").value,fields.protocol.value,fields.base_url.value] = preset;
+};
+function addRow(table,cells) {
+  const row = document.createElement("tr");
+  for (const [index,value] of cells.entries()) {
+    const cell = document.createElement(index === 0 ? "th" : "td");
+    if (index === 0) cell.scope = "row";
+    cell.textContent = value;
+    row.append(cell);
+  }
+  table.append(row);
+}
+async function loadCredentials(passphrase) {
+  const name = selected, current = revision;
+  $("credential-rows").replaceChildren();
+  try {
+    const result = await api("credentials",{name,revision:current,passphrase});
+    if (name !== selected || current !== revision || panel !== "vault") return;
+    for (const entry of result.entries) {
+      const label = {saved:"Saved in vault",locked:"Locked",missing:"Not set",environment:"Set in environment"}[entry.status];
+      addRow($("credential-rows"),[entry.reference,label,["saved","environment"].includes(entry.status) ? "••••••••" : "—"]);
+    }
+    $("credential-status").textContent = result.locked ? "Vault locked. Enter the passphrase to verify saved entries."
+      : result.entries.length ? "Credential presence checked. This does not test provider authentication."
+      : "No credentials are referenced by this profile.";
+  } catch(error) {
+    if (name === selected && current === revision && panel === "vault") $("credential-status").textContent = error.message;
+  }
+}
+action($("credential-check"), async () => {
+  const field = $("credential-check").elements.passphrase;
+  const pass = field.value;
+  field.value = "";
+  await loadCredentials(pass);
+});
+const systemOne = $("system-one");
+function renderSystemOne(settings) {
+  systemOne.reset();
+  $("remove-system-one").hidden = !settings;
+  if (!settings) return;
+  for (const [key,value] of Object.entries(settings)) {
+    const el = systemOne.elements.namedItem(key);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = value;
+    else el.value = value;
+  }
+}
+async function saveSystemOne(settings) {
+  if (dirty || fallbackDirty) throw Error("Save or discard profile and fallback changes first.");
+  const name = selected;
+  const result = await api("system-one",{name,revision,settings});
+  if (name === selected) { await openProfile(name); status(result.message); }
+}
+action(systemOne, async () => {
+  const fields = systemOne.elements;
+  await saveSystemOne({enabled:fields.enabled.checked,endpoint:fields.endpoint.value.trim(),
+    model:fields.model.value.trim(),token_env:fields.token_env.value.trim(),timeout_ms:Number(fields.timeout_ms.value)});
+});
+$("remove-system-one").onclick = () => {
+  if (confirm("Remove the decision service configuration from this profile?"))
+    saveSystemOne(null).catch(error=>status(error.message,true));
+};
 function fallbackLimits() {
   $("fallback-add").disabled = $("fallback-rows").children.length >= 5;
   $("fallback-retries").disabled = $("fallback-mode").value !== "retry";
@@ -499,14 +608,81 @@ $("cancel").onclick = async () => {
   }
   if (attempt === pairing) renderPairing();
 };
-function resetChat() {
-  chatEpoch++;
-  historyPairs = [];
-  $("chat-lines").replaceChildren();
-  $("chat-empty").hidden = false;
-  $("chat-status").textContent = "";
-  $("chat-form").reset();
+function newThread() {
+  return {id:String(++chatSequence), title:"New chat", turns:[], count:0, pending:false, error:""};
 }
+function botChat(name) {
+  if (!chats.has(name)) {
+    const first = newThread();
+    chats.set(name,{threads:[first], current:first.id});
+  }
+  return chats.get(name);
+}
+function currentThread(name) {
+  const session = botChat(name);
+  return session.threads.find(thread => thread.id === session.current);
+}
+function renderBots() {
+  $("chat-bots").replaceChildren();
+  $("job-target-select").replaceChildren();
+  for (const bot of botProfiles) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = bot.name;
+    button.setAttribute("aria-current",String(bot.name === selected));
+    button.onclick = () => {
+      if (bot.name === selected) return;
+      if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
+      openProfile(bot.name).catch(error => status(error.message,true));
+    };
+    $("chat-bots").append(button);
+    if (bot.name !== selected) {
+      const option = document.createElement("option");
+      option.value = option.textContent = bot.name;
+      $("job-target-select").append(option);
+    }
+  }
+}
+function renderChat() {
+  const session = botChat(selected), thread = currentThread(selected);
+  const picker = $("conversation"), lines = $("chat-lines");
+  const button = $("chat-form").querySelector("button");
+  picker.replaceChildren();
+  for (const candidate of session.threads) {
+    const option = document.createElement("option");
+    option.value = candidate.id;
+    option.textContent = candidate.title;
+    picker.append(option);
+  }
+  picker.value = thread.id;
+  lines.replaceChildren();
+  $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
+  for (const [prompt,reply] of thread.turns) {
+    appendRecord(lines,"You",prompt);
+    appendRecord(lines,"Lauren",reply);
+  }
+  if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
+  lines.scrollTop = lines.scrollHeight;
+  $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
+  button.disabled = thread.pending;
+}
+function resetChat() {
+  const session = botChat(selected), thread = newThread();
+  if (session.threads.length >= 12) {
+    const last = session.threads.findLastIndex(candidate => !candidate.pending);
+    if (last >= 0) session.threads.splice(last,1);
+    else return;
+  }
+  session.threads.unshift(thread);
+  session.current = thread.id;
+  $("chat-form").reset();
+  renderChat();
+}
+$("conversation").onchange = event => {
+  botChat(selected).current = event.target.value;
+  $("chat-form").reset();
+  renderChat();
+};
 function appendRecord(list, title, value) {
   const row = document.createElement("li");
   const label = document.createElement("strong");
@@ -522,28 +698,124 @@ function boundedText(value) {
   return Array.from(value).slice(0,600).join("");
 }
 $("chat-reset").onclick = resetChat;
-action($("chat-form"), async () => {
-  const form = $("chat-form"), name = selected, epoch = chatEpoch;
-  if (dirty || fallbackDirty) throw Error("Save or discard settings changes before starting a model turn.");
+function handleCommand(command,name) {
+  const thread = currentThread(name);
+  if (command === "/new") { resetChat(); return; }
+  if (command === "/activity") { chatView(true); return; }
+  if (command === "/help") {
+    $("chat-command-list").hidden = false;
+    $("chat-command-list").open = true;
+    return;
+  }
+  if (command === "/model") {
+    $("chat-status").textContent = "Configured route: " + $("chat-route").textContent;
+    return;
+  }
+  if (command === "/usage") {
+    $("chat-status").textContent = thread.count + " replied turns in this conversation. Provider tokens, retries and cost are not measured here.";
+    return;
+  }
+  $("chat-status").textContent = "Unknown local command. Try /help.";
+}
+$("chat-help").onclick = () => handleCommand("/help",selected);
+$("chat-form").onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget, name = selected, thread = currentThread(name);
+  if (thread.pending) return;
+  if (dirty || fallbackDirty) {
+    status("Save or discard settings changes before starting a model turn.",true);
+    return;
+  }
   const prompt = form.elements.prompt.value.trim();
   if (!prompt) return;
-  const body = {name,revision,prompt,history:historyPairs,use_context:form.elements.context.checked,
-    passphrase:form.elements.passphrase.value};
-  form.elements.passphrase.value = "";
-  $("chat-status").textContent = "Waiting for the selected provider…";
-  try {
-    const result = await api("chat", body, AbortSignal.timeout(72000));
-    if (epoch !== chatEpoch || name !== selected) return;
-    $("chat-empty").hidden = true;
-    appendRecord($("chat-lines"),"You",prompt);
-    appendRecord($("chat-lines"),"Lauren",result.reply);
-    $("chat-lines").lastChild.scrollIntoView({block:"nearest"});
-    historyPairs = [...historyPairs,[boundedText(prompt),boundedText(result.reply)]].slice(-6);
-    if (form.elements.prompt.value.trim() === prompt) form.elements.prompt.value = "";
-    $("chat-status").textContent = "";
-  } catch(error) {
-    if (epoch === chatEpoch && name === selected) $("chat-status").textContent = error.message;
+  if (prompt.startsWith("/")) {
+    form.elements.prompt.value = "";
+    handleCommand(prompt,name);
+    return;
   }
+  const body = {name,revision,prompt,
+    history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
+    use_context:form.elements.context.checked,passphrase:form.elements.passphrase.value};
+  form.elements.passphrase.value = "";
+  form.elements.prompt.value = "";
+  thread.pending = true;
+  thread.pendingPrompt = prompt;
+  thread.error = "";
+  if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
+  renderChat();
+  try {
+    const result = await api("chat",body,AbortSignal.timeout(72000));
+    thread.turns = [...thread.turns,[prompt,result.reply]].slice(-40);
+    thread.count++;
+  } catch(error) {
+    thread.error = error.message;
+    if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = prompt;
+  } finally {
+    thread.pending = false;
+    delete thread.pendingPrompt;
+    if (name === selected && currentThread(name) === thread) renderChat();
+  }
+};
+function chatView(showActivity) {
+  $("conversation-panel").hidden = showActivity;
+  $("activity-panel").hidden = !showActivity;
+  $("conversation-tab").setAttribute("aria-pressed",String(!showActivity));
+  $("activity-tab").setAttribute("aria-pressed",String(showActivity));
+  if (showActivity) refreshActivity();
+  else {
+    clearTimeout(activityTimer);
+    activityEpoch++;
+    $("job-form").elements.passphrase.value = "";
+  }
+}
+$("conversation-tab").onclick = () => chatView(false);
+$("activity-tab").onclick = () => chatView(true);
+async function refreshActivity() {
+  clearTimeout(activityTimer);
+  const epoch = ++activityEpoch;
+  try {
+    const {jobs} = await api("chat/jobs");
+    if (epoch !== activityEpoch) return;
+    const list = $("job-list");
+    list.replaceChildren();
+    for (const job of jobs) {
+      const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
+      appendRecord(list,title,job.task + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+    }
+    if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
+    if (jobs.some(j=>j.state === "running")) activityTimer = setTimeout(refreshActivity,1100);
+  } catch(error) {
+    if (epoch === activityEpoch) $("job-status").textContent = error.message;
+  }
+  try {
+    const {handoffs} = await api("chat/handoffs");
+    if (epoch !== activityEpoch) return;
+    const list = $("handoff-list");
+    list.replaceChildren();
+    $("handoff-status").textContent = handoffs.length ? "" : "No outstanding reviewed handoffs.";
+    for (const item of handoffs) appendRecord(list,"#" + item.id + " · " + item.source + " → " + item.target,item.state);
+  } catch(error) {
+    if (epoch === activityEpoch) $("handoff-status").textContent = error.message;
+  }
+}
+$("activity-refresh").onclick = refreshActivity;
+$("job-form").elements.mode.onchange = event => { $("job-target").hidden = event.target.value !== "consult"; };
+action($("job-form"), async () => {
+  const form = $("job-form");
+  if (dirty || fallbackDirty) throw Error("Save or discard profile changes first.");
+  const mode = form.elements.mode.value, source = selected;
+  const name = mode === "consult" ? form.elements.target.value : source;
+  const prompt = form.elements.prompt.value.trim();
+  if (!name || !prompt) throw Error("Choose a bot and enter the task to share.");
+  const body = {name,mode,revision,prompt,passphrase:form.elements.passphrase.value};
+  if (mode === "consult") body.source = source;
+  form.elements.passphrase.value = "";
+  try {
+    const result = await api("chat/jobs/start",body);
+    form.elements.prompt.value = "";
+    $("job-status").textContent = "Task #" + result.id + " started.";
+    if (panel === "chat" && !$("activity-panel").hidden) await refreshActivity();
+  } catch(error) { $("job-status").textContent = error.message; }
 });
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;

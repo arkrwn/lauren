@@ -2,7 +2,8 @@ use crate::settings_store as store;
 use anyhow::{Context, Result, bail, ensure};
 use lauren::{
     config::{
-        Config, FallbackSettings, Profile, Provider, Slack, Telegram, VaultSettings, WhatsApp,
+        Config, FallbackSettings, Profile, Provider, Slack, SystemOne, Telegram, VaultSettings,
+        WhatsApp,
     },
     vault::Vault,
 };
@@ -189,6 +190,11 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
         let reference = match kind {
             "provider" => profile.api_key_env.as_deref(),
             "telegram" => profile.telegram.as_ref().map(|t| t.token_env.as_str()),
+            "system-one" => profile
+                .hooks
+                .system_one
+                .as_ref()
+                .map(|hook| hook.token_env.as_str()),
             "slack-app" => profile.slack.as_ref().map(|s| s.app_token_env.as_str()),
             "slack-bot" => profile.slack.as_ref().map(|s| s.bot_token_env.as_str()),
             _ => {
@@ -259,12 +265,73 @@ fn profile_summary(cfg: &Config) -> Value {
     json!(
         cfg.profiles
             .iter()
-            .map(|(n, p)| json!({"name":n,"model":p.model,"provider":p.provider}))
+            .map(|(n, p)| json!({"name":n,"model":p.model,"provider":p.provider,"telegram":p.telegram.is_some(),"slack":p.slack.is_some(),"whatsapp":p.whatsapp.is_some()}))
             .collect::<Vec<_>>()
     )
 }
 pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
     match route {
+        "/api/credentials" => {
+            let (revision, cfg) = store::snapshot(path)?;
+            if field(&body, "revision")? != revision {
+                return Err(store::Stale.into());
+            }
+            let n = name(&body)?;
+            let profile = cfg.profiles.get(n).context("Unknown profile.")?;
+            let pass = Zeroizing::new(match body["passphrase"].take() {
+                Value::String(s) => s,
+                _ => String::new(),
+            });
+            ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
+            let vault_path = cfg.vault_path(path);
+            let vault = vault_path
+                .as_ref()
+                .filter(|_| !pass.is_empty())
+                .map(|p| Vault::read(p, pass.as_bytes()).context("Cannot unlock the vault."))
+                .transpose()?;
+            let locked = vault_path.is_some() && vault.is_none();
+            let n = name(&body)?;
+            let entries = store::credential_refs(profile)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|reference| -> Result<Value> {
+                    let status = if locked {
+                        "locked"
+                    } else if let Some(vault) = &vault {
+                        if vault.get(n, reference).is_some() {
+                            "saved"
+                        } else {
+                            "missing"
+                        }
+                    } else if store::environment_secret(reference)?.is_some() {
+                        "environment"
+                    } else {
+                        "missing"
+                    };
+                    Ok(json!({"reference":reference,"status":status}))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(json!({"locked":locked,"entries":entries}))
+        }
+        "/api/system-one" => {
+            let n = name(&body)?.to_owned();
+            let rev = field(&body, "revision")?.to_owned();
+            ensure!(
+                body.get("settings").is_some(),
+                "System One settings are required."
+            );
+            let settings: Option<SystemOne> = serde_json::from_value(body["settings"].take())
+                .map_err(|_| anyhow::anyhow!("Invalid System One settings."))?;
+            store::update(path, Some(&rev), |cfg| {
+                cfg.profiles
+                    .get_mut(&n)
+                    .context("Unknown profile.")?
+                    .hooks
+                    .system_one = settings;
+                Ok(())
+            })?;
+            Ok(json!({"message":"System One settings saved. Restart the gateway to apply them."}))
+        }
         "/api/references" | "/api/references/save" => {
             let (revision, cfg) = store::snapshot(path)?;
             let n = name(&body)?;
@@ -312,7 +379,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
                 "vault":cfg.vault.is_some(),"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
-                "fallback":p.fallback}),
+                "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers}),
             )
         }
         "/api/save" => {

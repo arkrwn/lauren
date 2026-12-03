@@ -1,5 +1,6 @@
 mod chat;
 pub(crate) mod gateway;
+mod jobs;
 mod models;
 mod pairing;
 mod settings;
@@ -31,6 +32,7 @@ struct App {
     credential: hmac::Tag,
     pairing: pairing::Pairing,
     gateway: gateway::Gateway,
+    jobs: jobs::Jobs,
 }
 pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Result<()> {
     let mut port = PORT;
@@ -112,6 +114,7 @@ SHA-256: {}",
         credential,
         pairing: Default::default(),
         gateway: Default::default(),
+        jobs: Default::default(),
     });
     println!("{}/#{}", app.origin, token.as_str());
     std::io::stdout().flush()?;
@@ -243,7 +246,14 @@ impl App {
         let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid request.");
         };
-        if route == "/api/chat" || route == "/api/gateway" {
+        if matches!(
+            route.as_str(),
+            "/api/chat"
+                | "/api/gateway"
+                | "/api/chat/jobs"
+                | "/api/chat/jobs/start"
+                | "/api/chat/handoffs"
+        ) {
             let result = if route == "/api/chat" {
                 match serde_json::from_value(body) {
                     Ok(turn) => chat::answer(self.path.clone(), turn)
@@ -252,7 +262,19 @@ impl App {
                     Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid chat request."),
                 }
             } else {
-                self.gateway.handle(&self.path, body).await
+                match route.as_str() {
+                    "/api/chat/jobs" => self.jobs.list(),
+                    "/api/chat/jobs/start" => self.jobs.start(self.path.clone(), body).await,
+                    "/api/chat/handoffs" => {
+                        let path = self.path.clone();
+                        tokio::task::spawn_blocking(move || jobs::handoffs(&path))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(anyhow::anyhow!("Handoff metadata unavailable."))
+                            })
+                    }
+                    _ => self.gateway.handle(&self.path, body).await,
+                }
             };
             return match result {
                 Ok(result) => data(StatusCode::OK, result),
