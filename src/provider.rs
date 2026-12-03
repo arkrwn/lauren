@@ -150,33 +150,69 @@ pub async fn answer(
     Ok(text)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    Deny,
+    Review,
+}
+
+impl Decision {
+    pub fn rejection(self) -> Option<&'static str> {
+        match self {
+            Self::Allow => None,
+            Self::Deny => Some("System One declined this turn"),
+            Self::Review => Some("System One requires review before a model turn"),
+        }
+    }
+}
+
 /// Experimental external policy can veto a turn, never grant permissions.
 pub async fn decision(
     client: &Client,
     profile_name: &str,
     settings: &crate::config::SystemOne,
     prompt: &str,
-) -> Result<bool> {
+) -> Result<Decision> {
     if !settings.enabled {
-        return Ok(true);
+        return Ok(Decision::Allow);
     }
     let key = credential(profile_name, &settings.token_env)?;
-    let response = client
+    let mut response = client
         .post(endpoint(&settings.endpoint)?)
+        .timeout(Duration::from_millis(settings.timeout_ms))
         .bearer_auth(key)
         .json(&json!({"model":settings.model,"event":"before_model","text":prompt}))
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("decision request failed"))?;
+        .map_err(decision_error)?;
     ensure!(
         response.status().is_success(),
         "decision backend unavailable"
     );
-    let body = setup_json(response).await?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(decision_error)? {
+        ensure!(
+            bytes.len().saturating_add(chunk.len()) <= 16 * 1024,
+            "decision response too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    let body: Value =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid decision response"))?;
     match body["decision"].as_str() {
-        Some("allow") => Ok(true),
-        Some("deny" | "review") => Ok(false),
+        Some("allow") => Ok(Decision::Allow),
+        Some("deny") => Ok(Decision::Deny),
+        Some("review") => Ok(Decision::Review),
         _ => anyhow::bail!("unknown decision; defaulting to deny"),
+    }
+}
+
+fn decision_error(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() {
+        anyhow::anyhow!("decision request timed out")
+    } else {
+        anyhow::anyhow!("decision request failed")
     }
 }
 

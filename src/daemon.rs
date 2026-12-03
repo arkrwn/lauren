@@ -219,9 +219,11 @@ impl Runtime {
             ));
         }
         if let Some(settings) = &self.profile.hooks.system_one
-            && !decision(&self.http, &self.name, settings, text).await?
+            && let Some(message) = decision(&self.http, &self.name, settings, text)
+                .await?
+                .rejection()
         {
-            return Ok(None);
+            return Ok(route.still_allowed()?.then(|| message.into()));
         }
         if !route.still_allowed()? {
             return Ok(None);
@@ -1283,6 +1285,7 @@ mod chat_acceptance {
             enabled: true,
             endpoint: "http://127.0.0.1:1".into(),
             token_env: "LAUREN_MISSING_HOOK_TEST_KEY".into(),
+            timeout_ms: 3000,
             model: "fixture".into(),
         });
         runtime.profile.hooks.audit_completed_turns = true;

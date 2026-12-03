@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -28,7 +29,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"decision": prompt, "metadata": hook_key}).encode())
+            if prompt == "slow":
+                time.sleep(.75)
+            detail = hook_key * 4000 if prompt == "oversized" else hook_key
+            decision = "allow" if prompt in {"slow", "oversized"} else prompt
+            try:
+                self.wfile.write(json.dumps({"decision": decision, "metadata": detail}).encode())
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
         prompt = body["messages"][-1]["content"]
         calls[(self.path, prompt)] += 1
@@ -143,6 +151,7 @@ enabled = {{enabled}}
 endpoint = "http://127.0.0.1:{server.server_port}/decide"
 token_env = "TEST_DECISION_KEY"
 model = "fixture-decision"
+timeout_ms = 200
 """
         command += ["--output", "jsonl"]
         path.write_text(original + hook.format(enabled="false"))
@@ -155,7 +164,7 @@ model = "fixture-decision"
 
         path.write_text(original + hook.format(enabled="true"))
         enabled_env = {**env, "TEST_DECISION_KEY": hook_key}
-        for decision in ["allow", "deny", "review", "invalid"]:
+        for decision in ["allow", "deny", "review", "invalid", "slow", "oversized"]:
             result = subprocess.run(command, input=decision, text=True, capture_output=True,
                                     env=enabled_env, timeout=10)
             allowed = decision == "allow"
@@ -167,6 +176,12 @@ model = "fixture-decision"
             assert calls[("/decide", decision)] == 1
             assert calls[(endpoint, decision)] == int(allowed)
             assert hook_key not in result.stdout + result.stderr
+            if decision == "review":
+                assert "requires review" in result.stderr
+            elif decision == "slow":
+                assert "timed out" in result.stderr
+            elif decision == "oversized":
+                assert "response too large" in result.stderr
     server.shutdown()
 print("Both provider dialects passed incremental text/JSONL, failure redaction and in-flight cancellation")
 print("System One passed disabled, allow, deny, review and invalid-decision checks")
