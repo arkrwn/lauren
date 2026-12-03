@@ -36,3 +36,10 @@ details{border-top:1px solid var(--border);padding-top:.8rem}
 summary{cursor:pointer}
 footer{max-width:72rem;margin:1rem auto;padding:0 1rem}
 @media(max-width:650px){main{grid-template-columns:1fr;margin:.8rem auto;gap:.7rem}#profiles{flex-direction:row}article,aside{padding:.9rem}}
+
+textarea{font:inherit;border:1px solid #849b90;border-radius:.42rem;padding:.5rem .7rem;color:inherit;background:#fff;width:100%;resize:vertical}
+#chat-lines,#reference-list{list-style:none;padding:0;display:grid;gap:.65rem}
+#chat-lines{max-height:52vh;overflow:auto}
+#chat-lines li,#reference-list li{padding:.65rem .85rem;border:1px solid var(--border);border-radius:.45rem;background:#f5f8f6}
+#chat-lines li p,#reference-list li p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.25rem 0 0}
+.button-row{display:flex;flex-wrap:wrap;gap:.4rem}

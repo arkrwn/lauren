@@ -211,6 +211,11 @@ async fn main() -> Result<()> {
     if matches!(command.to_str(), Some("setup" | "portal" | "settings")) {
         return portal::serve(args, command == "setup").await;
     }
+    if command == "__portal_gateway" {
+        let path = PathBuf::from(args.next().context("Missing portal settings path.")?);
+        ensure!(args.next().is_none(), "Unexpected gateway argument.");
+        return portal::gateway::worker(path).await;
+    }
     if command == "config" {
         return settings_store::cli(args);
     }

@@ -119,22 +119,6 @@ fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<&str>) -> 
     }
 }
 
-async fn answer_once(
-    client: &Client,
-    profile_name: &str,
-    provider: &Provider,
-    profile: &Profile,
-    history: &History,
-    prompt: &str,
-) -> Result<String> {
-    let key = profile
-        .api_key_env
-        .as_deref()
-        .map(|name| credential(profile_name, name))
-        .transpose()?;
-    answer_with_key(client, provider, profile, history, prompt, key.as_deref()).await
-}
-
 pub const QUICK_OPENROUTER_URL: &str = "https://openrouter.ai/api/v1";
 
 /// A quick terminal credential is valid only for the built-in OpenRouter
@@ -213,6 +197,18 @@ pub async fn decision(
         return Ok(Decision::Allow);
     }
     let key = credential(profile_name, &settings.token_env)?;
+    decision_with_key(client, settings, prompt, &key).await
+}
+
+pub async fn decision_with_key(
+    client: &Client,
+    settings: &crate::config::SystemOne,
+    prompt: &str,
+    key: &str,
+) -> Result<Decision> {
+    if !settings.enabled {
+        return Ok(Decision::Allow);
+    }
     let mut response = client
         .post(endpoint(&settings.endpoint)?)
         .timeout(Duration::from_millis(settings.timeout_ms))
@@ -469,6 +465,16 @@ impl ModelTurn<'_> {
     }
 
     pub async fn answer(self, allowed: impl Fn() -> Result<bool>) -> Result<String> {
+        let name = self.profile_name;
+        self.answer_with_credentials(allowed, |reference| credential(name, reference))
+            .await
+    }
+
+    pub async fn answer_with_credentials(
+        self,
+        allowed: impl Fn() -> Result<bool>,
+        resolve: impl Fn(&str) -> Result<String>,
+    ) -> Result<String> {
         let routes = self.routes()?;
         let mut pass = 0_u8;
         let process = async {
@@ -476,13 +482,19 @@ impl ModelTurn<'_> {
                 let mut last = None;
                 for (provider, profile) in &routes {
                     ensure!(allowed()?, "turn no longer authorized");
-                    match answer_once(
+                    let key = profile
+                        .api_key_env
+                        .as_deref()
+                        .map(&resolve)
+                        .transpose()?
+                        .map(zeroize::Zeroizing::new);
+                    match answer_with_key(
                         self.client,
-                        self.profile_name,
                         provider,
                         profile,
                         self.history,
                         self.prompt,
+                        key.as_deref().map(String::as_str),
                     )
                     .await
                     {

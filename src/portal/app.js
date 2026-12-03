@@ -9,6 +9,7 @@ const token = sessionStorage.getItem("laurenPortal");
 let selected = "", revision = "", panel = "model", providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
+let historyPairs = [], chatEpoch = 0, referenceEpoch = 0, activeVault = false;
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
@@ -40,11 +41,15 @@ function showPanel(view) {
   if (view !== "channels") stopPreview();
   if (view !== "model") $("catalog-pass").value = "";
   panel = view;
+  if (view !== "chat") $("chat-form").elements.passphrase.value = "";
+  if (view !== "gateway") $("gateway-form").elements.passphrase.value = "";
   for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
   for (const button of $("sections").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.panel === view));
-  $("save").hidden = view === "vault";
+  $("save").hidden = !["model","persona","channels","advanced"].includes(view);
   $("provider-section").hidden = view !== "model";
   renderPairing();
+  if (view === "memory" && selected) refreshReferences();
+  if (view === "gateway" && selected) gatewayAction("status");
 }
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
@@ -72,7 +77,19 @@ async function openProfile(name) {
   const request = ++profileRequest;
   const result = await api("profile", {name});
   if (request !== profileRequest) return;
+  if (selected !== name) {
+    $("references-form").reset();
+    $("reference-key").hidden = true;
+    $("reference-list").replaceChildren();
+    $("gateway-form").reset();
+  }
+  if (selected !== name || revision !== result.revision) resetChat();
   selected = name;
+  activeVault = result.vault;
+  $("chat-unlock").hidden = !activeVault;
+  $("gateway-unlock").hidden = !activeVault;
+  $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
+  $("reference-folders").textContent = "Markdown folders: profiles/" + name + "/memory/ and profiles/" + name + "/knowledge/ beside lauren.toml.";
   revision = result.revision;
   providers = result.providers;
   loadedProvider = result.settings.provider;
@@ -365,5 +382,114 @@ $("cancel").onclick = async () => {
   }
   if (attempt === pairing) renderPairing();
 };
+function resetChat() {
+  chatEpoch++;
+  historyPairs = [];
+  $("chat-lines").replaceChildren();
+  $("chat-status").textContent = "";
+  $("chat-form").reset();
+}
+function appendRecord(list, title, value) {
+  const row = document.createElement("li");
+  const label = document.createElement("strong");
+  const body = document.createElement("p");
+  label.textContent = title;
+  body.textContent = value;
+  row.append(label, body);
+  list.append(row);
+}
+function boundedText(value) {
+  // Four bytes per scalar is the UTF-8 upper bound.
+  return Array.from(value).slice(0,600).join("");
+}
+$("chat-reset").onclick = resetChat;
+action($("chat-form"), async () => {
+  const form = $("chat-form"), name = selected, epoch = chatEpoch;
+  if (dirty || fallbackDirty) throw Error("Save or discard settings changes before starting a model turn.");
+  const prompt = form.elements.prompt.value.trim();
+  if (!prompt) return;
+  const body = {name,revision,prompt,history:historyPairs,use_context:form.elements.context.checked,
+    passphrase:form.elements.passphrase.value};
+  form.elements.passphrase.value = "";
+  $("chat-status").textContent = "Waiting for the selected provider…";
+  try {
+    const result = await api("chat", body, AbortSignal.timeout(72000));
+    if (epoch !== chatEpoch || name !== selected) return;
+    appendRecord($("chat-lines"),"You",prompt);
+    appendRecord($("chat-lines"),"Lauren",result.reply);
+    $("chat-lines").lastChild.scrollIntoView({block:"nearest"});
+    historyPairs = [...historyPairs,[boundedText(prompt),boundedText(result.reply)]].slice(-6);
+    if (form.elements.prompt.value.trim() === prompt) form.elements.prompt.value = "";
+    $("chat-status").textContent = "";
+  } catch(error) {
+    if (epoch === chatEpoch && name === selected) $("chat-status").textContent = error.message;
+  }
+});
+async function refreshReferences() {
+  const epoch = ++referenceEpoch, name = selected;
+  $("reference-list").replaceChildren();
+  $("reference-status").textContent = "Loading profile references…";
+  try {
+    const result = await api("references", {name});
+    if (name !== selected || epoch !== referenceEpoch) return;
+    for (const item of result.records) {
+      const title = item.kind === "knowledge"
+        ? item.key + " · v" + item.version : item.kind + " memory #" + item.id;
+      appendRecord($("reference-list"),title,item.text);
+    }
+    $("reference-status").textContent = result.records.length ? "" : "No local-owner records yet.";
+  } catch(error) {
+    if (name === selected && epoch === referenceEpoch) $("reference-status").textContent = error.message;
+  }
+}
+const referencesForm = $("references-form");
+referencesForm.elements.kind.onchange = () => {
+  $("reference-key").hidden = referencesForm.elements.kind.value !== "knowledge";
+};
+action(referencesForm, async () => {
+  const name = selected;
+  const fields = Object.fromEntries(new FormData(referencesForm));
+  try {
+    const result = await api("references/save", {name,revision,...fields});
+    if (name !== selected) return;
+    referencesForm.elements.text.value = "";
+    await refreshReferences();
+    if (name === selected) $("reference-status").textContent = result.message;
+  } catch(error) {
+    if (name === selected) $("reference-status").textContent = error.message;
+  }
+});
+let gatewayBusy = false;
+async function gatewayAction(command) {
+  if (gatewayBusy) return;
+  const form = $("gateway-form");
+  const controls = form.querySelectorAll("button");
+  const changing = command === "start" || command === "restart";
+  const message = $("gateway-status");
+  if (changing && (dirty || fallbackDirty)) {
+    message.textContent = "Save or discard settings changes first.";
+    return;
+  }
+  gatewayBusy = true;
+  controls.forEach(b => b.disabled = true);
+  message.textContent = "Checking gateway…";
+  try {
+    const payload = {action:command,revision};
+    if (changing) {
+      payload.passphrase = form.elements.passphrase.value;
+      form.elements.passphrase.value = "";
+    }
+    const result = await api("gateway",payload,AbortSignal.timeout(30000));
+    message.textContent = result.message;
+  } catch(error) { message.textContent = error.message; }
+  finally {
+    controls.forEach(b => b.disabled = false);
+    gatewayBusy = false;
+  }
+}
+$("gateway-form").onclick = event => {
+  if (event.target.dataset.action) gatewayAction(event.target.dataset.action);
+};
+$("gateway-form").onsubmit = event => event.preventDefault();
 if (token) list().catch(e => status(e.message, true));
 else status("Open the private URL printed by lauren portal. If it expired, restart the portal.", true);

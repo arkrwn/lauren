@@ -1,0 +1,122 @@
+use crate::{local_context, settings_store as store};
+use anyhow::{Context, Result, ensure};
+use lauren::{
+    config::{Config, secret},
+    provider::{History, ModelTurn, decision_with_key},
+    vault::Vault,
+};
+use serde::Deserialize;
+use std::{path::PathBuf, time::Duration};
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    name: String,
+    revision: String,
+    prompt: String,
+    #[serde(default)]
+    history: History,
+    #[serde(default)]
+    use_context: bool,
+    #[serde(default)]
+    passphrase: String,
+}
+
+pub async fn answer(path: PathBuf, mut turn: Turn) -> Result<String> {
+    ensure!(store::name_valid(&turn.name), "Choose a saved profile.");
+    ensure!(
+        !turn.prompt.trim().is_empty() && turn.prompt.len() <= 8192,
+        "Enter a message of up to 8 KiB."
+    );
+    ensure!(
+        turn.history.len() <= 6
+            && turn
+                .history
+                .iter()
+                .all(|(a, b)| a.len() <= 2400 && b.len() <= 2400),
+        "Chat history is too large."
+    );
+    let pass = Zeroizing::new(std::mem::take(&mut turn.passphrase));
+    ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
+    let name = turn.name.clone();
+    let prompt = turn.prompt.clone();
+    let revision = turn.revision;
+    let use_context = turn.use_context;
+    let (cfg, vault, context) =
+        tokio::task::spawn_blocking(move || -> Result<(Config, Option<Vault>, Option<String>)> {
+            let (current, cfg) = store::snapshot(&path)?;
+            if current != revision {
+                return Err(store::Stale.into());
+            }
+            let profile = cfg.profiles.get(&name).context("Choose a saved profile.")?;
+            ensure!(
+                !profile
+                    .hooks
+                    .ignore_prefixes
+                    .iter()
+                    .any(|p| prompt.starts_with(p)),
+                "This message was ignored by the profile."
+            );
+            let needs_key = profile.api_key_env.is_some()
+                || profile.fallback.as_ref().is_some_and(|f| {
+                    f.models
+                        .iter()
+                        .any(|m| m.enabled && m.api_key_env.is_some())
+                })
+                || profile.hooks.system_one.as_ref().is_some_and(|h| h.enabled);
+            let vault = cfg
+                .vault_path(&path)
+                .filter(|_| needs_key)
+                .map(|storage| {
+                    ensure!(!pass.is_empty(), "Enter the vault passphrase to chat.");
+                    Vault::read(&storage, pass.as_bytes()).context("Cannot unlock the vault.")
+                })
+                .transpose()?;
+            let context = if use_context {
+                local_context::augment(&path, &name, &prompt)
+                    .context("Cannot read private profile references.")?
+            } else {
+                None
+            };
+            Ok((cfg, vault, context))
+        })
+        .await??;
+    let profile = &cfg.profiles[&turn.name];
+    let resolve = |reference: &str| match &vault {
+        Some(v) => v
+            .get(&turn.name, reference)
+            .map(str::to_owned)
+            .context("Save the selected route credential in Vault."),
+        None if cfg.vault.is_some() => anyhow::bail!("The vault is locked."),
+        None => secret(reference).context("Save the selected route credential in Vault."),
+    };
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(35))
+        .build()?;
+    if let Some(hook) = &profile.hooks.system_one
+        && hook.enabled
+    {
+        let key = Zeroizing::new(resolve(&hook.token_env)?);
+        let decision = decision_with_key(&http, hook, &turn.prompt, &key)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("The configured decision service could not check this turn.")
+            })?;
+        if let Some(reason) = decision.rejection() {
+            anyhow::bail!("{reason}");
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(50), ModelTurn {
+        client: &http, profile_name: &turn.name, providers: &cfg.providers, profile,
+        history: &turn.history, prompt: context.as_deref().unwrap_or(&turn.prompt),
+    }.answer_with_credentials(|| Ok(true), resolve)).await
+        .context("The model turn timed out.")?
+        .map_err(|e| {
+            if matches!(e.downcast_ref::<lauren::provider::ServiceError>(), Some(lauren::provider::ServiceError::Http(code)) if *code == reqwest::StatusCode::UNAUTHORIZED || *code == reqwest::StatusCode::FORBIDDEN) {
+                anyhow::anyhow!("The provider rejected its credential. Check Vault and model access.")
+            } else { anyhow::anyhow!("Model request failed. Check the provider, model ID and credential.") }
+        })
+}

@@ -374,3 +374,94 @@ pub(crate) fn terminal_references(settings: &Path, profile: &str) -> Result<Vec<
     }
     Ok(references)
 }
+
+#[derive(Serialize)]
+pub(crate) struct OwnerRecord {
+    id: u64,
+    kind: &'static str,
+    key: Option<String>,
+    version: Option<u32>,
+    text: String,
+}
+
+pub(crate) fn owner_records(settings: &Path, profile: &str) -> Result<Vec<OwnerRecord>> {
+    let scope = Scope::new(TERMINAL_ACTOR, TERMINAL_CONVERSATION)?;
+    let Some(store) = Store::existing(settings, profile)? else {
+        return Ok(Vec::new());
+    };
+    let data = store.load(storage::now()?)?;
+    let mut records: Vec<_> = data
+        .memories
+        .into_iter()
+        .filter(|m| m.note.scope == scope)
+        .map(|m| {
+            let kind = match m.kind {
+                Kind::Work => "work",
+                Kind::Daily => "daily",
+                Kind::Curated => "curated",
+            };
+            OwnerRecord {
+                id: m.note.id,
+                kind,
+                key: None,
+                version: None,
+                text: m.note.text,
+            }
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for a in data
+        .knowledge
+        .into_iter()
+        .rev()
+        .filter(|a| a.note.scope == scope)
+    {
+        if seen.insert(a.key.clone()) {
+            records.push(OwnerRecord {
+                id: a.note.id,
+                kind: "knowledge",
+                key: Some(a.key),
+                version: Some(a.version),
+                text: a.note.text,
+            });
+        }
+    }
+    records.sort_unstable_by_key(|r| std::cmp::Reverse(r.id));
+    records.truncate(40);
+    Ok(records)
+}
+
+pub(crate) fn put_owner_record(
+    settings: &Path,
+    profile: &str,
+    kind: &str,
+    key: Option<&str>,
+    text: &str,
+) -> Result<u64> {
+    let scope = Scope::new(TERMINAL_ACTOR, TERMINAL_CONVERSATION)?;
+    field(text, 1600)?;
+    let target = match kind {
+        "work" => Target::Memory(Kind::Work),
+        "daily" => Target::Memory(Kind::Daily),
+        "curated" => Target::Memory(Kind::Curated),
+        "knowledge" => {
+            let key = key.context("Enter a knowledge key.")?;
+            ensure!(
+                !key.is_empty()
+                    && key.len() <= 96
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+                "Use up to 96 letters, digits, dots, dashes or underscores for the knowledge key."
+            );
+            Target::Knowledge(key.into())
+        }
+        _ => anyhow::bail!("Unknown reference type."),
+    };
+    let store = Store::open(settings, profile)?;
+    let now = storage::now()?;
+    let mut data = store.load(now)?;
+    let id = data.put(scope, target, "portal".into(), text.into(), now)?;
+    store.save(&data)?;
+    Ok(id)
+}

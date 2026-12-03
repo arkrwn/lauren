@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lauren · Profile settings</title>
+<title>Lauren · Dashboard</title>
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header><a href="/" aria-label="Lauren home">Lauren</a><span>Local settings</span></header>
+<header><a href="/" aria-label="Lauren home">Lauren</a><span>Local dashboard</span></header>
 <main>
   <aside>
     <h1>Profiles</h1>
@@ -22,12 +22,57 @@
     <h2 id="title">Profile settings</h2>
     <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
     <nav id="sections" aria-label="Profile sections" hidden>
+      <button type="button" data-panel="chat">Chat</button>
       <button type="button" data-panel="model">Model</button>
       <button type="button" data-panel="persona">Persona</button>
+      <button type="button" data-panel="memory">Memory &amp; knowledge</button>
       <button type="button" data-panel="channels">Channels</button>
+      <button type="button" data-panel="gateway">Gateway</button>
       <button type="button" data-panel="vault">Vault</button>
       <button type="button" data-panel="advanced">Tools &amp; handoff</button>
     </nav>
+    <section data-view="chat" hidden>
+      <h3>Local chat</h3>
+      <p class="note" id="chat-route"></p>
+      <p class="note">Sends the message and up to six recent turn pairs to the configured provider. Reloading or switching profiles clears this browser chat.</p>
+      <button type="button" id="chat-reset">New chat</button>
+      <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
+      <form id="chat-form">
+        <label>Message <textarea name="prompt" rows="4" maxlength="8192" required></textarea></label>
+        <label class="flag"><input name="context" type="checkbox"> Include matching local memory and knowledge in this turn</label>
+        <label id="chat-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
+        <button class="primary">Send message</button>
+      </form>
+      <p id="chat-status" role="status"></p>
+    </section>
+    <section data-view="memory" hidden>
+      <h3>Memory &amp; knowledge</h3>
+      <p class="note">Local-owner records are private to this profile and shared with terminal chat. They are not shared with remote users. To let the model use matching records, enable local references in Chat.</p>
+      <p class="note" id="reference-folders"></p>
+      <form id="references-form">
+        <label>Reference type <select name="kind"><option value="work">Work memory (1 hour)</option><option value="daily">Daily memory (24 hours)</option><option value="curated" selected>Long-term memory</option><option value="knowledge">Versioned knowledge</option></select></label>
+        <label id="reference-key" hidden>Knowledge key <input name="key" maxlength="96" placeholder="Use the same key to create a new version"></label>
+        <label>Reference text <textarea name="text" rows="4" maxlength="1600" required></textarea></label>
+        <button class="primary">Save reference</button>
+      </form>
+      <p id="reference-status" role="status"></p>
+      <h4>Recent records</h4>
+      <ul id="reference-list"></ul>
+    </section>
+    <section data-view="gateway" hidden>
+      <h3>Messaging gateway</h3>
+      <p class="note">These controls affect only the gateway started by this dashboard, across all configured profiles. Save channel settings and credentials first. WhatsApp must already be linked.</p>
+      <form id="gateway-form">
+        <label id="gateway-unlock">Vault passphrase for start or restart <input name="passphrase" type="password" autocomplete="off"></label>
+        <div class="button-row">
+          <button type="button" data-action="status">Refresh status</button>
+          <button type="button" data-action="start" class="primary">Start gateway</button>
+          <button type="button" data-action="restart">Restart gateway</button>
+          <button type="button" data-action="stop">Stop gateway</button>
+        </div>
+      </form>
+      <p id="gateway-status" role="status"></p>
+    </section>
     <form id="profile" hidden novalidate>
       <section data-view="model"><h3>Model</h3>
         <label for="model-provider">Provider</label><select name="provider" id="model-provider"></select>
@@ -115,6 +160,6 @@
     </section>
   </article>
 </main>
-<footer>Config is stored as TOML. Restart <code>lauren run</code> after changing an active channel or its credentials.</footer>
+<footer>Config is stored as TOML. Restart through Gateway after changing an active channel or its credentials. For a separately launched daemon, restart it where you started it.</footer>
 </body>
 </html>

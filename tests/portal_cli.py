@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise a clean launch, verified saves, profile separation and CLI help."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 import os
 from pathlib import Path
 import re
@@ -15,8 +17,26 @@ import sys
 
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as tmp:
+    requests = []
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def do_CONNECT(self):
+            self.send_error(502)
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers.get("Authorization"), payload))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"choices":[{"message":{"content":"Fixture dashboard reply"}}]}')
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    Thread(target=provider.serve_forever, daemon=True).start()
+    fixture_url = f"http://127.0.0.1:{provider.server_port}"
     home = Path(tmp).resolve() / "home"
-    env = dict(os.environ, LAUREN_HOME=str(home))
+    env = dict(os.environ, LAUREN_HOME=str(home), HTTPS_PROXY=fixture_url, NO_PROXY="127.0.0.1")
+    env.pop("LAUREN_VAULT_PASSWORD_FILE", None)
+    env.pop("LAUREN_VAULT_PASSWORD", None)
     def cli(*args):
         return subprocess.check_output([binary, *args], env=env, text=True)
 
@@ -109,6 +129,43 @@ with tempfile.TemporaryDirectory() as tmp:
             cli("config", "set", "work", "--model", "other/model")
             assert call("profile", {"name":"work"})["settings"]["model"] == "other/model"
             assert call("profile", {"name":"personal"})["settings"]["model"] == "example/model"
+            current = call("profile", {"name":"personal"})
+            def profile_payload(**kw):
+                return dict(name="personal", revision=call("profile", {"name":"personal"})["revision"], **kw)
+            assert call("gateway", {"action":"status"})["state"] == "stopped"
+            call("gateway", {"action":"start","revision":current["revision"]}, want=400)
+            draft = "Orchid program documents belong to the owner."
+            call("references/save", profile_payload(kind="curated", text=draft))
+            call("references/save", profile_payload(kind="knowledge", key="orchid", text="Orchid guide v1."))
+            call("references/save", profile_payload(kind="knowledge", key="orchid", text="Orchid guide v2."))
+            refs = call("references", {"name":"personal"})["records"]
+            assert [(e["kind"], e["text"]) for e in refs if e["kind"] == "knowledge"] == [("knowledge","Orchid guide v2.")]
+            assert draft in [e["text"] for e in refs]
+            assert call("references", {"name":"work"})["records"] == []
+            assert not requests
+            call("provider", {"name":"dashboard","revision":current["revision"],"provider":{
+                "protocol":"openai_compatible","base_url":fixture_url + "/v1"}})
+            vals = call("profile", {"name":"personal"})["settings"]
+            vals.update(provider="dashboard", model="dashboard-fixture", key_ref="LAUREN_DASHBOARD_KEY")
+            call("save", profile_payload(settings=vals))
+            passphrase = "synthetic-dashboard-pass"
+            call("secret", profile_payload(kind="provider",secret="local-model-key",passphrase=passphrase,confirm=passphrase))
+            call("chat", profile_payload(prompt="What is Orchid?", passphrase="wrong", use_context=True), want=400)
+            assert not requests
+            assert call("chat", profile_payload(prompt="What is Orchid?", passphrase=passphrase, use_context=False))["reply"] == "Fixture dashboard reply"
+            assert draft not in json.dumps(requests[-1])
+            assert call("chat", profile_payload(prompt="What is Orchid?", passphrase=passphrase, use_context=True))["reply"] == "Fixture dashboard reply"
+            assert draft in json.dumps(requests[-1])
+            assert requests[-1][0:2] == ("/v1/chat/completions", "Bearer local-model-key")
+            vals.update(telegram=True, telegram_key="LAUREN_DASHBOARD_BOT", telegram_users="123")
+            call("save", profile_payload(settings=vals))
+            call("secret", profile_payload(kind="telegram",secret="123:syntheticBotToken",passphrase=passphrase))
+            def gateway(action, want=200):
+                return call("gateway", {"action":action,"revision":call("profile",{"name":"personal"})["revision"],"passphrase":passphrase},want=want)
+            assert gateway("start")["state"] == "running"
+            assert gateway("status")["state"] == "running"
+            assert gateway("restart")["state"] == "running"
+            assert gateway("stop")["state"] == "stopped"
         finally:
             proc.terminate()
             proc.wait(timeout=12)

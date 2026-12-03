@@ -121,6 +121,26 @@ The portal edits persona **paths**, not their contents. Fine-grained grants,
 MCP definitions and reviewer roles are managed in TOML. Use **Fallback models**
 in the portal to set up to five ordered routes with their own credential references.
 
+## Local dashboard
+
+- **Chat:** send messages using the saved profile's model and fallback routes.
+  Enter the vault passphrase for encrypted credentials. Browser history is
+  in memory only; a reload, profile switch, or New chat clears it. Local
+  references are off by default for browser chat.
+- **Memory & knowledge:** add private work, daily, or long-term notes and
+  versioned knowledge. Reuse a knowledge key to save a new version. The panel
+  shows recent local-owner records, not private remote channel records.
+- **Gateway:** start, stop, or restart only the child launched by this
+  dashboard. Starting it opens the configured chat connections across all
+  profiles. Save the settings and tokens, and link WhatsApp first. A running
+  status means the gateway initialized, not that live delivery is confirmed.
+  The dashboard never takes over a separately started gateway.
+
+If the ChatGPT in-app browser shows a black page for a self-signed certificate,
+open the private URL in a normal browser on the same computer. Verify the
+certificate fingerprint against the one printed by `lauren portal --init-cert`
+before accepting the local exception. Do not disable browser-wide TLS checks.
+
 ## Memory and audio
 
 `lauren chat` uses matching excerpts from that profile's local Markdown

@@ -18,8 +18,16 @@ for (const name of Object.keys(env)) {
 }
 const fakeKey = "fixture-browser-key";
 const fakePassphrase = "fixture-browser-passphrase";
-let models = 0;
+let models = 0, chatCalls = 0;
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/v1/chat/completions" && req.headers.authorization === "Bearer " + fakeKey) {
+    chatCalls++;
+    req.resume();
+    req.on("end", () => res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+      choices:[{message:{content:"Browser fixture chat reply"}}]
+    })));
+    return;
+  }
   if (req.method !== "GET" || req.url !== "/v1/models" || req.headers.authorization !== "Bearer " + fakeKey) {
     res.writeHead(401).end();
     return;
@@ -89,6 +97,21 @@ async function main() {
   await page.reload();
   await waitText(page.locator("#title"),"personal");
   assert.equal(await page.getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
+  await page.getByRole("button",{name:"Memory & knowledge",exact:true}).click();
+  await page.getByLabel("Reference text").fill("A local browser fixture reference");
+  await page.getByRole("button",{name:"Save reference",exact:true}).click();
+  await waitText(page.locator("#reference-list"),"A local browser fixture reference");
+  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
+  await page.getByLabel("Message", {exact:true}).fill("browser test message");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
+  assert.equal(chatCalls,1);
+  await page.getByRole("button",{name:"New chat",exact:true}).click();
+  assert.equal(await page.locator("#chat-lines li").count(),0);
+  await page.getByRole("button",{name:"Gateway",exact:true}).click();
+  await waitText(page.locator("#gateway-status"),"No gateway managed");
+  await page.getByRole("button",{name:"Model",exact:true}).click();
   await page.getByText("Fallback models",{exact:true}).click();
   await page.getByRole("button",{name:"Add fallback model",exact:true}).click();
   await page.getByLabel("Fallback model ID",{exact:true}).fill("fixture-first");

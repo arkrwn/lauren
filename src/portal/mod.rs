@@ -1,3 +1,5 @@
+mod chat;
+pub(crate) mod gateway;
 mod models;
 mod pairing;
 mod settings;
@@ -28,6 +30,7 @@ struct App {
     key: hmac::Key,
     credential: hmac::Tag,
     pairing: pairing::Pairing,
+    gateway: gateway::Gateway,
 }
 pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Result<()> {
     let mut port = PORT;
@@ -108,6 +111,7 @@ SHA-256: {}",
         key,
         credential,
         pairing: Default::default(),
+        gateway: Default::default(),
     });
     println!("{}/#{}", app.origin, token.as_str());
     std::io::stdout().flush()?;
@@ -119,11 +123,14 @@ SHA-256: {}",
     );
     drop(token);
     let jobs = Arc::new(Semaphore::new(32));
-    let shutdown = tokio::signal::ctrl_c();
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let shutdown = async {
+        tokio::select! { result = tokio::signal::ctrl_c() => result, _ = term.recv() => Ok(()) }
+    };
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            result = &mut shutdown => { result?; app.pairing.cancel().await; return Ok(()); }
+            result = &mut shutdown => { result?; tokio::join!(app.pairing.cancel(), app.gateway.shutdown()); return Ok(()); }
             connection = listener.accept() => {
                 let (stream, _) = connection?;
                 if let Ok(slot) = jobs.clone().try_acquire_owned() {
@@ -141,7 +148,7 @@ SHA-256: {}",
                         let mut server = http1::Builder::new();
                         server.keep_alive(false).timer(TokioTimer::new())
                             .header_read_timeout(Duration::from_secs(5)).max_headers(32).max_buf_size(32768);
-                        let _ = tokio::time::timeout(Duration::from_secs(15), server.serve_connection(TokioIo::new(stream), service)).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(80), server.serve_connection(TokioIo::new(stream), service)).await;
                     });
                 }
             }
@@ -236,6 +243,25 @@ impl App {
         let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid request.");
         };
+        if route == "/api/chat" || route == "/api/gateway" {
+            let result = if route == "/api/chat" {
+                match serde_json::from_value(body) {
+                    Ok(turn) => chat::answer(self.path.clone(), turn)
+                        .await
+                        .map(|reply| json!({"reply":reply})),
+                    Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid chat request."),
+                }
+            } else {
+                self.gateway.handle(&self.path, body).await
+            };
+            return match result {
+                Ok(result) => data(StatusCode::OK, result),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
         if route == "/api/models" {
             let Ok(request) = serde_json::from_value(body) else {
                 return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");

@@ -459,7 +459,17 @@ fn require_distinct_slack_credentials<'a>(
 }
 
 pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
+    run_inner(cfg, settings, || Ok(())).await
+}
+
+pub(crate) async fn run_inner(
+    cfg: Config,
+    settings: &Path,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     use crate::telegram_receipts::Receipts;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
     let settings = settings.canonicalize().context("resolve settings path")?;
     let directory = settings.parent().context("missing settings directory")?;
     let _installation_guard = crate::backup::guard(directory)?;
@@ -571,8 +581,10 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
         }
     }
     ensure!(!jobs.is_empty(), "no chat account configured");
+    ready()?;
     let result = tokio::select! {
-        signal = shutdown_signal() => signal.map_err(Into::into),
+        signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
+        _ = term.recv() => Ok(()),
         ended = jobs.join_next() => match ended {
             Some(Ok(Err(error))) => Err(error),
             _ => Err(anyhow::anyhow!("adapter task stopped unexpectedly")),
@@ -597,15 +609,6 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     }
     ensure!(clean.is_ok(), "WhatsApp shutdown timed out");
     Ok(())
-}
-
-async fn shutdown_signal() -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = term.recv() => Ok(()),
-    }
 }
 
 async fn api_ok(response: reqwest::Response) -> Result<Value> {
