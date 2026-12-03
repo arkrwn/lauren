@@ -18,6 +18,10 @@ for (const name of Object.keys(env)) {
 }
 const fakeKey = "fixture-browser-key";
 const fakePassphrase = "fixture-browser-passphrase";
+const passwordFile = path.join(scratch, "unattended-provider-unlock");
+fs.writeFileSync(passwordFile, fakePassphrase, {mode:0o600});
+env.LAUREN_VAULT_PASSWORD_FILE = passwordFile;
+
 let models = 0, chatCalls = 0, finishedStreaming = false;
 function testWav(samples=1600) {
   const audio=Buffer.alloc(44+2*samples);
@@ -245,6 +249,19 @@ async function main() {
   await runningJob.getByRole("button",{name:"Stop task",exact:true}).click();
   await waitText(runningJob,"cancelled");
   assert(!(await runningJob.innerText()).includes("Late browser worker answer"));
+  await page.getByText("Schedule once",{exact:true}).click({timeout:4000});
+  const scheduleForm = page.locator("#schedule-form");
+  await scheduleForm.getByLabel("Scheduled task").fill("Browser cancelled schedule");
+  const soon = new Date(Date.now() + 180_000);
+  const localDate = new Date(soon.getTime() - soon.getTimezoneOffset()*60_000).toISOString().slice(0,16);
+  await scheduleForm.getByLabel("Run at").fill(localDate);
+  await scheduleForm.getByRole("checkbox").check();
+  await scheduleForm.getByRole("button",{name:"Schedule task",exact:true}).click();
+  const scheduled = page.locator("#job-list li").filter({hasText:"Browser cancelled schedule"});
+  await waitText(scheduled,"scheduled");
+  await scheduled.getByRole("button",{name:"Cancel schedule",exact:true}).click();
+  await waitText(scheduled,"cancelled");
+
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#job-list"),"No jobs yet");
   assert(!(await page.locator("#job-list").innerText()).includes("Browser stop running worker"));
