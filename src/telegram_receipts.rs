@@ -13,9 +13,49 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 pub struct Receipts<K = i64> {
     path: PathBuf,
-    ids: BTreeMap<K, u64>,
+    ids: BTreeMap<K, Receipt>,
     // Keep a separate inode locked for the lifetime of the polling worker.
     _lock: File,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    Claimed,
+    Settled,
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum Receipt {
+    Legacy(u64),
+    Current { at: u64, outcome: Outcome },
+}
+
+impl Receipt {
+    fn recent(self, now: u64) -> bool {
+        let at = match self {
+            Self::Legacy(at) | Self::Current { at, .. } => at,
+        };
+        now.saturating_sub(at) < RETENTION_SECS
+    }
+}
+
+fn unresolved<K>(ids: &BTreeMap<K, Receipt>, now: u64) -> (usize, usize) {
+    ids.values()
+        .filter(|receipt| receipt.recent(now))
+        .fold((0, 0), |(a, b), receipt| match receipt {
+            Receipt::Current {
+                outcome: Outcome::Claimed,
+                ..
+            } => (a + 1, b),
+            Receipt::Current {
+                outcome: Outcome::Unconfirmed,
+                ..
+            } => (a, b + 1),
+            _ => (a, b),
+        })
 }
 
 pub fn now() -> Result<u64> {
@@ -76,25 +116,55 @@ impl<K: ReceiptKey> Receipts<K> {
     /// Record a decision not to dispatch this update twice. Returning true
     /// requires the receipt to be durable before any external request.
     pub fn contains_recent(&self, id: &K, now: u64) -> bool {
-        self.ids
-            .get(id)
-            .is_some_and(|seen| now.saturating_sub(*seen) < RETENTION_SECS)
+        self.ids.get(id).is_some_and(|seen| seen.recent(now))
     }
 
     pub fn claim(&mut self, id: K, now: u64) -> Result<bool> {
         ensure!(id.valid(), "invalid event identifier");
-        self.ids
-            .retain(|_, seen| now.saturating_sub(*seen) < RETENTION_SECS);
+        self.ids.retain(|_, seen| seen.recent(now));
         if self.ids.contains_key(&id) {
             return Ok(false);
         }
         ensure!(self.ids.len() < MAX_RECEIPTS, "channel receipt state full");
-        self.ids.insert(id.clone(), now);
+        self.ids.insert(
+            id.clone(),
+            Receipt::Current {
+                at: now,
+                outcome: Outcome::Claimed,
+            },
+        );
         if let Err(error) = self.save() {
             self.ids.remove(&id);
             return Err(error);
         }
         Ok(true)
+    }
+
+    pub fn unresolved(&self, now: u64) -> (usize, usize) {
+        unresolved(&self.ids, now)
+    }
+
+    pub fn finish(&mut self, id: &K, outcome: Outcome) -> Result<()> {
+        let Some(Receipt::Current {
+            at,
+            outcome: Outcome::Claimed,
+        }) = self.ids.get(id).copied()
+        else {
+            return Ok(());
+        };
+        self.ids
+            .insert(id.clone(), Receipt::Current { at, outcome });
+        if let Err(error) = self.save() {
+            self.ids.insert(
+                id.clone(),
+                Receipt::Current {
+                    at,
+                    outcome: Outcome::Claimed,
+                },
+            );
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn save(&self) -> Result<()> {
@@ -112,12 +182,12 @@ impl<K: ReceiptKey> Receipts<K> {
     }
 }
 
-pub fn inspect<K: ReceiptKey>(path: &Path) -> Result<()> {
-    read_ids::<K>(path).map(|_| ())
+pub fn inspect<K: ReceiptKey>(path: &Path) -> Result<(usize, usize)> {
+    Ok(unresolved(&read_ids::<K>(path)?, now()?))
 }
 
-fn read_ids<K: ReceiptKey>(path: &Path) -> Result<BTreeMap<K, u64>> {
-    let ids: BTreeMap<K, u64> = if check_regular(path)? {
+fn read_ids<K: ReceiptKey>(path: &Path) -> Result<BTreeMap<K, Receipt>> {
+    let ids: BTreeMap<K, Receipt> = if check_regular(path)? {
         let mut bytes = Vec::new();
         File::open(path)?
             .take(MAX_FILE_BYTES + 1)
@@ -162,6 +232,26 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn reports_interruptions_and_ambiguity_without_replaying_after_restart() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(".lauren-telegram-123.json");
+        fs::write(&path, br#"{"1":1000}"#).unwrap();
+        let mut receipts = Receipts::open(dir.path(), 123).unwrap();
+        for id in [2, 3, 4] {
+            assert!(receipts.claim(id, 1000).unwrap());
+        }
+        receipts.finish(&3, Outcome::Settled).unwrap();
+        receipts.finish(&4, Outcome::Unconfirmed).unwrap();
+        drop(receipts);
+        let mut reopened = Receipts::open(dir.path(), 123).unwrap();
+        assert_eq!(reopened.unresolved(1001), (1, 1));
+        for id in 1..=4 {
+            assert!(!reopened.claim(id, 1001).unwrap());
+        }
+        assert_eq!(reopened.unresolved(1000 + RETENTION_SECS), (0, 0));
+    }
+
+    #[test]
     fn claims_survive_restart_without_blocking_other_bots() {
         let d = tempdir().unwrap();
         let mut receipts = Receipts::open(d.path(), 123).unwrap();
@@ -203,7 +293,7 @@ mod tests {
         let d = tempdir().unwrap();
         let mut receipts = Receipts::open(d.path(), 123).unwrap();
         for id in 1..=MAX_RECEIPTS as i64 {
-            receipts.ids.insert(id, 1_000);
+            receipts.ids.insert(id, Receipt::Legacy(1_000));
         }
         assert!(receipts.claim(10_000, 1_001).is_err());
         assert!(!receipts.claim(8, 1_001).unwrap());

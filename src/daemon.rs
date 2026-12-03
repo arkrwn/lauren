@@ -1,3 +1,4 @@
+use crate::telegram_receipts::Outcome;
 use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use lauren::{
@@ -479,6 +480,7 @@ async fn telegram_forever(
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
     let mut cursor = crate::telegram_poll::Cursor::default();
     let mut backoff = RECONNECT_INITIAL_BACKOFF;
+    report_interrupted(&receipts, &name, "Telegram");
     eprintln!("{name}: Telegram polling");
     loop {
         let observed_at = crate::telegram_receipts::now().ok();
@@ -538,7 +540,7 @@ async fn telegram_forever(
                 chat,
                 draft: id.max(1),
             };
-            match rt.reply(text, &route).await {
+            let delivered = match rt.reply(text, &route).await {
                 Ok(Some(reply)) => {
                     if telegram_call(
                         &rt.http,
@@ -550,11 +552,18 @@ async fn telegram_forever(
                     .is_err()
                     {
                         eprintln!("{name}: Telegram reply unconfirmed; not automatically resent");
+                        false
+                    } else {
+                        true
                     }
                 }
-                Ok(None) => {}
-                Err(_) => eprintln!("{name}: Telegram turn failed"),
-            }
+                Ok(None) => true,
+                Err(_) => {
+                    eprintln!("{name}: Telegram turn failed");
+                    false
+                }
+            };
+            record_delivery(&mut receipts, &id, delivered, &name);
         }
     }
 }
@@ -754,6 +763,37 @@ impl Route<'_> {
     }
 }
 
+fn record_delivery<K: crate::telegram_receipts::ReceiptKey>(
+    receipts: &mut crate::telegram_receipts::Receipts<K>,
+    id: &K,
+    settled: bool,
+    profile: &str,
+) {
+    let outcome = if settled {
+        Outcome::Settled
+    } else {
+        Outcome::Unconfirmed
+    };
+    if tokio::task::block_in_place(|| receipts.finish(id, outcome)).is_err() {
+        eprintln!("{profile}: delivery outcome could not be recorded");
+    }
+}
+
+fn report_interrupted<K: crate::telegram_receipts::ReceiptKey>(
+    receipts: &crate::telegram_receipts::Receipts<K>,
+    profile: &str,
+    channel: &str,
+) {
+    if let Ok(now) = crate::telegram_receipts::now() {
+        let (interrupted, unconfirmed) = receipts.unresolved(now);
+        if interrupted != 0 || unconfirmed != 0 {
+            eprintln!(
+                "{profile}: {channel} delivery state has {interrupted} interrupted claims and {unconfirmed} unconfirmed outcomes; no automatic replay"
+            );
+        }
+    }
+}
+
 type SlackReceipts = crate::telegram_receipts::Receipts<String>;
 
 fn queue_slack(
@@ -786,8 +826,8 @@ fn queue_slack(
     let Ok(slot) = tx.try_reserve() else {
         return Ok(false);
     };
-    if receipts.claim(id, now)? {
-        slot.send(event.clone());
+    if receipts.claim(id.clone(), now)? {
+        slot.send(json!({"event_id": id, "event": event}));
     }
     Ok(true)
 }
@@ -798,8 +838,10 @@ async fn slack_forever(
     cfg: Slack,
     app: String,
     bot: String,
-    mut receipts: SlackReceipts,
+    receipts: SlackReceipts,
 ) {
+    report_interrupted(&receipts, &name, "Slack");
+    let receipts = std::sync::Mutex::new(receipts);
     let (tx, mut rx) = mpsc::channel::<Value>(64);
     let http = rt.http.clone();
     let connection = async {
@@ -809,7 +851,7 @@ async fn slack_forever(
         let mut backoff = RECONNECT_INITIAL_BACKOFF;
         loop {
             let started = std::time::Instant::now();
-            if slack_connection(&http, &app, &cfg, &mut receipts, &tx)
+            if slack_connection(&http, &app, &cfg, &receipts, &tx)
                 .await
                 .is_err()
             {
@@ -823,8 +865,12 @@ async fn slack_forever(
         }
     };
     let worker = async {
-        while let Some(event) = rx.recv().await {
-            let Some((channel, sender, root, text)) = slack_ingress(&event) else {
+        while let Some(payload) = rx.recv().await {
+            let event = &payload["event"];
+            let Some(id) = payload["event_id"].as_str() else {
+                continue;
+            };
+            let Some((channel, sender, root, text)) = slack_ingress(event) else {
                 continue;
             };
             let route = Route::Slack {
@@ -834,7 +880,7 @@ async fn slack_forever(
                 channel,
                 root,
             };
-            match rt.reply(text, &route).await {
+            let settled = match rt.reply(text, &route).await {
                 Ok(Some(reply)) => {
                     if slack_api(
                         &rt.http,
@@ -846,10 +892,19 @@ async fn slack_forever(
                     .is_err()
                     {
                         eprintln!("{name}: Slack reply unconfirmed; not automatically resent");
+                        false
+                    } else {
+                        true
                     }
                 }
-                Ok(None) => {}
-                Err(_) => eprintln!("{name}: Slack turn failed"),
+                Ok(None) => true,
+                Err(_) => {
+                    eprintln!("{name}: Slack turn failed");
+                    false
+                }
+            };
+            if let Ok(mut receipts) = receipts.lock() {
+                record_delivery(&mut receipts, &id.to_owned(), settled, &name);
             }
         }
     };
@@ -868,7 +923,7 @@ async fn slack_connection(
     http: &Client,
     app: &str,
     cfg: &Slack,
-    receipts: &mut SlackReceipts,
+    receipts: &std::sync::Mutex<SlackReceipts>,
     tx: &mpsc::Sender<Value>,
 ) -> Result<()> {
     let response = http
@@ -908,7 +963,7 @@ async fn slack_connection(
 async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut ws: tokio_tungstenite::WebSocketStream<S>,
     cfg: &Slack,
-    receipts: &mut SlackReceipts,
+    receipts: &std::sync::Mutex<SlackReceipts>,
     tx: &mpsc::Sender<Value>,
 ) -> Result<()> {
     while let Some(frame) = tokio::time::timeout(Duration::from_secs(90), ws.next()).await? {
@@ -925,7 +980,10 @@ async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 };
                 if env["type"] == "events_api"
                     && !tokio::task::block_in_place(|| {
-                        queue_slack(&env["payload"], cfg, receipts, tx)
+                        let mut receipts = receipts
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("Slack receipt lock unavailable"))?;
+                        queue_slack(&env["payload"], cfg, &mut receipts, tx)
                     })?
                 {
                     continue;
@@ -1009,7 +1067,7 @@ mod chat_acceptance {
         );
         let next = event("Ev2", "U1", "C1");
         assert!(!queue_slack(&next, &cfg, &mut receipts, &tx).unwrap());
-        assert_eq!(rx.try_recv().unwrap()["ts"], "1.2");
+        assert_eq!(rx.try_recv().unwrap()["event"]["ts"], "1.2");
         drop(receipts);
         let mut receipts = SlackReceipts::for_slack(dir.path(), "one").unwrap();
         assert!(queue_slack(&first, &cfg, &mut receipts, &tx).unwrap());

@@ -62,7 +62,10 @@ contacting chat services. Stop the daemon before checking a WhatsApp snapshot.
 
 Slack and Telegram persist receipt IDs for 48 hours to suppress duplicate
 dispatch. If a process stops after claiming an event, it can leave the
-message unanswered. Keep receipt files with the private daemon state.
+message unanswered. Startup diagnostics and `lauren doctor` report open claims
+and unconfirmed outcomes without replaying them. Keep receipt files with the
+private daemon state. Stop the daemon before using `doctor` to count
+interruptions, since open claims can also represent active work.
 
 ## Development and release
 

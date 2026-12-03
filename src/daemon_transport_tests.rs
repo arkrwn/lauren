@@ -13,7 +13,8 @@ async fn socket_reconnect_acknowledges_replay_without_a_second_turn() {
     };
     let (tx, mut rx) = mpsc::channel(1);
     for run in 0..2 {
-        let mut receipts = SlackReceipts::for_slack(dir.path(), "fixture").unwrap();
+        let receipts =
+            std::sync::Mutex::new(SlackReceipts::for_slack(dir.path(), "fixture").unwrap());
         let (a, b) = tokio::io::duplex(4096);
         let (client, mut server) = tokio::join!(
             WebSocketStream::from_raw_socket(a, Role::Client, None),
@@ -37,7 +38,7 @@ async fn socket_reconnect_acknowledges_replay_without_a_second_turn() {
                 .unwrap();
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(slack_frames(client, &cfg, &mut receipts, &tx), envelopes)
+            tokio::join!(slack_frames(client, &cfg, &receipts, &tx), envelopes)
         })
         .await
         .unwrap();

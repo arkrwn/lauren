@@ -47,9 +47,7 @@ pub(crate) fn run(path: &Path) -> Result<()> {
             );
             check(
                 "Slack receipt state",
-                crate::telegram_receipts::inspect::<String>(
-                    &directory.join(format!(".lauren-slack-{name}.json")),
-                ),
+                report_receipts::<String>(&directory.join(format!(".lauren-slack-{name}.json"))),
             );
         }
         if let Some(telegram) = &profile.telegram {
@@ -64,7 +62,7 @@ pub(crate) fn run(path: &Path) -> Result<()> {
                     check("Telegram credential", Ok(()));
                     check(
                         "Telegram receipt state",
-                        crate::telegram_receipts::inspect::<i64>(
+                        report_receipts::<i64>(
                             &directory.join(format!(".lauren-telegram-{bot}.json")),
                         ),
                     );
@@ -80,6 +78,16 @@ pub(crate) fn run(path: &Path) -> Result<()> {
         }
     }
     ensure!(healthy, "local diagnostics found issues");
+    Ok(())
+}
+
+fn report_receipts<K: crate::telegram_receipts::ReceiptKey>(path: &Path) -> Result<()> {
+    let (interrupted, unconfirmed) = crate::telegram_receipts::inspect::<K>(path)?;
+    if interrupted != 0 || unconfirmed != 0 {
+        println!(
+            "  Delivery records: {interrupted} open claims, {unconfirmed} unconfirmed outcomes"
+        );
+    }
     Ok(())
 }
 
