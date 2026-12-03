@@ -206,3 +206,59 @@ fn promotion_requires_independent_tests_and_operator_review() {
         .success()
     );
 }
+
+#[test]
+fn retiring_approval_withdraws_the_answer_from_recall_and_evaluation() {
+    let dir = tempdir().unwrap();
+    let f = Fixture::new(dir.path(), "settings.toml");
+    let pair = r#"{"question":"Which clock?","answer":"UTC"}"#;
+    let approve = || f.ok(&["approve-example", ACTOR, CHAT, "operator-review"], pair);
+    let first = approve();
+    f.ok(&["test-case", ACTOR, CHAT, "recovery-case"], pair);
+    let promote = |example: &str| {
+        let proposal = f.ok(&["propose", example], "");
+        let trial: Value = serde_json::from_str(&f.ok(&["evaluate", &proposal], "")).unwrap();
+        assert_eq!(trial["before_passed"], 0);
+        f.ok(&["promote", &proposal], "");
+        proposal
+    };
+    let first_promotion = promote(&first);
+    assert_eq!(f.find("learned", ACTOR, CHAT, "Which clock?"), "UTC");
+    f.ok(&["retire", &first], "");
+    assert!(f.find("learned", ACTOR, CHAT, "Which clock?").is_null());
+    f.blocked(&["propose", &first]);
+    let backup = dir.path().join("withdrawn.json");
+    f.ok(&["backup", backup.to_str().unwrap()], "");
+    let second_promotion = promote(&approve());
+    f.ok(&["rollback", &second_promotion], "");
+    assert!(f.find("learned", ACTOR, CHAT, "Which clock?").is_null());
+    f.ok(&["restore", backup.to_str().unwrap()], "");
+    assert!(f.find("learned", ACTOR, CHAT, "Which clock?").is_null());
+    f.ok(&["rollback", &first_promotion], "");
+}
+
+#[test]
+fn forgetting_one_memory_preserves_other_records_and_old_backups() {
+    let dir = tempdir().unwrap();
+    let f = Fixture::new(dir.path(), "settings.toml");
+    let forgotten = f.ok(&["put", "curated", ACTOR, CHAT, "old-note"], "old plum");
+    let kept = f.ok(&["put", "curated", ACTOR, CHAT, "new-note"], "new pear");
+    let article = f.ok(&["knowledge-put", "guide", ACTOR, CHAT, "handbook"], "pear");
+    let before = dir.path().join("before.json");
+    let after = dir.path().join("after.json");
+    f.ok(&["backup", before.to_str().unwrap()], "");
+    f.ok(&["forget", &forgotten], "");
+    f.ok(&["backup", after.to_str().unwrap()], "");
+    for command in ["inspect", "forget"] {
+        f.blocked(&[command, &forgotten]);
+    }
+    f.blocked(&["forget", &article]);
+    assert!(f.find("memory", ACTOR, CHAT, "plum").is_null());
+    assert!(!f.find("memory", ACTOR, CHAT, "pear").is_null());
+    f.ok(&["inspect", &kept], "");
+    f.ok(&["inspect", &article], "");
+    f.ok(&["restore", before.to_str().unwrap()], "");
+    assert!(!f.find("memory", ACTOR, CHAT, "plum").is_null());
+    f.ok(&["restore", after.to_str().unwrap()], "");
+    assert!(f.find("memory", ACTOR, CHAT, "plum").is_null());
+}

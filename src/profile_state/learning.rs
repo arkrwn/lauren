@@ -208,7 +208,7 @@ impl Learning {
             .iter()
             .rev()
             .map(|p| &self.examples[&self.proposals[p].example])
-            .find(|e| &e.scope == scope && key(&e.pair.question) == normalized)
+            .find(|e| !e.retired && &e.scope == scope && key(&e.pair.question) == normalized)
             .and_then(|e| e.pair.answer.as_deref())
     }
 
@@ -222,7 +222,7 @@ impl Learning {
         let mut baseline = BTreeMap::new();
         for active in &self.active {
             let e = &self.examples[&self.proposals[active].example];
-            if e.scope == candidate.scope {
+            if !e.retired && e.scope == candidate.scope {
                 baseline.insert(key(&e.pair.question), e.pair.answer.as_deref());
             }
         }
