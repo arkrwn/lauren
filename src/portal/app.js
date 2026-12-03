@@ -53,7 +53,7 @@ async function api(route, body = {}, signal) {
   }
   return data;
 }
-async function streamChat(body, update, signal) {
+async function streamChat(body, update, signal, reportUsage) {
   const timeout = AbortSignal.timeout(72000);
   const response = await fetch("/api/chat/stream",{
     method:"POST",cache:"no-store",signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
@@ -62,7 +62,7 @@ async function streamChat(body, update, signal) {
   });
   if (!response.ok) throw Error((await response.json()).error || "Chat request failed.");
   const reader = response.body.getReader(), decoder = new TextDecoder();
-  let buffered = "", text = "", done = false;
+  let buffered = "", text = "", done = false, usage = null;
   try {
     while (true) {
       const packet = await reader.read();
@@ -73,7 +73,7 @@ async function streamChat(body, update, signal) {
         const line = JSON.parse(buffered.slice(0,end));
         buffered = buffered.slice(end+1);
         if (line.error) throw Error(line.error);
-        if (line.done) { done=true; break; }
+        if (line.done) { done=true; usage=line.usage; break; }
         if (typeof line.delta !== "string") throw Error("Invalid chat stream.");
         text += line.delta;
         update(text);
@@ -86,6 +86,7 @@ async function streamChat(body, update, signal) {
     reader.releaseLock();
   }
   if (!done || !text.trim()) throw Error("The response ended before a complete reply arrived.");
+  reportUsage?.(usage);
   return text;
 }
 function stopPreview() {
@@ -1042,6 +1043,18 @@ function appendRecord(list, title, value, canCopy = false, formatted = false) {
   list.append(row);
   return row;
 }
+function recordUsage(thread, usage) {
+  const valid = n=>Number.isSafeInteger(n) && n >= 0 && n <= 4294967295;
+  if (!usage || (!valid(usage.input_tokens) && !valid(usage.output_tokens))) return;
+  const summary = thread.reportedUsage ??= {input:0,output:0,inputTurns:0,outputTurns:0};
+  for (const side of ["input","output"]) {
+    const value = usage[side+"_tokens"];
+    if (valid(value)) {
+      summary[side] += value;
+      summary[side+"Turns"]++;
+    }
+  }
+}
 function boundedText(value) {
   // Four bytes per scalar is the UTF-8 upper bound.
   return Array.from(value).slice(0,600).join("");
@@ -1061,7 +1074,17 @@ function handleCommand(command,name) {
     return;
   }
   if (command === "/usage") {
-    $("chat-status").textContent = thread.count + " replied turns in this conversation. Provider tokens, retries and cost are not measured here.";
+    const count = thread.count + " replied turns in this conversation.";
+    const usage = thread.reportedUsage;
+    if (!usage) {
+      $("chat-status").textContent = count + " No provider token counts were reported for this tab.";
+      return;
+    }
+    const input = usage.inputTurns ? usage.input : "unknown";
+    const output = usage.outputTurns ? usage.output : "unknown";
+    $("chat-status").textContent = count + " Provider-reported in this tab: " + input
+      + " input · " + output + " output. Counts reported for " + usage.inputTurns
+      + " input turns and " + usage.outputTurns + " output turns. Not a billing total.";
     return;
   }
   $("chat-status").textContent = "Unknown local command. Try /help.";
@@ -1110,7 +1133,7 @@ $("chat-form").onsubmit = async event => {
       const line = $("chat-lines").querySelector("[data-partial] p");
       if (line) line.textContent = value;
       else renderChat();
-    },thread.abort.signal);
+    },thread.abort.signal,usage=>recordUsage(thread,usage));
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);

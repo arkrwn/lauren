@@ -82,3 +82,27 @@ fn vault_file_update_preserves_entries_and_detects_tampering() {
         );
     }
 }
+
+#[test]
+fn records_only_reported_tokens_across_provider_stream_dialects() {
+    let mut openai = Decoder::openai();
+    assert_eq!(openai.usage().input_tokens, None);
+    openai
+        .push(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":51,\"completion_tokens\":12}}\n\n",
+        )
+        .unwrap();
+    assert_eq!(openai.usage().input_tokens, Some(51));
+    assert_eq!(openai.usage().output_tokens, Some(12));
+    let mut anthropic = Decoder::anthropic();
+    anthropic.push(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":17,\"output_tokens\":0}}}\n\n").unwrap();
+    anthropic
+        .push(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n")
+        .unwrap();
+    assert_eq!(anthropic.usage().input_tokens, Some(17));
+    assert_eq!(anthropic.usage().output_tokens, Some(7));
+    anthropic
+        .push(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":-1}}\n\n")
+        .unwrap();
+    assert_eq!(anthropic.usage().output_tokens, Some(7));
+}

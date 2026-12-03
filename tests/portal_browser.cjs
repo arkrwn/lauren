@@ -70,7 +70,8 @@ const server = http.createServer((req, res) => {
             String.fromCharCode(96).repeat(3)+"text","multi-line example",
             String.fromCharCode(96).repeat(3),"","<b data-fixture>literal HTML</b>",
             "[Reference](https://example.test/reference)"].join("\n");
-          res.end(delta(formatted)+"data: [DONE]\n\n");
+          const usage = "data: "+JSON.stringify({choices:[],usage:{prompt_tokens:51,completion_tokens:12}})+"\n\n";
+          res.end(delta(formatted)+usage+"data: [DONE]\n\n");
         }, 1800);
         return;
       }
@@ -427,6 +428,11 @@ async function main() {
   const reference = formatted.getByRole("link",{name:"Reference"});
   assert.equal(await reference.getAttribute("href"),"https://example.test/reference");
   assert.equal(await reference.getAttribute("rel"),"noopener noreferrer");
+  await page.getByLabel("Message",{exact:true}).fill("/usage");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-status"),"51 input · 12 output");
+  await waitText(page.locator("#chat-status"),"Not a billing total.");
+
   const beforeEdit = chatCalls, originalThread = await page.locator("#conversation").inputValue();
   const latestPrompt = page.locator('#chat-lines li[data-role="You"]').last();
   await latestPrompt.getByRole("button",{name:"Edit in new chat",exact:true}).click({timeout:4000});

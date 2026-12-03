@@ -9,11 +9,34 @@ pub enum Frame {
     Done,
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Usage {
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+}
+impl Usage {
+    pub(crate) fn observe(&mut self, value: &Value, anthropic: bool) {
+        let (input, output) = if anthropic {
+            ("input_tokens", "output_tokens")
+        } else {
+            ("prompt_tokens", "completion_tokens")
+        };
+        let reported = |name: &str| value[name].as_u64().and_then(|n| u32::try_from(n).ok());
+        self.input_tokens = reported(input).or(self.input_tokens);
+        self.output_tokens = reported(output).or(self.output_tokens);
+    }
+
+    pub fn available(self) -> Option<Self> {
+        (self.input_tokens.is_some() || self.output_tokens.is_some()).then_some(self)
+    }
+}
+
 pub struct Decoder {
     buffer: Vec<u8>,
     data: Vec<u8>,
     anthropic: bool,
     complete: bool,
+    usage: Usage,
 }
 impl Decoder {
     pub fn openai() -> Self {
@@ -28,8 +51,13 @@ impl Decoder {
             data: Vec::new(),
             anthropic,
             complete: false,
+            usage: Usage::default(),
         }
     }
+    pub fn usage(&self) -> Usage {
+        self.usage
+    }
+
     pub fn complete(&self) -> bool {
         self.complete
     }
@@ -91,6 +119,15 @@ impl Decoder {
             v["error"].is_null() && v["type"] != "error",
             "provider stream failed"
         );
+        if self.anthropic {
+            match v["type"].as_str() {
+                Some("message_start") => self.usage.observe(&v["message"]["usage"], true),
+                Some("message_delta") => self.usage.observe(&v["usage"], true),
+                _ => {}
+            }
+        } else {
+            self.usage.observe(&v["usage"], false);
+        }
         let delta = if self.anthropic {
             if v["type"] == "message_stop" {
                 self.complete = true;

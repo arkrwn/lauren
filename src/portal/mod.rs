@@ -200,7 +200,7 @@ fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
             _ = sender.closed() => return,
         };
         let event = match result {
-            Ok(_) => json!({"done":true}),
+            Ok(result) => json!({"done":true,"usage":result.usage}),
             Err(error) => json!({"error":error.to_string()}),
         };
         let _ = sender.send(Bytes::from(format!("{event}\n"))).await;

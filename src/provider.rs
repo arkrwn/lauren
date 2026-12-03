@@ -263,7 +263,7 @@ async fn stream_answer_once(
     history: &History,
     prompt: &str,
     mut delta: impl FnMut(&str) -> Result<()>,
-) -> Result<()> {
+) -> Result<crate::stream::Usage> {
     use crate::stream::{Decoder, Frame};
     use futures_util::StreamExt;
     let (url, mut body) = request_parts(provider, profile, history, prompt)?;
@@ -288,8 +288,15 @@ async fn stream_answer_once(
             .next()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
     {
-        let reply = reply_text(provider.protocol, setup_json(response).await?)?;
-        return delta(&reply);
+        let body = setup_json(response).await?;
+        let mut usage = crate::stream::Usage::default();
+        usage.observe(
+            &body["usage"],
+            matches!(provider.protocol, Protocol::AnthropicCompatible),
+        );
+        let reply = reply_text(provider.protocol, body)?;
+        delta(&reply)?;
+        return Ok(usage);
     }
     ensure!(
         mime.split(';')
@@ -317,7 +324,7 @@ async fn stream_answer_once(
         })?;
         if decoder.complete() {
             ensure!(output_bytes > 0, "provider returned no text");
-            return Ok(());
+            return Ok(decoder.usage());
         }
     }
     anyhow::bail!("provider stream ended before completion")
@@ -549,10 +556,22 @@ impl ModelTurn<'_> {
     pub async fn stream_with_credentials(
         self,
         allowed: impl Fn() -> Result<bool>,
-        mut delta: impl FnMut(&str) -> Result<()>,
+        delta: impl FnMut(&str) -> Result<()>,
         resolve: impl Fn(&str) -> Result<String>,
         accept_json: bool,
     ) -> Result<()> {
+        self.stream_with_usage(allowed, delta, resolve, accept_json)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn stream_with_usage(
+        self,
+        allowed: impl Fn() -> Result<bool>,
+        mut delta: impl FnMut(&str) -> Result<()>,
+        resolve: impl Fn(&str) -> Result<String>,
+        accept_json: bool,
+    ) -> Result<crate::stream::Usage> {
         let routes = self.routes()?;
         let mut pass = 0_u8;
         let process = async {
@@ -584,7 +603,7 @@ impl ModelTurn<'_> {
                     )
                     .await;
                     match result {
-                        Ok(()) => return Ok(()),
+                        Ok(usage) => return Ok(usage),
                         Err(error) if !emitted && fallback_eligible(&error) => last = Some(error),
                         Err(error) => return Err(error),
                     }
