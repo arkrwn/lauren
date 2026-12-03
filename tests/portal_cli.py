@@ -329,3 +329,63 @@ with tempfile.TemporaryDirectory() as tmp:
         finally:
             proc.terminate()
             proc.wait(timeout=10)
+
+    env["LAUREN_DURABLE_SCHEDULES"] = "1"
+    def open_qa_portal():
+        child = subprocess.Popen([binary, "portal", "--port", "0"], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        match = re.search(r"(https://127\.0\.0\.1:\d+)/#([0-9a-f]{64})", child.stdout.readline())
+        if not match:
+            child.terminate()
+            child.wait(timeout=12)
+            raise AssertionError(child.stderr.read())
+        return child, *match.groups()
+
+    scheduled_for = int(time.time()) + 9
+    persisted_prompt = "Fixture private durable restart task"
+    child, origin, key = open_qa_portal()
+    try:
+        scheduled = call("chat/jobs/schedule", profile_payload(prompt=persisted_prompt,
+                         run_at=scheduled_for, durable=True))
+        disk = home / "lauren.scheduled-jobs.vault"
+        assert disk.exists() and disk.stat().st_mode & 0o077 == 0
+        assert persisted_prompt.encode() not in disk.read_bytes()
+        assert call("chat/jobs", {"name":"personal"})["jobs"][0]["id"] == scheduled["id"]
+        duplicate = subprocess.run([binary,"portal","--port","0"],env=env,capture_output=True,text=True,timeout=5)
+        assert duplicate.returncode and "another portal is handling durable schedules" in duplicate.stderr
+        cancelled = call("chat/jobs/schedule", profile_payload(prompt="Fixture cancelled durable task",
+                         run_at=scheduled_for, durable=True))
+        call("chat/jobs/cancel", {"name":"work","id":cancelled["id"]}, want=400)
+        assert call("chat/jobs/cancel", {"name":"personal","id":cancelled["id"]})["state"] == "cancelled"
+        key_before_restart = len(requests)
+    finally:
+        child.terminate()
+        child.wait(timeout=12)
+
+    child, origin, key = open_qa_portal()
+    try:
+        assert call("chat/jobs", {"name":"work"})["jobs"] == []
+        active = call("chat/jobs", {"name":"personal"})["jobs"]
+        assert any(job["task"] == persisted_prompt and job["durable"] for job in active)
+        assert all("Fixture cancelled durable task" != job["task"] for job in active)
+        for _ in range(150):
+            active = call("chat/jobs", {"name":"personal"})["jobs"]
+            if any(job["task"] == persisted_prompt and job["state"] == "complete" for job in active):
+                break
+            time.sleep(.1)
+        assert any(job["task"] == persisted_prompt and job["state"] == "complete" for job in active), active
+        assert [req[2]["model"] for req in requests[key_before_restart:]
+                if persisted_prompt in str(req[2])] == ["dashboard-rate-limit", "dashboard-backup"]
+        assert not any("Fixture cancelled durable task" in str(req[2]) for req in requests)
+        checked_count = len(requests)
+    finally:
+        child.terminate()
+        child.wait(timeout=12)
+
+    child, origin, key = open_qa_portal()
+    try:
+        assert not call("chat/jobs", {"name":"personal"})["jobs"]
+        assert checked_count == len(requests), "Restart must not replay a claimed schedule."
+    finally:
+        child.terminate()
+        child.wait(timeout=12)

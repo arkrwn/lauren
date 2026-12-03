@@ -11,7 +11,10 @@ use std::{
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use super::chat::{self, Turn};
+use super::{
+    chat::{self, Turn},
+    schedule_store::ScheduleStore,
+};
 
 const MAX_ACTIVE: usize = 2;
 const MAX_RECORDS: usize = 24;
@@ -32,13 +35,15 @@ struct Start {
     passphrase: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Schedule {
+pub(super) struct Schedule {
     name: String,
     revision: String,
     prompt: String,
     run_at: u64,
+    #[serde(default)]
+    durable: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -58,6 +63,9 @@ struct Job {
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_at: Option<u64>,
+    #[serde(skip)]
+    durable_record: Option<String>,
+    durable: bool,
     reply: Option<String>,
     error: Option<String>,
 }
@@ -70,9 +78,38 @@ struct State {
 }
 
 #[derive(Clone, Default)]
-pub struct Jobs(Arc<Mutex<State>>);
+pub struct Jobs(Arc<Mutex<State>>, Option<Arc<ScheduleStore>>);
 
 impl Jobs {
+    pub(super) async fn open(path: &Path) -> Result<Self> {
+        let file = path.to_owned();
+        let (disk, entries) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let disk = ScheduleStore::open(&file)?;
+            let entries = disk
+                .as_ref()
+                .map(ScheduleStore::entries)
+                .transpose()?
+                .unwrap_or_default();
+            Ok((disk.map(Arc::new), entries))
+        })
+        .await??;
+        let jobs = Self(Arc::default(), disk);
+        for (id, entry) in entries {
+            if jobs
+                .queue_schedule(path.to_owned(), entry, Some(id.clone()))
+                .await
+                .is_err()
+            {
+                // A due time or configuration that no longer matches the
+                // owner's confirmation must not run on startup.
+                let disk = Arc::clone(jobs.1.as_ref().expect("entries require a store"));
+                tokio::task::spawn_blocking(move || disk.take(&id)).await??;
+                eprintln!("Discarded a scheduled task: time or configuration no longer matches.");
+            }
+        }
+        Ok(jobs)
+    }
+
     pub fn list(&self, path: &Path, request: Value) -> Result<Value> {
         let (name, _) = activity_profile(path, &request)?;
         let state = self
@@ -85,7 +122,7 @@ impl Jobs {
             .rev()
             .filter(|job| job.source == name || job.target == name)
             .collect();
-        Ok(json!({"jobs": jobs}))
+        Ok(json!({"jobs": jobs,"durable_available":self.1.is_some()}))
     }
 
     pub fn cancel(&self, path: &Path, request: Value) -> Result<Value> {
@@ -102,6 +139,14 @@ impl Jobs {
                 job.id == id && job.source == name && matches!(job.state, "running" | "scheduled")
             })
             .context("No running or scheduled task owned by this profile.")?;
+        if job.state == "scheduled"
+            && let Some(id) = &job.durable_record
+        {
+            self.1
+                .as_ref()
+                .context("schedule storage is unavailable")?
+                .take(id)?;
+        }
         job.state = "cancelled";
         if let Some(stop) = state.stops.remove(&id) {
             let _ = stop.send(());
@@ -112,12 +157,25 @@ impl Jobs {
     pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
         let input: Start =
             serde_json::from_value(request).context("Invalid worker or consultation request.")?;
-        self.enqueue(path, input, None).await
+        self.enqueue(path, input, None, None).await
     }
 
     pub async fn schedule(&self, path: PathBuf, request: Value) -> Result<Value> {
         let input: Schedule =
             serde_json::from_value(request).context("Invalid schedule request.")?;
+        self.queue_schedule(path, input, None).await
+    }
+
+    async fn queue_schedule(
+        &self,
+        path: PathBuf,
+        input: Schedule,
+        restored: Option<String>,
+    ) -> Result<Value> {
+        ensure!(
+            !input.durable || self.1.is_some(),
+            "Enable local encrypted schedules before selecting restart recovery."
+        );
         let at = UNIX_EPOCH
             .checked_add(Duration::from_secs(input.run_at))
             .context("Invalid schedule time.")?;
@@ -129,6 +187,11 @@ impl Jobs {
             "Choose a future time within seven days."
         );
         let due = tokio::time::Instant::now() + delay;
+        let persist = if input.durable {
+            Some((restored, Zeroizing::new(serde_json::to_string(&input)?)))
+        } else {
+            None
+        };
         self.enqueue(
             path,
             Start {
@@ -140,6 +203,7 @@ impl Jobs {
                 passphrase: String::new(),
             },
             Some((input.run_at, due)),
+            persist,
         )
         .await
     }
@@ -149,6 +213,7 @@ impl Jobs {
         path: PathBuf,
         input: Start,
         schedule: Option<(u64, tokio::time::Instant)>,
+        persist: Option<(Option<String>, Zeroizing<String>)>,
     ) -> Result<Value> {
         let pass = Zeroizing::new(input.passphrase);
         ensure!(
@@ -202,9 +267,12 @@ impl Jobs {
         })
         .await??;
         let (stop, stopped) = oneshot::channel();
-        let id = {
-            let mut state = self
-                .0
+        let ledger = Arc::clone(&self.0);
+        let disk = self.1.clone();
+        let task = input.prompt.clone();
+        let target = input.name.clone();
+        let id = tokio::task::spawn_blocking(move || -> Result<u64> {
+            let mut state = ledger
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
             if schedule.is_some() {
@@ -241,25 +309,41 @@ impl Jobs {
                 .checked_add(1)
                 .context("Activity ID limit reached.")?;
             let id = state.last;
+            let durable_record = match persist {
+                Some((Some(id), _)) => Some(id),
+                Some((None, raw)) => {
+                    let entry = serde_json::from_str(&raw).context("invalid scheduled task")?;
+                    Some(
+                        disk.as_ref()
+                            .context("schedule storage is unavailable")?
+                            .put(&entry)?,
+                    )
+                }
+                None => None,
+            };
             state.stops.insert(id, stop);
             state.items.push_back(Job {
                 id,
                 mode,
                 source,
-                target: input.name.clone(),
-                task: input.prompt.clone(),
+                target,
+                task,
                 state: if schedule.is_some() {
                     "scheduled"
                 } else {
                     "running"
                 },
                 run_at: schedule.map(|(at, _)| at),
+                durable: durable_record.is_some(),
+                durable_record,
                 reply: None,
                 error: None,
             });
-            id
-        };
+            Ok(id)
+        })
+        .await??;
         let ledger = Arc::clone(&self.0);
+        let disk = self.1.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
@@ -267,14 +351,19 @@ impl Jobs {
                 result = async {
                     if let Some((_, due)) = schedule {
                         tokio::time::sleep_until(due).await;
-                        {
-                            let mut state = ledger.lock().map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+                        let queue = Arc::clone(&ledger);
+                        tokio::task::spawn_blocking(move || -> Result<()> {
+                            let mut state = queue.lock().map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
                             let active = state.items.iter().filter(|job| job.state == "running").count();
                             let job = state.items.iter_mut().find(|job| job.id == id && job.state == "scheduled")
                                 .context("Schedule no longer active.")?;
+                            if let Some(record) = &job.durable_record {
+                                disk.as_ref().context("schedule storage is unavailable")?.take(record)?;
+                            }
                             ensure!(active < MAX_ACTIVE, "Two tasks were already running at this scheduled time.");
                             job.state = "running";
-                        }
+                            Ok(())
+                        }).await??;
                     }
                     let pass = if needs_unattended_unlock {
                         tokio::task::spawn_blocking(|| lauren::vault::passphrase(false))

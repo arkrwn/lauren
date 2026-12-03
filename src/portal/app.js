@@ -1145,12 +1145,14 @@ async function refreshTasks() {
     status.textContent = "";
   }
   try {
-    const {jobs} = await api("chat/jobs",{name});
+    const {jobs,durable_available} = await api("chat/jobs",{name});
     if (!isCurrent()) return;
+    $("schedule-durable-row").hidden = !durable_available;
+    $("schedule-form").elements.durable.disabled = !durable_available;
     list.replaceChildren();
     for (const job of jobs) {
       const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
-      const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() : "";
+      const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() + (job.durable && job.state === "scheduled" ? " · Survives portal restart" : "") : "";
       const row = appendRecord(list,title,job.task + time + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
       if (["scheduled","running"].includes(job.state) && job.source === name) {
         const stop = document.createElement("button");
@@ -1225,7 +1227,7 @@ action($("schedule-form"), async () => {
     return;
   }
   try {
-    const result = await api("chat/jobs/schedule",{name,revision,prompt,run_at:runAt});
+    const result = await api("chat/jobs/schedule",{name,revision,prompt,run_at:runAt,durable:!form.elements.durable.disabled && form.elements.durable.checked});
     if (name !== selected || panel !== "tasks") return;
     form.reset();
     feedback.textContent = "Task #" + result.id + " scheduled.";

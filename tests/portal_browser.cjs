@@ -21,6 +21,7 @@ const fakePassphrase = "fixture-browser-passphrase";
 const passwordFile = path.join(scratch, "unattended-provider-unlock");
 fs.writeFileSync(passwordFile, fakePassphrase, {mode:0o600});
 env.LAUREN_VAULT_PASSWORD_FILE = passwordFile;
+env.LAUREN_DURABLE_SCHEDULES = "1";
 
 let models = 0, chatCalls = 0, finishedStreaming = false;
 function testWav(samples=1600) {
@@ -260,10 +261,12 @@ async function main() {
   const soon = new Date(Date.now() + 180_000);
   const localDate = new Date(soon.getTime() - soon.getTimezoneOffset()*60_000).toISOString().slice(0,16);
   await scheduleForm.getByLabel("Run at").fill(localDate);
-  await scheduleForm.getByRole("checkbox").check();
+  await scheduleForm.getByRole("checkbox",{name:/Let this profile/}).check();
+  await scheduleForm.getByRole("checkbox",{name:"Keep this schedule after portal restart",exact:true}).check({timeout:4000});
   await scheduleForm.getByRole("button",{name:"Schedule task",exact:true}).click();
   const scheduled = page.locator("#job-list li").filter({hasText:"Browser cancelled schedule"});
   await waitText(scheduled,"scheduled");
+  await waitText(scheduled,"Survives portal restart");
   await scheduled.getByRole("button",{name:"Cancel schedule",exact:true}).click();
   await waitText(scheduled,"cancelled");
 
