@@ -1114,7 +1114,25 @@ async function refreshActivity() {
     list.replaceChildren();
     for (const job of jobs) {
       const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
-      appendRecord(list,title,job.task + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+      const row = appendRecord(list,title,job.task + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+      if (job.state === "running" && job.source === name) {
+        const stop = document.createElement("button");
+        stop.type = "button";
+        stop.textContent = "Stop task";
+        stop.onclick = async () => {
+          stop.disabled = true;
+          try {
+            await api("chat/jobs/cancel",{name,id:job.id});
+            if (selected === name && panel === "chat" && !$("activity-panel").hidden) {
+              $("job-status").textContent = "Task #" + job.id + " stopped locally.";
+              await refreshActivity();
+            }
+          } catch (error) {
+            if (selected === name) $("job-status").textContent = error.message;
+          } finally { stop.disabled = false; }
+        };
+        row.append(stop);
+      }
     }
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
     if (jobs.some(j=>j.state === "running")) activityTimer = setTimeout(refreshActivity,1100);

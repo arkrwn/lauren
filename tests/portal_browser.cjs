@@ -50,6 +50,10 @@ const server = http.createServer((req, res) => {
     req.on("data", chunk=>body+=chunk);
     req.on("end", () => {
       const input = JSON.parse(body);
+      if (input.messages.at(-1).content === "Browser stop running worker") {
+        setTimeout(()=>res.end(JSON.stringify({choices:[{message:{content:"Late browser worker answer"}}]})),3500);
+        return;
+      }
       if (input.stream && input.messages.at(-1).content === "Browser streaming proof") {
         res.writeHead(200, {"Content-Type":"text/event-stream"});
         const delta = content => "data: "+JSON.stringify({choices:[{delta:{content}}]})+"\n\n";
@@ -233,8 +237,15 @@ async function main() {
   await page.locator("#job-form").getByLabel("Vault passphrase").fill(fakePassphrase);
   await page.getByRole("button",{name:"Run task",exact:true}).click();
   await waitText(page.locator("#job-list"),"Result: Browser fixture chat reply");
-  await page.getByRole("button",{name:"Conversation",exact:true}).click();
   assert.equal(chatCalls,2);
+  await page.getByLabel("Task to share").fill("Browser stop running worker");
+  await page.locator("#job-form").getByLabel("Vault passphrase").fill(fakePassphrase);
+  await page.getByRole("button",{name:"Run task",exact:true}).click();
+  const runningJob = page.locator("#job-list li").filter({hasText:"Browser stop running worker"});
+  await runningJob.getByRole("button",{name:"Stop task",exact:true}).click();
+  await waitText(runningJob,"cancelled");
+  assert(!(await runningJob.innerText()).includes("Late browser worker answer"));
+  await page.getByRole("button",{name:"Conversation",exact:true}).click();
   await page.getByRole("button",{name:"New chat",exact:true}).click();
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await page.getByRole("button",{name:"Gateway",exact:true}).click();

@@ -27,6 +27,16 @@ with tempfile.TemporaryDirectory() as tmp:
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), payload))
+            if any(m.get("content") == "Fixture stop running worker" for m in payload.get("messages", [])):
+                time.sleep(2)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type","application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"choices":[{"message":{"content":"Late worker response"}}]}')
+                except OSError:
+                    pass
+                return
             if self.path == "/decide":
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
@@ -220,6 +230,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.1)
             assert state["state"] == "complete" and state["source"] == "work" and state["target"] == "personal"
             assert [job["id"] for job in call("chat/jobs", {"name":"work"})["jobs"]] == [consult["id"]]
+            slow = call("chat/jobs/start", profile_payload(mode="worker",prompt="Fixture stop running worker",passphrase=passphrase))
+            for _ in range(50):
+                if any(m.get("content") == "Fixture stop running worker" for _,_,item in requests for m in item.get("messages", [])):
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("slow fixture never began")
+            call("chat/jobs/cancel", {"name":"work","id":slow["id"]}, want=400)
+            assert call("chat/jobs/cancel", {"name":"personal","id":slow["id"]})["state"] == "cancelled"
+            time.sleep(2.2)
+            stopped = next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == slow["id"])
+            assert stopped["state"] == "cancelled" and stopped["reply"] is None
             call("chat/jobs", {"name":"unknown"}, want=400)
             assert call("chat/handoffs", {"name":"personal"})["handoffs"] == []
             call("chat/handoffs", want=400)
