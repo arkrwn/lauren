@@ -14,10 +14,22 @@ first_read = threading.Event()
 disconnected = threading.Event()
 calls = Counter()
 secret = "synthetic-stream-key"
+hook_key = "synthetic-decision-key"
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/decide":
+            assert self.headers["Authorization"] == "Bearer " + hook_key
+            assert body["event"] == "before_model"
+            assert body["model"] == "fixture-decision"
+            prompt = body["text"]
+            calls[(self.path, prompt)] += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"decision": prompt, "metadata": hook_key}).encode())
+            return
         prompt = body["messages"][-1]["content"]
         calls[(self.path, prompt)] += 1
         assert body["stream"] is True
@@ -123,5 +135,38 @@ soul = "Test persona"
                 assert secret not in child.stderr.read()
                 assert disconnected.wait(4), "cancelled CLI left the provider connection open"
                 assert calls[(endpoint, "cancel")] == 1
+        # The last provider configuration uses the Anthropic-compatible endpoint.
+        original = path.read_text()
+        hook = f"""
+[profiles.bot.hooks.system_one]
+enabled = {{enabled}}
+endpoint = "http://127.0.0.1:{server.server_port}/decide"
+token_env = "TEST_DECISION_KEY"
+model = "fixture-decision"
+"""
+        command += ["--output", "jsonl"]
+        path.write_text(original + hook.format(enabled="false"))
+        disabled_env = {k: v for k, v in env.items() if k != "TEST_DECISION_KEY"}
+        result = subprocess.run(command, input="disabled", text=True, capture_output=True,
+                                env=disabled_env, check=True, timeout=10)
+        assert json.loads(result.stdout.splitlines()[-1]) == {"type": "done"}
+        assert calls[("/decide", "disabled")] == 0
+        assert calls[(endpoint, "disabled")] == 1
+
+        path.write_text(original + hook.format(enabled="true"))
+        enabled_env = {**env, "TEST_DECISION_KEY": hook_key}
+        for decision in ["allow", "deny", "review", "invalid"]:
+            result = subprocess.run(command, input=decision, text=True, capture_output=True,
+                                    env=enabled_env, timeout=10)
+            allowed = decision == "allow"
+            assert (result.returncode == 0) == allowed, result
+            records = [json.loads(line) for line in result.stdout.splitlines()]
+            assert records[-1] == {"type": "done" if allowed else "error"}
+            if not allowed:
+                assert len(records) == 1
+            assert calls[("/decide", decision)] == 1
+            assert calls[(endpoint, decision)] == int(allowed)
+            assert hook_key not in result.stdout + result.stderr
     server.shutdown()
 print("Both provider dialects passed incremental text/JSONL, failure redaction and in-flight cancellation")
+print("System One passed disabled, allow, deny, review and invalid-decision checks")
