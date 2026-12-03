@@ -123,13 +123,19 @@ in the portal to set up to five ordered routes with their own credential referen
 
 ## Local dashboard
 
+The sidebar separates Workspace, Configuration, and Operations. Start at
+**Overview** for a profile summary and setup checklist. On narrow screens,
+use **Navigation** to open the page menu. Channels are separate views for
+Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
+
 - **Chat:** send messages using the saved profile's model and fallback routes.
   Enter the vault passphrase for encrypted credentials. Browser history is
   in memory only; a reload, profile switch, or New chat clears it. Local
   references are off by default for browser chat.
 - **Memory & knowledge:** add private work, daily, or long-term notes and
   versioned knowledge. Reuse a knowledge key to save a new version. The panel
-  shows recent local-owner records, not private remote channel records.
+  shows local-owner records, not private remote channel records. Search by
+  text or knowledge key, filter by type, and browse ten records per page.
 - **Gateway:** start, stop, or restart only the child launched by this
   dashboard. Starting it opens the configured chat connections across all
   profiles. Save the settings and tokens, and link WhatsApp first. A running

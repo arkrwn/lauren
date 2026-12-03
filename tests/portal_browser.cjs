@@ -56,7 +56,7 @@ async function main() {
     executablePath:process.env.LAUREN_TEST_CHROMIUM || undefined,
     args:["--disable-background-networking","--disable-sync"]
   });
-  const ctx = await browser.newContext({ignoreHTTPSErrors:true, serviceWorkers:"block"});
+  const ctx = await browser.newContext({ignoreHTTPSErrors:true, serviceWorkers:"block", viewport:{width:1440,height:980}});
   await ctx.route("**/*", req => new URL(req.request().url()).origin === origin ? req.continue() : req.abort());
   const page = await ctx.newPage();
   const unexpected = [];
@@ -64,11 +64,22 @@ async function main() {
   await page.goto(tokenUrl);
   await waitText(page.locator("#title"), "personal");
   assert.equal(new URL(page.url()).hash, "");
+  await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
+  assert.equal(await page.locator('#sections [aria-current="page"]').innerText(),"Overview");
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true});
+  await page.getByText("+ New profile",{exact:true}).click();
   await page.getByLabel("New profile").fill("work");
   await page.getByRole("button",{name:"Add profile"}).click();
   await waitText(page.locator("#title"), "work");
   await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
   await waitText(page.locator("#title"), "personal");
+  await page.getByRole("button",{name:"Model",exact:true}).click();
+  assert.equal(new URL(page.url()).hash,"#model");
+  await page.goBack();
+  await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
+  await page.goForward();
+  await page.getByRole("heading",{level:1,name:"Model"}).waitFor();
   await page.getByText("Add a custom provider").click();
   const add = page.locator("#provider");
   await add.getByLabel("Provider name").fill("fixture");
@@ -78,8 +89,10 @@ async function main() {
   await page.locator("#profile").getByLabel("Provider",{exact:true}).selectOption("fixture");
   await page.getByLabel("API key reference",{exact:true}).fill("LAUREN_FIXTURE_KEY");
   await page.getByLabel("Model ID",{exact:true}).fill("fixture-first");
+  await waitText(page.locator("#change-state"),"Unsaved profile changes");
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
+  await waitText(page.locator("#change-state"),"No unsaved changes");
   await page.getByRole("button",{name:"Vault",exact:true}).click();
   await page.locator("#secret").getByLabel("Value",{exact:true}).fill(fakeKey);
   await page.locator("#secret").getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
@@ -98,9 +111,31 @@ async function main() {
   await waitText(page.locator("#title"),"personal");
   assert.equal(await page.getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
   await page.getByRole("button",{name:"Memory & knowledge",exact:true}).click();
+  await page.getByText("Add a reference",{exact:true}).click();
   await page.getByLabel("Reference text").fill("A local browser fixture reference");
   await page.getByRole("button",{name:"Save reference",exact:true}).click();
   await waitText(page.locator("#reference-list"),"A local browser fixture reference");
+  const fixtureRef = await page.evaluate(async () => {
+    const headers = {"Authorization":"Bearer "+sessionStorage.getItem("laurenPortal"),"Content-Type":"application/json"};
+    const profile = await fetch("/api/profile",{method:"POST",headers,body:'{"name":"personal"}'}).then(r=>r.json());
+    for (let i=0;i<11;i++) {
+      const res = await fetch("/api/references/save",{method:"POST",headers,body:JSON.stringify({
+        name:"personal",revision:profile.revision,kind:"work",text:"Fixture pager "+i
+      })});
+      if (!res.ok) return false;
+    }
+    return true;
+  });
+  assert.equal(fixtureRef,true);
+  await page.getByLabel("Search references").fill("Fixture pager");
+  await page.getByLabel("Filter by type").selectOption("work");
+  await page.getByRole("button",{name:"Search",exact:true}).click();
+  await waitText(page.locator("#reference-page"),"Page 1 of 2");
+  assert.equal(await page.locator("#reference-list li").count(),10);
+  await page.getByRole("button",{name:"Next",exact:true}).click();
+  await waitText(page.locator("#reference-page"),"Page 2 of 2");
+  assert.equal(await page.locator("#reference-list li").count(),1);
+  await waitText(page.locator("#reference-list"),"Fixture pager 0");
   await page.getByRole("button",{name:"Chat",exact:true}).click();
   await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
   await page.getByLabel("Message", {exact:true}).fill("browser test message");
@@ -130,6 +165,9 @@ async function main() {
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#title"), "work");
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
+  await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
+  assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isVisible(),false);
+  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),true);
   // Exercise the real portal JS without contacting WhatsApp or using a real QR.
   let reads = 0, cancels = 0, linked = false, failPoll = false;
   await page.route(origin + "/api/pair", route => route.fulfill({
@@ -159,6 +197,7 @@ async function main() {
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#title"),"work");
+  await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
   await page.locator("#qr:visible").waitFor({timeout:3000});
   assert(reads >= 2 && cancels === 0);
   failPoll = true;
@@ -176,13 +215,38 @@ async function main() {
   await waitText(page.locator("#pair-info"),"WhatsApp QR pairing cancelled");
   assert.equal(cancels,1);
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
+  await page.setViewportSize({width:360,height:800});
+  const mobileNav = async name => {
+    await page.locator("#mobile-menu").click();
+    await page.locator("#sections").getByRole("button",{name,exact:true}).click();
+    await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+    assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
+  };
+  for (const name of ["Overview","Chat","Memory & knowledge","Channels","Gateway"]) {
+    await mobileNav(name);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
+  }
+  await page.locator("#mobile-menu").click();
+  await page.locator('#sections [data-panel="chat"]').focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
+  assert(await page.locator("#mobile-menu").evaluate(el => el === document.activeElement));
+  if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await mobileNav("Overview");
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-mobile.png"),fullPage:true});
+    await mobileNav("Memory & knowledge");
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"memory-mobile.png"),fullPage:true});
+    await page.locator("#mobile-menu").click();
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"navigation-mobile.png")});
+    await page.locator("#mobile-menu").click();
+  }
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
   assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase));
   assert.equal(models,1);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: fresh portal, two profiles, masked vault, model selection, saved Telegram settings, isolation and simulated WhatsApp pairing passed.");
+  console.log("Chromium: desktop and mobile navigation, reference pagination, profile isolation, masked vault, chat, model selection, and simulated WhatsApp passed.");
 }
 main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();

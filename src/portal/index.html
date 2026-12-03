@@ -8,34 +8,67 @@
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header><a href="/" aria-label="Lauren home">Lauren</a><span>Local dashboard</span></header>
-<main>
-  <aside>
-    <h1>Profiles</h1>
-    <nav id="profiles" aria-label="Profiles"></nav>
-    <form id="create" hidden>
-      <label>New profile <input name="name" required maxlength="48" placeholder="e.g. work"></label>
-      <button>Add profile</button>
-    </form>
-  </aside>
-  <article>
-    <h2 id="title">Profile settings</h2>
-    <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
-    <nav id="sections" aria-label="Profile sections" hidden>
-      <button type="button" data-panel="chat">Chat</button>
-      <button type="button" data-panel="model">Model</button>
-      <button type="button" data-panel="persona">Persona</button>
-      <button type="button" data-panel="memory">Memory &amp; knowledge</button>
-      <button type="button" data-panel="channels">Channels</button>
-      <button type="button" data-panel="gateway">Gateway</button>
-      <button type="button" data-panel="vault">Vault</button>
-      <button type="button" data-panel="advanced">Tools &amp; handoff</button>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="shell">
+  <aside class="sidebar" aria-label="Workspace sidebar">
+    <a href="/" class="brand" aria-label="Lauren overview" data-panel="overview">
+      <span class="brand-mark" aria-hidden="true">L</span>
+      <span><strong>Lauren</strong><small>Local workspace</small></span>
+    </a>
+    <div class="profile-area">
+      <p class="nav-caption">Profiles</p>
+      <nav id="profiles" aria-label="Profiles"></nav>
+      <details id="create-panel" hidden>
+        <summary>+ New profile</summary>
+        <form id="create" hidden>
+          <label>New profile <input name="name" required maxlength="48" placeholder="e.g. work"></label>
+          <button>Add profile</button>
+        </form>
+      </details>
+    </div>
+    <button type="button" id="mobile-menu" aria-controls="sections" aria-expanded="false" hidden>
+      <span>Navigation</span><span id="mobile-current"></span><span aria-hidden="true">⌄</span>
+    </button>
+    <nav id="sections" aria-label="Workspace pages" hidden>
+<div class="nav-group"><p>Workspace</p><button type="button" data-panel="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span>Overview</span></button><button type="button" data-panel="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l-3 2v-5a8 8 0 0 1 0-5 9.5 9.5 0 0 1 19 0Z"/></svg><span>Chat</span></button><button type="button" data-panel="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4zm16 0h-6a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h6z"/></svg><span>Memory &amp; knowledge</span></button></div><div class="nav-group"><p>Configuration</p><button type="button" data-panel="model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6h12v12H6zm3 3h6v6H9zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg><span>Model</span></button><button type="button" data-panel="persona"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0m-4 14v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Persona</span></button><button type="button" data-panel="vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg><span>Vault</span></button></div><div class="nav-group"><p>Operations</p><button type="button" data-panel="channels"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-7 7-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m4-2 1-1a3 3 0 1 1 4 4l-4 4a3 3 0 0 1-4 0"/></svg><span>Channels</span></button><button type="button" data-panel="gateway"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg><span>Gateway</span></button><button type="button" data-panel="advanced"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"/></svg><span>Tools &amp; handoff</span></button></div>
     </nav>
+    <div class="sidebar-footer"><span class="local-dot"></span> Local HTTPS only</div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <p><span class="breadcrumb-root">Workspace <span class="crumb" aria-hidden="true">/</span></span> <strong id="breadcrumb">Overview</strong></p>
+      <span class="profile-badge" id="active-profile" hidden>Profile: <strong id="title">Profile settings</strong></span>
+    </header>
+    <main id="main" tabindex="-1">
+    <div class="page-heading">
+      <p class="eyebrow" id="page-group">Workspace</p>
+      <h1 id="page-title">Overview</h1>
+      <p id="page-description">Manage your local assistant from one workspace.</p>
+    </div>
+    <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
+    <section data-view="overview" hidden aria-label="Profile overview">
+      <div class="intro-card">
+        <p class="eyebrow">Active profile</p>
+        <h2 id="welcome"></h2>
+        <p>Test your model here before connecting a messaging channel.</p>
+        <button type="button" class="primary" data-panel="chat">Open Chat <span aria-hidden="true">↗</span></button>
+      </div>
+      <div class="snapshot-grid" aria-label="Saved configuration">
+        <div class="snapshot"><span>Model route</span><strong id="overview-model">—</strong><small id="overview-provider"></small></div>
+        <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">—</strong><small>Secrets are never returned to the browser.</small></div>
+        <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">—</strong><small>Configuration is not live delivery status.</small></div>
+      </div>
+      <div class="surface setup-card">
+        <div class="section-intro"><h2>Setup checklist</h2><p>Use the steps you need. Chat works without a gateway.</p></div>
+        <div class="setup-step"><span>01</span><div><strong>Choose a model</strong><p>Select a provider and save a model for this profile.</p></div><button type="button" data-panel="model">Model settings</button></div>
+        <div class="setup-step"><span>02</span><div><strong>Save provider credentials</strong><p>Add the API key in Vault when your provider requires it.</p></div><button type="button" data-panel="vault">Open Vault</button></div>
+        <div class="setup-step"><span>03</span><div><strong>Connect a platform</strong><p>Configure Telegram, Slack, or WhatsApp, then start Gateway.</p></div><button type="button" data-panel="channels">Set up Channels</button></div>
+      </div>
+    </section>
     <section data-view="chat" hidden>
-      <h3>Local chat</h3>
-      <p class="note" id="chat-route"></p>
+      <div class="section-intro section-bar"><div><h2>Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-reset">New chat</button></div>
       <p class="note">Sends the message and up to six recent turn pairs to the configured provider. Reloading or switching profiles clears this browser chat.</p>
-      <button type="button" id="chat-reset">New chat</button>
+      <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>Messages here do not go to Slack, Telegram, or WhatsApp.</p></div>
       <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
       <form id="chat-form">
         <label>Message <textarea name="prompt" rows="4" maxlength="8192" required></textarea></label>
@@ -46,21 +79,35 @@
       <p id="chat-status" role="status"></p>
     </section>
     <section data-view="memory" hidden>
-      <h3>Memory &amp; knowledge</h3>
+      <div class="section-intro"><h2>Profile library</h2></div>
       <p class="note">Local-owner records are private to this profile and shared with terminal chat. They are not shared with remote users. To let the model use matching records, enable local references in Chat.</p>
       <p class="note" id="reference-folders"></p>
+      <details id="reference-create" class="surface"><summary>Add a reference</summary>
       <form id="references-form">
         <label>Reference type <select name="kind"><option value="work">Work memory (1 hour)</option><option value="daily">Daily memory (24 hours)</option><option value="curated" selected>Long-term memory</option><option value="knowledge">Versioned knowledge</option></select></label>
         <label id="reference-key" hidden>Knowledge key <input name="key" maxlength="96" placeholder="Use the same key to create a new version"></label>
         <label>Reference text <textarea name="text" rows="4" maxlength="1600" required></textarea></label>
         <button class="primary">Save reference</button>
       </form>
-      <p id="reference-status" role="status"></p>
-      <h4>Recent records</h4>
-      <ul id="reference-list"></ul>
+      </details>
+      <div class="surface reference-results">
+        <div class="section-intro"><h2>Saved references</h2><p id="reference-total" aria-live="polite"></p></div>
+        <form id="reference-filter">
+          <label>Search references <input name="query" type="search" maxlength="64" placeholder="Search by text or key"></label>
+          <label>Filter by type <select name="kind"><option value="">All types</option><option value="work">Work</option><option value="daily">Daily</option><option value="curated">Long-term</option><option value="knowledge">Knowledge</option></select></label>
+          <button type="submit">Search</button>
+        </form>
+        <p id="reference-status" role="status"></p>
+        <ul id="reference-list"></ul>
+        <nav class="pagination" aria-label="Reference pages" hidden id="reference-pages">
+          <button type="button" id="reference-prev">Previous</button>
+          <span id="reference-page"></span>
+          <button type="button" id="reference-next">Next</button>
+        </nav>
+      </div>
     </section>
     <section data-view="gateway" hidden>
-      <h3>Messaging gateway</h3>
+      <div class="section-intro section-bar"><h2>Messaging runtime</h2><span class="state-badge" id="gateway-state">Checking</span></div>
       <p class="note">These controls affect only the gateway started by this dashboard, across all configured profiles. Save channel settings and credentials first. WhatsApp must already be linked.</p>
       <form id="gateway-form">
         <label id="gateway-unlock">Vault passphrase for start or restart <input name="passphrase" type="password" autocomplete="off"></label>
@@ -74,7 +121,7 @@
       <p id="gateway-status" role="status"></p>
     </section>
     <form id="profile" hidden novalidate>
-      <section data-view="model"><h3>Model</h3>
+      <section data-view="model"><div class="section-intro"><h2>Primary route</h2><p>Changes apply to this profile only.</p></div>
         <label for="model-provider">Provider</label><select name="provider" id="model-provider"></select>
         <p id="provider-url" class="note"></p>
         <label>Model ID <input name="model" required placeholder="openrouter/free"></label>
@@ -100,26 +147,31 @@
           <p id="fallback-status" role="status"></p>
         </details>
       </section>
-      <section data-view="persona" hidden><h3>Persona files</h3>
+      <section data-view="persona" hidden><div class="section-intro"><h2>Persona files</h2><p>Reference your instructions without copying them into the settings.</p></div>
         <label>SOUL.md path <input name="soul_file" placeholder="profiles/personal/SOUL.md"></label>
         <label>RULES.md path <input name="rules_file" placeholder="profiles/personal/RULES.md"></label>
         <p class="note">Use paths relative to the Lauren config folder. Edit the documents in your own editor.</p>
       </section>
-      <section data-view="channels" hidden><h3>Channels</h3>
+      <section data-view="channels" hidden><div class="section-intro"><h2>Channel setup</h2><p>Link only the platforms you want this profile to serve.</p></div>
+        <nav class="channel-tabs" id="channel-tabs" aria-label="Messaging platforms">
+          <button type="button" data-channel="telegram" aria-pressed="true">Telegram</button>
+          <button type="button" data-channel="slack" aria-pressed="false">Slack</button>
+          <button type="button" data-channel="whatsapp" aria-pressed="false">WhatsApp</button>
+        </nav>
         <label class="flag"><input type="checkbox" name="stream_replies"> Stream partial chat replies</label>
-        <fieldset><legend>Telegram</legend>
+        <fieldset data-platform="telegram"><legend>Telegram</legend>
           <label class="flag"><input type="checkbox" name="telegram"> Enable Telegram</label>
           <label>Bot token reference <input name="telegram_key" placeholder="LAUREN_TELEGRAM_BOT_TOKEN"></label>
           <label>Allowed user IDs <input name="telegram_users" placeholder="123456789"></label>
         </fieldset>
-        <fieldset><legend>Slack</legend>
+        <fieldset data-platform="slack" hidden><legend>Slack</legend>
           <label class="flag"><input type="checkbox" name="slack"> Enable Slack</label>
           <label>App token reference <input name="slack_app" placeholder="LAUREN_SLACK_APP_TOKEN"></label>
           <label>Bot token reference <input name="slack_bot" placeholder="LAUREN_SLACK_BOT_TOKEN"></label>
           <label>Allowed user IDs <input name="slack_users" placeholder="U0123456789"></label>
           <label>Allowed channel IDs <input name="slack_channels" placeholder="C0123456789"></label>
         </fieldset>
-        <fieldset><legend>WhatsApp</legend>
+        <fieldset data-platform="whatsapp" hidden><legend>WhatsApp</legend>
           <label class="flag"><input type="checkbox" name="whatsapp"> Enable WhatsApp</label>
           <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel"></label>
           <label>Allowed contacts, separated by commas <input name="whatsapp_users"></label>
@@ -130,13 +182,13 @@
           <img id="qr" alt="WhatsApp linked-device QR code" width="248" height="248" hidden>
         </fieldset>
       </section>
-      <section data-view="advanced" hidden><h3>Tools and handoff</h3>
+      <section data-view="advanced" hidden><div class="section-intro"><h2>Tools and handoff</h2></div>
         <label>Allowed peer profiles <input name="handoff_peers" placeholder="work, research"></label>
         <p class="note">Both profiles must opt in. Manager approvals remain required.</p>
         <p id="tools-info"></p>
         <p class="note">Edit tool grants, MCP endpoints, fallback model routes and reviewer roles in TOML with <code>lauren edit</code>.</p>
       </section>
-      <div class="save" id="save"><button class="primary">Save profile</button></div>
+      <div class="save" id="save"><p id="change-state">No unsaved changes</p><button type="button" id="discard" hidden>Discard changes</button><button class="primary">Save profile</button></div>
     </form>
     <section id="provider-section" hidden>
       <details><summary>Add a custom provider</summary>
@@ -148,7 +200,7 @@
         </form>
       </details>
     </section>
-    <section id="vault" data-view="vault" hidden><h3>Vault</h3>
+    <section id="vault" data-view="vault" hidden><div class="section-intro"><h2>Save a credential</h2></div>
       <p class="note">Values are never shown after saving. Leave the portal running only while administering Lauren.</p>
       <form id="secret">
         <label>Credential <select name="kind"><option value="provider">Provider API key</option><option value="telegram">Telegram bot token</option><option value="slack-app">Slack app token</option><option value="slack-bot">Slack bot token</option></select></label>
@@ -158,8 +210,9 @@
         <button class="primary">Save secret</button>
       </form>
     </section>
-  </article>
-</main>
-<footer>Config is stored as TOML. Restart through Gateway after changing an active channel or its credentials. For a separately launched daemon, restart it where you started it.</footer>
+    <footer>Lauren runs on this computer. Restart the managed gateway after editing channel settings or credentials.</footer>
+    </main>
+  </div>
+</div>
 </body>
 </html>

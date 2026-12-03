@@ -269,7 +269,24 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 )?;
                 Ok(json!({"id":id,"message":"Saved to this profile's local references."}))
             } else {
-                Ok(json!({"records":crate::profile_state::owner_records(path, n)?}))
+                let page = if body["page"].is_null() {
+                    1
+                } else {
+                    body["page"].as_u64().context("Invalid reference page.")?
+                };
+                let kind = if body["kind"].is_null() {
+                    ""
+                } else {
+                    body["kind"].as_str().context("Invalid reference type.")?
+                };
+                let query = if body["query"].is_null() {
+                    ""
+                } else {
+                    body["query"].as_str().context("Invalid reference query.")?
+                };
+                Ok(serde_json::to_value(crate::profile_state::owner_records(
+                    path, n, page, kind, query,
+                )?)?)
             }
         }
         "/api/profiles" => {
