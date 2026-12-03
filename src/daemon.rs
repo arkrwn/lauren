@@ -361,6 +361,7 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     use crate::telegram_receipts::Receipts;
     let settings = settings.canonicalize().context("resolve settings path")?;
     let directory = settings.parent().context("missing settings directory")?;
+    let _installation_guard = crate::backup::guard(directory)?;
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
@@ -1218,6 +1219,15 @@ mod chat_acceptance {
         );
         assert!(reopened.load(&other, 1_001)?.is_none());
         assert!(reopened.load(&scope, 1_000 + 7 * 86400)?.is_none());
+        let restore = tempfile::tempdir()?;
+        // A filename-bound archive can be restored in a new installation directory.
+        let copy = restore.path().join("history.sqlite");
+        std::fs::copy(&db, &copy)?;
+        let restored = crate::history::Archive::open(&copy, &"aa".repeat(32), 7)?;
+        assert_eq!(
+            restored.load(&scope, 1_001)?.unwrap().current,
+            session.current
+        );
         let wrong_key = crate::history::Archive::open(&db, &"bb".repeat(32), 7)?;
         assert!(wrong_key.load(&scope, 1_001).is_err());
         Ok(())

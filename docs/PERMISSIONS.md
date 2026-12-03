@@ -74,8 +74,9 @@ restart. A fresh session still sends no archived turns to the model. The
 archive allows 1–30 days since the last save per conversation and keeps up to
 128 actor/conversation records per profile. Expired records are ignored on
 read and removed on the next archive write. Back up the private history
-database and its key separately. Restore it to the same settings path with
-the original key. Keep backups private.
+database and its key separately. Restore it with the same settings filename and original key. Early
+candidate archives bound to an absolute path still require that path. Keep
+backups private.
 
 ## Profile MCP tools and skills
 

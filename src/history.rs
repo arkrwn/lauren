@@ -21,6 +21,11 @@ pub(crate) struct Archive {
 
 impl Archive {
     pub fn open(path: &Path, hex: &str, days: u8) -> Result<Self> {
+        let filename = path.file_name().context("missing archive filename")?;
+        Self::open_with_namespace(path, filename.as_encoded_bytes(), hex, days)
+    }
+
+    fn open_with_namespace(path: &Path, namespace: &[u8], hex: &str, days: u8) -> Result<Self> {
         ensure!(
             hex.len() == 64 && hex.is_ascii(),
             "history key requires 64 hex digits"
@@ -61,7 +66,7 @@ impl Archive {
         Ok(Self {
             db,
             key,
-            namespace: path.as_os_str().as_encoded_bytes().to_vec(),
+            namespace: namespace.to_vec(),
             ttl: u64::from(days) * 86400,
         })
     }
@@ -147,13 +152,26 @@ pub(crate) fn open_for(
     name: &str,
     retention: &lauren::config::HistorySettings,
 ) -> Result<Archive> {
-    let namespace = digest::digest(&digest::SHA256, settings.as_os_str().as_encoded_bytes());
-    let id = namespace
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let path = settings.with_file_name(format!(".lauren-history-{id}-{name}.sqlite"));
+    let filename = settings.file_name().context("missing settings filename")?;
+    let id_for = |input: &[u8]| -> String {
+        digest::digest(&digest::SHA256, input)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let legacy_id = id_for(settings.as_os_str().as_encoded_bytes());
+    let legacy = settings.with_file_name(format!(".lauren-history-{legacy_id}-{name}.sqlite"));
     let key = Zeroizing::new(lauren::config::credential(name, &retention.key_env)?);
+    if legacy.exists() {
+        return Archive::open_with_namespace(
+            &legacy,
+            legacy.as_os_str().as_encoded_bytes(),
+            &key,
+            retention.days,
+        );
+    }
+    let id = id_for(filename.as_encoded_bytes());
+    let path = settings.with_file_name(format!(".lauren-history-{id}-{name}.sqlite"));
     Archive::open(&path, &key, retention.days)
 }
