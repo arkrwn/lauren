@@ -91,6 +91,12 @@ impl<K: ReceiptKey> Receipts<K> {
 
     /// Record a decision not to dispatch this update twice. Returning true
     /// requires the receipt to be durable before any external request.
+    pub fn contains_recent(&self, id: &K, now: u64) -> bool {
+        self.ids
+            .get(id)
+            .is_some_and(|seen| now.saturating_sub(*seen) < RETENTION_SECS)
+    }
+
     pub fn claim(&mut self, id: K, now: u64) -> Result<bool> {
         ensure!(id.valid(), "invalid event identifier");
         self.ids

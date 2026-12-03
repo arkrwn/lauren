@@ -76,6 +76,17 @@ impl Queue {
         Ok(())
     }
 
+    pub fn begin_batch(&self) -> Result<()> {
+        self.0.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(())
+    }
+
+    pub fn finish_batch(&self, commit: bool) -> Result<()> {
+        self.0
+            .execute_batch(if commit { "COMMIT" } else { "ROLLBACK" })?;
+        Ok(())
+    }
+
     pub fn observe(
         &mut self,
         phone: &str,
@@ -88,7 +99,7 @@ impl Queue {
         if stamp < now - RETENTION || stamp > now + 60 || id.is_empty() || id.len() > 256 {
             return Ok(());
         }
-        let tx = self.0.transaction()?;
+        let tx = self.0.savepoint()?;
         tx.execute("DELETE FROM receipt WHERE at < ?", [now - RETENTION])?;
         let seen: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM receipt WHERE phone=? AND id=? AND (direction=? OR (direction=2 AND ?)))",

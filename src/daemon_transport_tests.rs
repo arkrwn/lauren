@@ -69,6 +69,38 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             use crate::profile_state::fixture_note;
             fixture_note(&settings, &name).unwrap();
         }
+        let cfg = Telegram {
+            token_env: "FIXTURE".into(),
+            allowed_users: vec![10, 11],
+        };
+        profile.telegram = Some(cfg.clone());
+        profile.permissions.managers = vec!["telegram:10".into()];
+        profile.permissions.reviewed_pins = true;
+        let requester = crate::actions::Scope {
+            actor: "telegram:11".into(),
+            conversation: "telegram:11".into(),
+            private: true,
+        };
+        let manager = crate::actions::Scope {
+            actor: "telegram:10".into(),
+            conversation: "telegram:10".into(),
+            private: true,
+        };
+        let command = if !restart {
+            let receipt = crate::actions::dispatch(
+                dir.path(),
+                &name,
+                "/request pin pending",
+                &requester,
+                &profile,
+            )
+            .unwrap();
+            format!("/approve {}", receipt.split_whitespace().nth(2).unwrap())
+        } else {
+            String::new()
+        };
+        let review_profile = profile.clone();
+        let review_name = name.clone();
         let runtime = Runtime {
             name: name.clone(),
             profile,
@@ -76,10 +108,6 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             http: Client::builder().no_proxy().build().unwrap(),
             sessions: HashMap::new(),
             settings,
-        };
-        let cfg = Telegram {
-            token_env: "FIXTURE".into(),
-            allowed_users: vec![10],
         };
         let receipts = crate::telegram_receipts::Receipts::open(dir.path(), 123).unwrap();
         let task = tokio::spawn(telegram_forever(
@@ -125,12 +153,12 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
                         assert!(!restart);
                         assert_eq!(body["messages"][1]["content"],"allowed");
                         model_calls+=1;
-                        json!({"choices":[{"message":{"content":"direct answer"}}]})
+                        json!({"choices":[{"message":{"content":command}}]})
                     }
                     "/bot123:fixture/sendMessage" => {
                         assert!(!restart);
-                        if body["text"] == "direct answer" {
-                            assert_eq!(body,telegram_payload(10,"direct answer"));
+                        if body["text"] == command {
+                            assert_eq!(body,telegram_payload(10,&command));
                             direct_replies+=1;
                         } else {
                             assert_eq!(body,telegram_payload(10,"[1 | fixture] fixture note"));
@@ -152,6 +180,30 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        if !restart {
+            assert_eq!(
+                crate::actions::dispatch(
+                    dir.path(),
+                    &review_name,
+                    "/pins",
+                    &requester,
+                    &review_profile
+                )
+                .unwrap(),
+                "No approved pins in this chat."
+            );
+            assert_eq!(
+                crate::actions::dispatch(
+                    dir.path(),
+                    &review_name,
+                    &command,
+                    &manager,
+                    &review_profile
+                )
+                .unwrap(),
+                "Pin approved and saved."
+            );
+        }
     }
     assert_eq!((model_calls, direct_replies, recall_replies), (1, 1, 1));
 }

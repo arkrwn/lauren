@@ -25,7 +25,10 @@ pairing succeeds.
    Disconnect the linked handset session and verify reconnect or explicit
    failure and clean shutdown.
 
-The timer starts when Lauren queues an accepted direct message. Additional
+The timer starts when Lauren queues an accepted direct message. On reconnect,
+Lauren waits for offline sync before claiming due work. Encrypted inbound
+batches persist to the queue before transport acknowledgement. The model
+route checks the takeover state again after the claim. Additional
 messages can be combined while it is waiting. A known manual outbound message
 invalidates the pending turn and closes the active window. If an outbound event
 has an unresolved contact identity, Lauren cancels pending turns conservatively.

@@ -54,3 +54,15 @@ restart the daemon to load the change. Blank fields keep configured credentials
 when the provider remains the same. During model discovery, **Esc** cancels the
 request. If discovery times out or returns an error, enter the model ID manually
 and use `lauren ask PROFILE` to validate it with a synthetic prompt.
+
+Set **Profile rules** separately from the persona. Both travel as system
+instructions to the selected provider. Rules guide the reply and carry no
+authority over actions.
+
+If a service loses its unlock file and you still know the vault passphrase,
+set `LAUREN_VAULT_PASSWORD_FILE` to the missing file's path in a private
+directory. Reopen setup, enter the current vault passphrase in its masked
+field and press **F8**. Lauren checks the passphrase against the saved vault
+and creates the owner-only file. If the destination already exists, keep it
+and use an unused private path or move it to a secure backup before recovery.
+A lost passphrase requires a usable backup or new provider and chat secrets.

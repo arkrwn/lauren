@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +65,8 @@ pub struct Profile {
     pub model: String,
     pub api_key_env: Option<String>,
     pub soul: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
     #[serde(default)]
     pub stream_replies: bool,
     pub slack: Option<Slack>,
@@ -82,6 +84,34 @@ pub struct Permissions {
     pub managers: Vec<String>,
     #[serde(default)]
     pub reviewed_pins: bool,
+    #[serde(default)]
+    pub user_actions: BTreeSet<ReviewedAction>,
+    #[serde(default)]
+    pub manager_actions: BTreeSet<ReviewedAction>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewedAction {
+    #[default]
+    Pin,
+    ToolWordCount,
+    SystemVersion,
+}
+
+impl Permissions {
+    pub fn allows(&self, actor: &str, action: ReviewedAction) -> bool {
+        let grants = if self.managers.iter().any(|manager| manager == actor) {
+            &self.manager_actions
+        } else {
+            &self.user_actions
+        };
+        (action == ReviewedAction::Pin && self.reviewed_pins) || grants.contains(&action)
+    }
+
+    pub fn reviews_enabled(&self) -> bool {
+        self.reviewed_pins || !self.user_actions.is_empty() || !self.manager_actions.is_empty()
+    }
 }
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -250,8 +280,8 @@ impl Config {
                 );
             }
             ensure!(
-                !p.permissions.reviewed_pins || !p.permissions.managers.is_empty(),
-                "{name}: reviewed pins require a manager"
+                !p.permissions.reviews_enabled() || !p.permissions.managers.is_empty(),
+                "{name}: reviewed actions require a manager"
             );
             for manager in &p.permissions.managers {
                 ensure!(

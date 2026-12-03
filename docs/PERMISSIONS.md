@@ -8,8 +8,7 @@ with empty history. Use `/new` to start again in the same chat and `/history` to
 retrieve the immediately preceding session. A restart clears session history.
 Slack replies, including history commands, are visible to the thread audience.
 
-Tools, MCP, external integrations, and terminal and system access are denied.
-The model only generates reply text and cannot invoke an action. Profile
+Action capabilities default to denied. The model only generates reply text. Profile
 ignore prefixes can suppress turns. System One is optional and can veto model
 turns when enabled. Post-turn logging is optional and records the profile and
 completion without prompt or reply text.
@@ -35,3 +34,23 @@ Run each configuration from a dedicated private directory. The private
 request and decision times, IDs and actors. Stop the daemon before copying the
 file for backup or recovery. It contains note text and belongs on private
 backup media.
+
+## Reviewed action access
+
+| Capability | Allowlisted user | Allowlisted manager |
+| --- | --- | --- |
+| Pin | Request with the legacy `reviewed_pins` switch or a `pin` role grant | Same, and can review other eligible requests |
+| Tool | `tool_word_count` grants a request to count words in one line | Same with a manager role grant, and can review other eligible requests |
+| System | `system_version` grants a request to read the Lauren version | Same with a manager role grant, and can review other eligible requests |
+| MCP, external integrations, terminal and other system operations | Denied | Denied |
+
+Set `user_actions` and `manager_actions` under profile permissions. Both lists
+default to empty. For example, `user_actions = ["tool_word_count"]` lets an
+allowlisted user send `/request tool word-count some text`. A different
+manager can inspect the exact arguments with `/requests` and approve once
+with `/approve ID`. The requester can read the output with `/results` in the
+original conversation. The version request is `/request system version`.
+Approval rechecks the original transport allowlist and requester's role grant.
+Audit entries include the decision, reviewer, requester, profile, conversation
+and arguments. Keep action inputs and audit files private. Model output and
+hook responses have no path to the action dispatcher.
