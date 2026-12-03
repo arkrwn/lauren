@@ -1,7 +1,22 @@
-# Setup and configuration
+# Setup and operations
 
 Lauren keeps settings in TOML and stores secrets separately. No chat account is
 needed to try a terminal conversation.
+
+## Install and find the executable
+
+```sh
+cargo install --git https://github.com/arkrwn/lauren --branch main --locked
+"${CARGO_HOME:-$HOME/.cargo}/bin/lauren" --version
+"${CARGO_HOME:-$HOME/.cargo}/bin/lauren" setup
+```
+
+If the install completes but the shell says `lauren: command not found`, do
+not reinstall or install a similarly named OS package. Use the full path
+above or run `export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"` in your current
+shell. For future Bash sessions put that export in `~/.bashrc`; for interactive
+Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
+`CARGO_INSTALL_ROOT`, use that directory's `bin/` instead.
 
 ## First login
 
@@ -58,13 +73,21 @@ then add any token in **Vault**. Slack uses app and bot tokens; Telegram uses a
 bot token. For WhatsApp, save the linked handset and at least one different
 allowed contact, then use **Show linking QR** with the phone's Linked Devices
 screen. If another gateway is using the same handset, stop it first.
-The CLI can link by phone number and a pairing code:
+For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
+enable Socket Mode, generate an app token with `connections:write`, then install
+the app to the test workspace to get a bot token. Invite it into each allowed
+channel. It replies to the root Slack thread and doesn't turn a channel into a
+private conversation. For Telegram, create a separate bot with BotFather and
+allowlist exact numeric test user IDs. Use private bot chats; Telegram replies
+are direct.
+
+The CLI can link WhatsApp by phone number and a pairing code:
 `lauren whatsapp-pair personal`. Use dedicated test accounts.
 
 Start messaging with `lauren run`. Changes are read on startup, so stop and
 restart the gateway after updating it. An unattended service can use a private
 `LAUREN_VAULT_PASSWORD_FILE`; terminal use can prompt for the passphrase. To create a new unlock file without overwriting an existing one, use `lauren config unlock-file PATH`. See
-[release setup](RELEASING.md) and [WhatsApp acceptance](WHATSAPP.md).
+[dedicated-account acceptance](DEVELOPMENT.md#owner-acceptance).
 
 ## Files and CLI
 
@@ -89,3 +112,42 @@ cannot overwrite a file changed since the form loaded.
 `SOUL.md`, `RULES.md`, memory, knowledge and skills live under the profile.
 The portal edits persona **paths**, not their contents. Fine-grained grants,
 MCP definitions, fallback routes, and reviewer roles are managed in TOML.
+
+## Memory and audio
+
+`lauren chat` uses matching excerpts from that profile's local Markdown
+knowledge and memory directories. Symlinks and files writable by group or
+others are ignored. Use `--no-context` to send none. In
+terminal chat, `/remember TEXT` saves an explicit note, and `/reset` starts
+a fresh session without deleting notes. Remote channels don't inherit
+the terminal's local-owner notes.
+
+`lauren state PROFILE [--config PATH] COMMAND` manages conversation-scoped
+work, daily, and curated memories, versioned knowledge and reviewed answers.
+See [state and approvals](ARCHITECTURE.md#state-and-approvals). The command does
+not need model access.
+
+Experimental speech is opt-in, separate from text generation. Configure
+`[profiles.personal.speech]` with an OpenAI-compatible audio base URL, STT
+model, TTS model, voice and optional key reference. Commands:
+
+```sh
+lauren voice personal transcribe recording.wav
+printf '%s\n' 'Hello' | lauren voice personal speak greeting.wav
+lauren voice personal talk recording.wav reply.wav
+lauren voice personal live
+```
+
+`live` needs SoX's `rec` and `play`. Enter records a five-second clip and
+plays the response before the next turn; `q` quits. This is not a continuous
+call. Chat cannot start audio capture. Verify microphone permissions and
+playback with test input before relying on it.
+
+## Recovery
+
+Use `lauren doctor` for local checks; stop Lauren first for a consistent view
+of channel receipts and pairing state. Use `lauren backup CONFIG DIRECTORY`
+to snapshot an idle instance and `lauren restore SNAPSHOT DIRECTORY` to restore
+to a new private directory. Review restored profile paths before restarting.
+Keep separate offline copies of the encrypted vault, required unlock material,
+and the previous binary. Don't commit state, keys, or unlocked snapshots.

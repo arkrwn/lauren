@@ -92,10 +92,10 @@ pub fn show(command: Option<&str>) -> Result<()> {
             "Usage: lauren restore SNAPSHOT DESTINATION_PARENT\n\nRestore without overwriting an existing installation."
         }
         Some("state") => {
-            "Usage: lauren state <ACTION> ...\n\nManage persistent profile state. See docs/PROFILE-STATE.md for actions and examples."
+            "Usage: lauren state <ACTION> ...\n\nManage persistent profile state. See docs/ARCHITECTURE.md#state-and-approvals for actions and examples."
         }
         Some("voice") => {
-            "Usage: lauren voice <ACTION> ...\n\nRun opt-in speech commands. See docs/SPEECH.md for provider and audio options."
+            "Usage: lauren voice <ACTION> ...\n\nRun opt-in speech commands. See docs/SETUP.md#memory-and-audio for provider and audio options."
         }
         Some("version") => "Usage: lauren version\n\nPrint the installed version.",
         Some(other) => bail!("unknown command {other}; run lauren --help"),

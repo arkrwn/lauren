@@ -236,6 +236,27 @@ api_key_env = "LAUREN_FIXTURE_KEY"
         "Nebula work-only 58192.",
     )
     .unwrap();
+    // Match the private document contract regardless of the caller's umask.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        base.join("knowledge/ops"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    for file in [
+        base.join("knowledge/ops/note.md"),
+        base.join("memory/prefs.md"),
+        home.join("profiles/work/knowledge/work.md"),
+    ] {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let writable = base.join("knowledge/untrusted.md");
+    fs::write(
+        &writable,
+        "Nebula Jakarta Bahasa group writable fixture 86420.",
+    )
+    .unwrap();
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o660)).unwrap();
     let outside = root.join("outside.md");
     fs::write(&outside, "Nebula symlink-only 71360.").unwrap();
     std::os::unix::fs::symlink(&outside, base.join("knowledge/link.md")).unwrap();
@@ -294,7 +315,7 @@ api_key_env = "LAUREN_FIXTURE_KEY"
             (
                 "personal",
                 vec!["Asia/Jakarta", "Bahasa Indonesia", "73014"],
-                vec!["58192", "71360", "61503"],
+                vec!["58192", "71360", "61503", "86420"],
             ),
             (
                 "personal",
