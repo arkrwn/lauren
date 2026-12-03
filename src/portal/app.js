@@ -929,6 +929,7 @@ function renderChat() {
   lines.scrollTop = lines.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
   button.disabled = thread.pending;
+  $("chat-delete").disabled = thread.pending;
   $("chat-stop").hidden = !thread.abort;
 }
 function resetChat() {
@@ -945,6 +946,19 @@ function resetChat() {
   $("chat-form").reset();
   renderChat();
 }
+$("chat-delete").onclick = () => {
+  const name = selected, session = botChat(name), thread = currentThread(name);
+  if (thread.pending || !confirm("Delete this conversation from this tab? This cannot be undone.")) return;
+  window.laurenVoice?.stop();
+  session.threads = session.threads.filter(candidate => candidate.id !== thread.id);
+  if (!session.threads.length) session.threads.push(newThread());
+  session.current = session.threads[0].id;
+  saveHistory(name);
+  $("chat-form").reset();
+  renderChat();
+  $("conversation").focus({preventScroll:true});
+  $("chat-status").textContent = "Conversation deleted from this tab.";
+};
 $("conversation").onchange = event => {
   window.laurenVoice?.stop();
   botChat(selected).current = event.target.value;

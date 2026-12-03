@@ -110,8 +110,11 @@
         <aside class="bot-sidebar" aria-label="Chat bots and threads">
           <p class="eyebrow">Bots</p>
           <nav id="chat-bots" aria-label="Chat bots"></nav>
-          <label>Conversation <select id="conversation"></select></label>
-          <button type="button" id="chat-reset">New chat</button>
+          <label>Conversation <select id="conversation" aria-label="Conversation"></select></label>
+          <div class="button-row chat-thread-actions">
+            <button type="button" id="chat-reset">New chat</button>
+            <button type="button" id="chat-delete" class="quiet">Delete chat</button>
+          </div>
           <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
           <p class="note">Optional browser storage. Keeps up to 6 chats and 12 recent turns per chat, without keys. Not encrypted; close the tab or switch this off to remove the stored copy.</p>
         </aside>
