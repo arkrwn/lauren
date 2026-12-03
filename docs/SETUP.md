@@ -66,3 +66,21 @@ field and press **F8**. Lauren checks the passphrase against the saved vault
 and creates the owner-only file. If the destination already exists, keep it
 and use an unused private path or move it to a secure backup before recovery.
 A lost passphrase requires a usable backup or new provider and chat secrets.
+
+## Back up an installation
+
+Stop the daemon and finish any pairing or setup edits first. Run these with
+a private backup parent and a separate restore parent.
+
+```sh
+lauren backup /path/to/lauren.toml /path/to/backups
+lauren restore /path/to/backups/lauren-backup-EXAMPLE /path/to/restores
+```
+
+Each command prints the private directory it creates. The snapshot covers
+settings, a vault configured with a relative path, and Lauren state in the
+settings directory. Restore verifies file checksums and creates a fresh
+directory. The backup omits `.env` files and the configured vault unlock file.
+Provision environment credentials or the unlock file separately. Keep both
+snapshot and restored state private because adapter state may contain
+pairing credentials.

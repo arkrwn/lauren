@@ -1,4 +1,5 @@
 mod actions;
+mod backup;
 mod daemon;
 mod doctor;
 mod history;
@@ -230,6 +231,21 @@ async fn main() -> Result<()> {
     if command == "vault" {
         return vault_admin(args);
     }
+    if command == "backup" || command == "restore" {
+        let source: PathBuf = args.next().context("source path required")?.into();
+        let destination: PathBuf = args.next().context("destination parent required")?.into();
+        ensure!(
+            args.next().is_none(),
+            "usage: lauren backup|restore SOURCE DESTINATION_PARENT"
+        );
+        let path = if command == "backup" {
+            backup::backup(&source, &destination)?
+        } else {
+            backup::restore(&source, &destination)?
+        };
+        println!("{}", path.display());
+        return Ok(());
+    }
     let path = args
         .next()
         .map(PathBuf::from)
@@ -269,7 +285,7 @@ async fn main() -> Result<()> {
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
             println!(
-                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|vault|state|whatsapp-pair|version> [settings.toml]"
+                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|vault|state|backup|restore|whatsapp-pair|version> [settings.toml]"
             )
         }
         _ => bail!("unknown command; run lauren help"),
