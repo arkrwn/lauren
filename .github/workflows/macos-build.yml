@@ -1,0 +1,32 @@
+name: macOS release build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/macos-build.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lauren-macos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apple-silicon:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build the native release binary
+        env:
+          CARGO_BUILD_JOBS: "3"
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          test "$(uname -m)" = arm64
+          cargo +1.100.1 build --locked --release
+          file target/release/lauren
