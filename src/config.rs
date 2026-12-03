@@ -151,6 +151,11 @@ pub struct SystemOne {
     pub endpoint: String,
     pub token_env: String,
     pub model: String,
+    #[serde(default = "default_decision_timeout")]
+    pub timeout_ms: u64,
+}
+fn default_decision_timeout() -> u64 {
+    3_000
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -361,7 +366,9 @@ impl Config {
             if let Some(s) = &p.hooks.system_one {
                 endpoint(&s.endpoint)?;
                 ensure!(
-                    env_name(&s.token_env) && !s.model.trim().is_empty(),
+                    env_name(&s.token_env)
+                        && !s.model.trim().is_empty()
+                        && (100..=15_000).contains(&s.timeout_ms),
                     "{name}: invalid System One settings"
                 );
             }

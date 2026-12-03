@@ -111,3 +111,13 @@ and JSON or SSE tool responses. Configure tool names explicitly. The model and
 tool output cannot invoke another tool. Skills are trusted profile
 instructions sent to that profile's provider and listed with `/skills`.
 Skills have no execution or permission-granting behavior.
+
+## System One decision deadlines
+
+The optional System One hook runs before the model request for ordinary prompts.
+Set `timeout_ms` on the profile hook to 100–15000 ms. The default is 3000 ms.
+The reply must be a JSON object under 16 KiB with a `decision` of
+`allow`, `deny`, or `review`. A denial or review response blocks generation
+and gives the user a short status. A timeout, oversized reply, or unknown
+decision also blocks generation. Server-provided metadata is excluded from
+chat replies and the hook has no authority over approvals.

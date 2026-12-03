@@ -111,9 +111,12 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             bail!("turn ignored by profile");
         }
         if let Some(settings) = &profile.hooks.system_one
-            && !lauren::provider::decision(&client, &name, settings, prompt.trim()).await?
+            && let Some(message) =
+                lauren::provider::decision(&client, &name, settings, prompt.trim())
+                    .await?
+                    .rejection()
         {
-            bail!("turn denied by profile decision hook");
+            bail!("{message}");
         }
         lauren::provider::stream_answer(
             &client,
