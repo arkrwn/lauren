@@ -165,7 +165,9 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   Replies stream when the provider supports it. Completed replies format
   common Markdown (headings, lists, quotes, code, bold, and HTTPS links).
   Raw HTML and embedded assets never render. Copying a reply keeps its source
-  text. Use **Stop reply** to cancel
+  text. **Edit in new chat** copies the turns before that message into a
+  separate chat, without sending anything yet. The original stays unchanged.
+  Use **Stop reply** to cancel
   locally; this does not undo a request already received by the provider.
   Chats are temporary and profile-separated. For optional reload recovery in
   the same tab, **Keep chats in this browser tab after reload** stores a bounded,
