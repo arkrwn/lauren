@@ -116,6 +116,10 @@ pub struct Profile {
     pub loaded_skills: BTreeMap<String, String>,
 }
 impl Profile {
+    pub fn has_gateway(&self) -> bool {
+        self.slack.is_some() || self.telegram.is_some() || self.whatsapp.is_some()
+    }
+
     pub fn effective_soul(&self) -> Result<&str> {
         if self.soul_file.is_some() {
             self.loaded_soul

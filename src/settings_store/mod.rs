@@ -94,6 +94,13 @@ pub fn update(
     expected: Option<&str>,
     change: impl FnOnce(&mut Config) -> Result<()>,
 ) -> Result<()> {
+    update_with_revision(path, expected, change).map(|_| ())
+}
+pub fn update_with_revision(
+    path: &Path,
+    expected: Option<&str>,
+    change: impl FnOnce(&mut Config) -> Result<()>,
+) -> Result<String> {
     let dir = path.parent().context("settings directory unavailable")?;
     let mut opts = fs::OpenOptions::new();
     opts.create(true).read(true).write(true).truncate(false);
@@ -126,7 +133,7 @@ pub fn update(
     }
     tmp.persist(path).map_err(|e| e.error)?;
     fs::File::open(dir)?.sync_all()?;
-    Ok(())
+    Ok(revision(&pending))
 }
 pub fn name_valid(s: &str) -> bool {
     !s.is_empty()
@@ -203,7 +210,6 @@ pub fn path(path: PathBuf) -> Result<PathBuf> {
     Ok(parent.join(original))
 }
 pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    use zeroize::Zeroizing;
     let action = args.next().context("run lauren config --help")?;
     if action == "unlock-file" {
         let destination = path(PathBuf::from(
@@ -279,8 +285,9 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             lauren::vault::Vault::update(&storage, pass.as_bytes(), |vault| {
                 for (name, p) in &cfg.profiles {
                     for reference in credential_refs(p) {
-                        let value = Zeroizing::new(lauren::config::secret(reference)?);
-                        vault.set(name, reference, &value)?;
+                        if let Some(value) = environment_secret(reference)? {
+                            vault.set(name, reference, &value)?;
+                        }
                     }
                 }
                 Ok(())
@@ -351,6 +358,17 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     })?;
     println!("Settings saved. Restart any running gateway.");
     Ok(())
+}
+
+pub fn environment_secret(reference: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
+    match std::env::var(reference) {
+        Ok(value) => {
+            let secret = zeroize::Zeroizing::new(value);
+            Ok((!secret.trim().is_empty()).then_some(secret))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => anyhow::bail!("A configured environment credential is not UTF-8."),
+    }
 }
 
 pub fn credential_refs(profile: &Profile) -> impl Iterator<Item = &str> {

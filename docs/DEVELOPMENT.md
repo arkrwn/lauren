@@ -26,6 +26,13 @@ credential masking, synthetic speech, and a fresh install-to-chat journey with a
 gateway restart. Record the tested SHA, OS/architecture, failures, and
 anything not run. A passing fixture is not live platform acceptance.
 
+For browser-level acceptance, install Playwright and Chromium in a disposable
+test environment (not the operator's browser profile). Run
+`node tests/portal_browser.cjs target/debug/lauren` with Playwright resolvable
+through `NODE_PATH`; set `LAUREN_TEST_CHROMIUM` to a test Chromium executable if
+needed. It uses synthetic credentials and blocks browsing outside the fixture
+portal.
+
 ## Owner acceptance
 
 1. Start with an empty private profile; use setup to open HTTPS, pick a model,

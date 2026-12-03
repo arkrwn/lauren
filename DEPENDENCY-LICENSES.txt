@@ -5012,7 +5012,7 @@ Applies to:
 - linux-raw-sys 0.12.1
 - once_cell 1.21.4
 - parking 2.2.1
-- pin-project-lite 0.2.18
+- pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - prettyplease 0.3.0
 - proc-macro2 1.0.107

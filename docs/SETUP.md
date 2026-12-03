@@ -27,8 +27,11 @@ Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
    API use **Add a custom provider** and select OpenAI-compatible or
    Anthropic-compatible. Enter the model ID, use a new key reference when switching providers, and save.
 3. Use **Vault** to set the API key. Enter and confirm a new passphrase on first use.
-   Existing environment references must be present for automatic vault migration;
-   remove unused references or start before configuring additional profiles.
+   Existing environment credentials are migrated. References that have no
+   value remain unconfigured; they never fall back to the environment after
+   enabling the vault. Set them before using that profile or channel.
+   After saving a provider and its key, use **Find models on this provider** to
+   load its catalog. Providers without a compatible catalog accept manual IDs.
 4. Open a new terminal and run `lauren chat personal`. Use `/model` to inspect the
    configured route, `/reset` to clear just the session, and `/quit` to leave.
 
@@ -84,7 +87,8 @@ are direct.
 The CLI can link WhatsApp by phone number and a pairing code:
 `lauren whatsapp-pair personal`. Use dedicated test accounts.
 
-Start messaging with `lauren run`. Changes are read on startup, so stop and
+Start messaging with `lauren run`. Only profiles with a channel enabled start
+a gateway, so draft and terminal-only profiles do not block it. Changes are read on startup, so stop and
 restart the gateway after updating it. An unattended service can use a private
 `LAUREN_VAULT_PASSWORD_FILE`; terminal use can prompt for the passphrase. To create a new unlock file without overwriting an existing one, use `lauren config unlock-file PATH`. See
 [dedicated-account acceptance](DEVELOPMENT.md#owner-acceptance).
@@ -111,7 +115,8 @@ cannot overwrite a file changed since the form loaded.
 
 `SOUL.md`, `RULES.md`, memory, knowledge and skills live under the profile.
 The portal edits persona **paths**, not their contents. Fine-grained grants,
-MCP definitions, fallback routes, and reviewer roles are managed in TOML.
+MCP definitions and reviewer roles are managed in TOML. Use **Fallback models**
+in the portal to set up to five ordered routes with their own credential references.
 
 ## Memory and audio
 

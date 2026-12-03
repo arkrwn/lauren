@@ -87,6 +87,17 @@ with tempfile.TemporaryDirectory() as tmp:
             values["provider"] = "does_not_exist"
             call("save", {"name":"personal","revision":current["revision"],"settings":values}, want=400)
             assert "example/model" in cli("profiles")
+            saved = call("profile", {"name":"personal"})
+            fallback = {"mode":"retry", "retries":2, "models":[
+                {"provider":"custom","model":"fixture-backup","enabled":True}
+            ]}
+            call("fallback", {"name":"personal", "revision":saved["revision"], "fallback":fallback})
+            updated = call("profile", {"name":"personal"})
+            assert updated["fallback"]["models"][0]["model"] == "fixture-backup"
+            oversized = dict(fallback, models=[dict(fallback["models"][0],model=f"backup-{i}") for i in range(6)])
+            call("fallback", {"name":"personal","revision":updated["revision"],"fallback":oversized}, want=400)
+            assert call("profile", {"name":"personal"})["fallback"]["models"][0]["model"] == "fixture-backup"
+            current = updated
             call("pair", {"name":"personal"}, want=400)
             call("create", {"name": "work", "revision": current["revision"]})
             assert "work" in cli("profiles")

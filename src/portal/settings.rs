@@ -1,7 +1,9 @@
 use crate::settings_store as store;
 use anyhow::{Context, Result, bail, ensure};
 use lauren::{
-    config::{Config, Profile, Provider, Slack, Telegram, VaultSettings, WhatsApp},
+    config::{
+        Config, FallbackSettings, Profile, Provider, Slack, Telegram, VaultSettings, WhatsApp,
+    },
     vault::Vault,
 };
 use serde::{Deserialize, Serialize};
@@ -222,9 +224,11 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
                         if other == name && key == reference {
                             continue;
                         }
-                        let value = Zeroizing::new(lauren::config::secret(key)
-                            .context("First vault setup cannot migrate an unset environment reference. Set it or remove the unused reference first.")?);
-                        vault.set(other, key, &value)?;
+                        // Unconfigured profiles have references but no secret to migrate.
+                        // Do not fall back to the host environment once a vault is enabled.
+                        if let Some(value) = store::environment_secret(key)? {
+                            vault.set(other, key, &value)?;
+                        }
                     }
                 }
             }
@@ -258,7 +262,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
                 "vault":cfg.vault.is_some(),"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
-                "fallbacks":p.fallback.as_ref().map_or(0,|f| f.models.len())}),
+                "fallback":p.fallback}),
             )
         }
         "/api/save" => {
@@ -269,6 +273,23 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 settings.apply(cfg.profiles.get_mut(n).context("Unknown profile.")?)
             })?;
             Ok(json!({"message":"Profile saved. Restart any running gateway to apply changes."}))
+        }
+        "/api/fallback" => {
+            let fallback: Option<FallbackSettings> =
+                serde_json::from_value(body["fallback"].take())
+                    .map_err(|_| anyhow::anyhow!("Invalid fallback settings."))?;
+            let n = name(&body)?;
+            let revision =
+                store::update_with_revision(path, Some(field(&body, "revision")?), |cfg| {
+                    cfg.profiles
+                        .get_mut(n)
+                        .context("Unknown profile.")?
+                        .fallback = fallback;
+                    Ok(())
+                })?;
+            Ok(
+                json!({"revision":revision,"message":"Fallback saved. Restart a running gateway to apply changes."}),
+            )
         }
         "/api/provider" => {
             let provider: Provider = serde_json::from_value(body["provider"].take())

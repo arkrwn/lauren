@@ -9,6 +9,7 @@ src/
   main.rs, cli_help.rs       Command routing, arguments and help
   portal/                    Local HTTPS, profile forms, QR display; no agent turns
     settings.rs              Profile/provider/vault operations exposed to the portal
+    models.rs                Read-only catalog for the saved provider route
     pairing.rs               Operator-controlled, expiring WhatsApp QR display
     tls.rs                   HTTPS identity and loopback certificate setup
   settings_store/            Validated TOML transactions shared by CLI and portal
