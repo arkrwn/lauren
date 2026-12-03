@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory() as tmp:
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), payload))
+            if payload.get("model") == "dashboard-rate-limit":
+                self.send_error(429)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -167,12 +170,30 @@ with tempfile.TemporaryDirectory() as tmp:
             assert call("chat", profile_payload(prompt="What is Orchid?", passphrase=passphrase, use_context=True))["reply"] == "Fixture dashboard reply"
             assert draft in json.dumps(requests[-1])
             assert requests[-1][0:2] == ("/v1/chat/completions", "Bearer local-model-key")
+            vals["model"] = "dashboard-rate-limit"
+            call("save", profile_payload(settings=vals))
+            call("fallback", profile_payload(fallback={"mode":"stop","retries":0,"models":[
+                {"provider":"dashboard", "model":"dashboard-backup", "enabled":True,
+                 "api_key_env":"LAUREN_DASHBOARD_BACKUP_KEY"}
+            ]}))
+            call("secret", profile_payload(kind="fallback-5",secret="unused-key",passphrase=passphrase), want=400)
+            call("secret", profile_payload(kind="fallback-1",secret="local-backup-key",passphrase=passphrase))
+            assert "local-backup-key" not in cfg.read_text()
+            assert b"local-backup-key" not in (home / "secrets.vault").read_bytes()
+            request_count = len(requests)
+            assert call("chat", profile_payload(prompt="Verify fallback",passphrase=passphrase))["reply"] == "Fixture dashboard reply"
+            assert [(call[1],call[2]["model"]) for call in requests[request_count:]] == [
+                ("Bearer local-model-key","dashboard-rate-limit"),
+                ("Bearer local-backup-key","dashboard-backup"),
+            ]
             vals.update(telegram=True, telegram_key="LAUREN_DASHBOARD_BOT", telegram_users="123")
             call("save", profile_payload(settings=vals))
             call("secret", profile_payload(kind="telegram",secret="123:syntheticBotToken",passphrase=passphrase))
             def gateway(action, want=200):
                 return call("gateway", {"action":action,"revision":call("profile",{"name":"personal"})["revision"],"passphrase":passphrase},want=want)
             assert gateway("start")["state"] == "running"
+            assert gateway("status")["state"] == "running"
+            call("gateway", {"action":"restart","revision":profile_payload()["revision"],"passphrase":"invalid"}, want=400)
             assert gateway("status")["state"] == "running"
             assert gateway("restart")["state"] == "running"
             assert gateway("stop")["state"] == "stopped"

@@ -150,8 +150,16 @@ async function main() {
   await page.getByText("Fallback models",{exact:true}).click();
   await page.getByRole("button",{name:"Add fallback model",exact:true}).click();
   await page.getByLabel("Fallback model ID",{exact:true}).fill("fixture-first");
+  await page.getByLabel("Fallback key reference").fill("LAUREN_FIXTURE_BACKUP");
   await page.getByRole("button",{name:"Save fallback",exact:true}).click();
   await waitText(page.locator("#fallback-status"),"Fallback saved");
+  await page.getByRole("button",{name:"Vault",exact:true}).click();
+  await page.locator("#secret").getByLabel("Credential").selectOption("fallback-1");
+  await page.locator("#secret").getByLabel("Value",{exact:true}).fill("fixture-backup-secret");
+  await page.locator("#secret").getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
+  await page.getByRole("button",{name:"Save secret",exact:true}).click();
+  await waitText(page.locator("#status"),"Secret saved");
+  await page.getByRole("button",{name:"Model",exact:true}).click();
   await page.reload();
   await waitText(page.locator("#title"),"personal");
   await page.getByText("Fallback models",{exact:true}).click();
@@ -241,7 +249,7 @@ async function main() {
     await page.locator("#mobile-menu").click();
   }
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
-  assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase));
+  assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase) && !saved.includes("fixture-backup-secret"));
   assert.equal(models,1);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});

@@ -191,7 +191,20 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
             "telegram" => profile.telegram.as_ref().map(|t| t.token_env.as_str()),
             "slack-app" => profile.slack.as_ref().map(|s| s.app_token_env.as_str()),
             "slack-bot" => profile.slack.as_ref().map(|s| s.bot_token_env.as_str()),
-            _ => bail!("Unknown credential kind."),
+            _ => {
+                let [slot @ b'1'..=b'5'] = kind
+                    .strip_prefix("fallback-")
+                    .map(str::as_bytes)
+                    .unwrap_or_default()
+                else {
+                    bail!("Unknown credential kind.");
+                };
+                profile
+                    .fallback
+                    .as_ref()
+                    .and_then(|routes| routes.models.get(usize::from(*slot - b'1')))
+                    .and_then(|route| route.api_key_env.as_deref())
+            }
         }
         .context("Save the credential reference in this profile first.")?
         .to_owned();
