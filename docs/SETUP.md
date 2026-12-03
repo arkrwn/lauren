@@ -162,7 +162,10 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
 
 - **Chat:** pick a bot and conversation in the left rail. No messaging platform
   is needed. The selected route uses the profile's provider and fallbacks.
-  Replies stream when the provider supports it. Use **Stop reply** to cancel
+  Replies stream when the provider supports it. Completed replies format
+  common Markdown (headings, lists, quotes, code, bold, and HTTPS links).
+  Raw HTML and embedded assets never render. Copying a reply keeps its source
+  text. Use **Stop reply** to cancel
   locally; this does not undo a request already received by the provider.
   Chats are temporary and profile-separated. For optional reload recovery in
   the same tab, **Keep chats in this browser tab after reload** stores a bounded,
