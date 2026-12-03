@@ -122,3 +122,16 @@ The reply must be a JSON object under 16 KiB with a `decision` of
 and gives the user a short status. A timeout, oversized reply, or unknown
 decision also blocks generation. Server-provided metadata is excluded from
 chat replies and the hook has no authority over approvals.
+
+To use a shared Markdown skill document, enable it explicitly in each profile
+that needs it. Paths are relative to the settings directory. Files are
+limited to 4 KiB, and paths that escape that directory are rejected.
+
+```toml
+[profiles.personal.skill_files]
+triage = "skills/triage/SKILL.md"
+```
+
+Restart after editing skill instructions. Lauren reads the document's text
+as profile instructions. Keep required third-party notices when reusing
+skill content.
