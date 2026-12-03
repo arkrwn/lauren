@@ -71,6 +71,14 @@ generated certificate, stop the portal, move the old private
 `portal-tls/` directory aside, and run `lauren portal --init-cert` again.
 Reissue trust only for the replacement certificate.
 
+## Browser chat history
+
+The portal does not save chat transcripts to the server. **Keep chats in this
+browser tab after reload** is optional and stores a limited, unencrypted copy
+in that tab. **Delete chat** removes only the selected conversation and its
+retained copy after confirmation. It does not erase profile memory or messages
+already delivered to a provider or channel.
+
 ## Channels
 
 Set the channel's allowlist and enable it in **Channels**. Save the profile,
