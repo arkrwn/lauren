@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use lauren::{
-    config::{Config, SpeechSettings, credential, endpoint},
+    config::{Config, Profile, Provider, SpeechSettings, credential, endpoint},
     provider::{answer, decision},
 };
 use reqwest::{Client, RequestBuilder, Response, Url};
@@ -11,6 +11,7 @@ use std::{
     fs::File,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -145,6 +146,95 @@ async fn read(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+async fn talk(
+    backend: &Speech<'_>,
+    profile: &str,
+    settings: &Profile,
+    provider: &Provider,
+    input: &Path,
+    output: &Path,
+) -> Result<()> {
+    let text = backend.transcribe(input).await?;
+    ensure!(
+        !settings
+            .hooks
+            .ignore_prefixes
+            .iter()
+            .any(|prefix| text.starts_with(prefix)),
+        "turn ignored by profile"
+    );
+    if let Some(hook) = &settings.hooks.system_one
+        && let Some(message) = decision(&backend.client, profile, hook, &text)
+            .await?
+            .rejection()
+    {
+        bail!("{message}");
+    }
+    let reply = answer(
+        &backend.client,
+        profile,
+        provider,
+        settings,
+        &Vec::new(),
+        &text,
+    )
+    .await?;
+    backend.speak(&reply, output).await
+}
+
+fn audio_command(name: &str) -> Command {
+    let mut command = Command::new(name);
+    command.stdin(Stdio::null()).env_clear();
+    for variable in ["PATH", "HOME", "TMPDIR", "XDG_RUNTIME_DIR", "PULSE_SERVER"] {
+        if let Some(value) = std::env::var_os(variable) {
+            command.env(variable, value);
+        }
+    }
+    command
+}
+
+async fn live(
+    backend: &Speech<'_>,
+    profile: &str,
+    settings: &Profile,
+    provider: &Provider,
+) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal(),
+        "Live Talk requires an interactive terminal"
+    );
+    loop {
+        println!("Press Enter to record five seconds, or type q to quit.");
+        let mut control = String::new();
+        if io::stdin().read_line(&mut control)? == 0 || control.trim() == "q" {
+            return Ok(());
+        }
+        if !control.trim().is_empty() {
+            continue;
+        }
+        let directory = tempfile::tempdir()?;
+        let input = directory.path().join("recording.wav");
+        let output = directory.path().join("reply.wav");
+        let record = audio_command("rec")
+            .args(["-q", "-r", "16000", "-c", "1"])
+            .arg(&input)
+            .args(["trim", "0", "5"])
+            .status()
+            .context("cannot start SoX rec")?;
+        ensure!(record.success(), "audio recording failed");
+        if let Err(error) = talk(backend, profile, settings, provider, &input, &output).await {
+            eprintln!("Live Talk turn failed: {error}");
+            continue;
+        }
+        let play = audio_command("play")
+            .arg("-q")
+            .arg(&output)
+            .status()
+            .context("cannot start SoX play")?;
+        ensure!(play.success(), "audio playback failed");
+    }
+}
+
 pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let profile = args
         .next()
@@ -155,12 +245,16 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
         .and_then(|value| value.into_string().ok())
         .context("speech operation required")?;
     ensure!(
-        matches!(operation.as_str(), "transcribe" | "speak" | "talk"),
-        "use transcribe, speak, or talk"
+        matches!(operation.as_str(), "transcribe" | "speak" | "talk" | "live"),
+        "use transcribe, speak, talk, or live"
     );
-    let first: PathBuf = args.next().context("WAV path required")?.into();
+    let first: Option<PathBuf> = if operation == "live" {
+        None
+    } else {
+        Some(args.next().context("WAV path required")?.into())
+    };
     let output: Option<PathBuf> = match operation.as_str() {
-        "speak" => Some(first.clone()),
+        "speak" => first.clone(),
         "talk" => Some(args.next().context("output WAV path required")?.into()),
         _ => None,
     };
@@ -193,49 +287,35 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             .timeout(Duration::from_secs(60))
             .build()?,
     };
+    let provider = &config.providers[&settings.provider];
     match operation.as_str() {
-        "transcribe" => println!("{}", backend.transcribe(&first).await?),
+        "transcribe" => println!(
+            "{}",
+            backend
+                .transcribe(first.as_deref().context("input required")?)
+                .await?
+        ),
         "speak" => {
             let mut text = String::new();
             io::stdin()
                 .take(MAX_TEXT as u64 + 1)
                 .read_to_string(&mut text)?;
-            backend.speak(&text, &first).await?;
-        }
-        "talk" => {
-            let text = backend.transcribe(&first).await?;
-            ensure!(
-                !settings
-                    .hooks
-                    .ignore_prefixes
-                    .iter()
-                    .any(|prefix| text.starts_with(prefix)),
-                "turn ignored by profile"
-            );
-            if let Some(hook) = &settings.hooks.system_one
-                && let Some(message) = decision(&backend.client, &profile, hook, &text)
-                    .await?
-                    .rejection()
-            {
-                bail!("{message}");
-            }
-            let provider = &config.providers[&settings.provider];
-            let reply = answer(
-                &backend.client,
-                &profile,
-                provider,
-                settings,
-                &vec![],
-                &text,
-            )
-            .await?;
             backend
-                .speak(
-                    &reply,
-                    output.as_deref().context("output WAV path required")?,
-                )
+                .speak(&text, output.as_deref().context("output required")?)
                 .await?;
         }
+        "talk" => {
+            talk(
+                &backend,
+                &profile,
+                settings,
+                provider,
+                first.as_deref().context("input required")?,
+                output.as_deref().context("output required")?,
+            )
+            .await?
+        }
+        "live" => live(&backend, &profile, settings, provider).await?,
         _ => unreachable!(),
     }
     Ok(())

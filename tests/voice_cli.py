@@ -2,6 +2,8 @@
 import http.server
 import json
 import os
+import pty
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -92,7 +94,27 @@ voice = "fixture-voice"
         assert result.returncode != 0 and output.read_bytes() == wave
         result = voice("talk", audio, root / "reply.wav")
         assert result.returncode == 0 and (root / "reply.wav").read_bytes() == wave, result
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        fixture = shlex.quote(str(audio))
+        for name, operation in [("rec", f'cp {fixture} "$6"'), ("play", f'cmp {fixture} "$2"')]:
+            executable = bin_dir / name
+            executable.write_text('#!/bin/sh\nset -eu\ntest -z "${TEST_VOICE_TOKEN-}"\n' + operation + "\n")
+            executable.chmod(0o700)
+        live_env = {**env, "PATH": str(bin_dir) + os.pathsep + env["PATH"]}
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen([sys.argv[1], "voice", "bot", "live", str(config)],
+                                  env=live_env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True) as process:
+                os.write(master, b"\nq\n")
+                stdout, stderr = process.communicate(timeout=10)
+                assert process.returncode == 0, stderr
+                assert "Press Enter" in stdout and token not in stdout + stderr
+        finally:
+            os.close(master)
+            os.close(slave)
         assert token not in result.stdout + result.stderr
-        assert calls == {"/audio/transcriptions": 2, "/audio/speech": 2, "/chat/completions": 1}
+        assert calls == {"/audio/transcriptions": 3, "/audio/speech": 3, "/chat/completions": 2}
     server.shutdown()
-print("Profile speech passed disabled, transcription, synthesis, and recorded spoken-turn checks")
+print("Profile speech passed disabled, transcription, synthesis, recorded spoken-turn, and Live Talk checks")

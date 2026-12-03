@@ -30,5 +30,18 @@ lauren voice personal talk recording.wav reply.wav
 stdin and writes a new WAV file. `talk` transcribes one recording, applies
 the profile's model veto and skills, generates a stateless text reply, and
 writes its audio. The output file must be new. Audio is limited to 16 MiB
-and text to 16 KiB. These commands use files; continuous microphone and
-speaker operation is still pending.
+and text to 16 KiB.
+
+## Live Talk
+
+With SoX's `rec` and `play` available on your Mac or Linux machine, run
+`lauren voice personal live` from an interactive terminal. On macOS, allow the
+terminal to access the microphone when prompted. Press Enter to record a
+five-second clip. Lauren transcribes it, generates a reply, and plays the
+synthesized WAV before waiting for the next turn. Type `q` to quit.
+A clip and its reply are stored in a private temporary directory and removed
+when the turn finishes.
+
+Live Talk uses fixed-duration, turn-based recording. The loopback test uses
+simulated audio devices. Check recording and playback on your own hardware
+before relying on it.
