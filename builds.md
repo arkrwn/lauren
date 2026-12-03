@@ -60,3 +60,7 @@ The Linux candidate is ready for the owner’s dedicated-account acceptance run.
 Use the [dedicated-account run](docs/TRIAL.md#v010-owner-acceptance-run) and the
 [WhatsApp handset procedure](docs/WHATSAPP.md). Keep exact SHA, platform and
 redacted observed results. Native macOS checks and packaging require a Mac.
+
+For a Mac, use the [macOS test guide](docs/MACOS-TEST.md) with the exact source
+kit. The native package workflow has been exercised on Linux. Darwin builds
+and fixtures remain pending on Apple hardware.
