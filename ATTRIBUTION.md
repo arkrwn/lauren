@@ -5,9 +5,17 @@ keeps its applicable license terms. When adapting code, record its source
 path and pinned revision here, include the required notice text, and preserve
 required headers in the affected files.
 
-## Reconnect backoff
+## Attribution index
 
-The reconnect backoff in `src/reconnect.rs` is adapted from [Moltis, `crates/slack/src/socket_reconnect.rs`, revision `8a12400d`](https://github.com/moltis-org/moltis/blob/8a12400d/crates/slack/src/socket_reconnect.rs). The original code is distributed under the following terms.
+| Component | Use in Lauren | Source and revision | License |
+| --- | --- | --- | --- |
+| Reconnect backoff | Adapted code in `src/reconnect.rs` | [Moltis, `crates/slack/src/socket_reconnect.rs` at `8a12400d`](https://github.com/moltis-org/moltis/blob/8a12400d/crates/slack/src/socket_reconnect.rs) | [MIT](#reconnect-backoff) |
+| WhatsApp client and workspace crates | Linked-device transport, SQLite backend, and inbound durability hook | [Version 0.8.0 at `f326af669b36263a23ecbf682ab64580098b1faa`](https://github.com/oxidezap/whatsapp-rust/tree/f326af669b36263a23ecbf682ab64580098b1faa) | [MIT](#whatsapp-linked-device-dependencies) |
+| Curve arithmetic | Included in the linked crypto component | Linked-device dependency stack above | [BSD-3-Clause](#curve-arithmetic) |
+
+## Full license notices
+
+### Reconnect backoff
 
 MIT License
 
@@ -31,9 +39,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## WhatsApp linked-device dependencies
-
-The linked-device transport and its SQLite backend use the published [Rust client and workspace crates, version 0.8.0, revision `f326af669b36263a23ecbf682ab64580098b1faa`](https://github.com/oxidezap/whatsapp-rust/tree/f326af669b36263a23ecbf682ab64580098b1faa).
+### WhatsApp linked-device dependencies
 
 MIT License
 
@@ -57,10 +63,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The transport uses the client’s inbound durability hook to persist queued
-messages and manual replies before acknowledgement.
-
-The linked crypto component includes curve arithmetic under the following BSD terms.
+### Curve arithmetic
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
