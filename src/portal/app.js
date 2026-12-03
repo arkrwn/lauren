@@ -17,6 +17,7 @@ const pages = {
   model:["Configuration","Model","Choose a provider, a primary model, and optional fallbacks."],
   persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
   vault:["Configuration","Vault","Save encrypted provider and messaging credentials."],
+  apps:["Operations","Apps","See which messaging, speech, and tools this profile is configured to use."],
   channels:["Operations","Channels","Configure the platforms and people that may reach this profile."],
   voice:["Operations","Voice","Connect a speech service for optional Live Mode."],
   gateway:["Operations","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
@@ -132,7 +133,12 @@ function showPanel(view) {
   $("save").hidden = !["model","persona","channels","advanced"].includes(view);
   $("provider-section").hidden = view !== "model";
   renderPairing();
-  if (view === "memory" && selected) refreshReferences();
+  if (view === "memory" && selected) {
+    refreshReferences();
+    $("indexed-knowledge").reset();
+    updateIndexedKnowledge();
+    updateAutomaticMemory();
+  }
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
   if (view === "tasks" && selected) refreshTasks();
@@ -180,6 +186,8 @@ async function openProfile(name) {
   const result = await api("profile", {name});
   if (request !== profileRequest) return;
   if (selected !== name) {
+    $("app-filter").value = "";
+    $("app-inventory").replaceChildren();
     $("references-form").reset();
     $("reference-key").hidden = true;
     $("reference-list").replaceChildren();
@@ -237,6 +245,7 @@ async function openProfile(name) {
   renderBots();
   renderChat();
   $("reference-folders").textContent = "Markdown folders: profiles/" + name + "/memory/ and profiles/" + name + "/knowledge/ beside lauren.toml.";
+  $("knowledge-folder").textContent = "profiles/" + name + "/knowledge/";
   revision = result.revision;
   providers = result.providers;
   loadedProvider = result.settings.provider;
@@ -276,12 +285,45 @@ async function openProfile(name) {
   $("mobile-menu").hidden = false;
   profile.hidden = false;
   window.laurenVoice?.configure(result.speech);
+  loadApps(result);
   dirty = false;
   updateDirty();
   updateProviderNote();
   showPanel(panel);
   status("");
 }
+let installedApps = [];
+function loadApps(profileState) {
+  const settings = profileState.settings;
+  installedApps = [
+    ["Telegram","Chat",settings.telegram ? "Configured" : "Not configured","channels","telegram"],
+    ["Slack","Chat",settings.slack ? "Configured" : "Not configured","channels","slack"],
+    ["WhatsApp","Chat",settings.whatsapp ? "Configured" : "Not configured","channels","whatsapp"],
+    ["Live Mode","Speech",profileState.speech ? "Configured" : "Not configured","voice"],
+    ["MCP","Tools",profileState.mcp.length + " registered","advanced"],
+    ["Skills","Tools",profileState.skill_library.filter(item=>item.enabled).length + " enabled","advanced"]
+  ];
+  renderApps();
+}
+function renderApps() {
+  const filter = $("app-filter").value.trim().toLowerCase();
+  const list = $("app-inventory");
+  list.replaceChildren();
+  const visible = installedApps.filter(app=>app.slice(0,3).join(" ").toLowerCase().includes(filter));
+  for (const [name,type,state,view,platform] of visible) {
+    appendRecord(list,name,type + " · " + state);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Open " + name + " settings";
+    button.onclick = () => {
+      navigate(view);
+      if (platform) showPlatform(platform);
+    };
+    list.lastElementChild.append(button);
+  }
+  $("apps-summary").textContent = visible.length ? visible.length + " apps and tools." : "No apps match this filter.";
+}
+$("app-filter").oninput = renderApps;
 function action(form, handler) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -1122,7 +1164,7 @@ $("chat-form").onsubmit = async event => {
   }
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
-    use_context:form.elements.context.checked,passphrase:form.elements.passphrase.value};
+    use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase:form.elements.passphrase.value};
   form.elements.passphrase.value = "";
   form.elements.prompt.value = "";
   thread.pending = true;
@@ -1374,6 +1416,100 @@ action($("recurring-form"), async () => {
     if (name === selected && panel === "tasks") feedback.textContent = error.message;
   }
 });
+let automaticEpoch = 0;
+async function updateAutomaticMemory(change = {}) {
+  const name = selected, epoch = ++automaticEpoch;
+  const toggle = $("automatic-memory-toggle");
+  const clear = $("automatic-memory-clear");
+  const list = $("automatic-memory-list");
+  const label = $("automatic-memory-status");
+  const renderable = () => name === selected && epoch === automaticEpoch;
+  toggle.disabled = clear.disabled = true;
+  list.replaceChildren();
+  label.textContent = "Loading automatic memory…";
+  try {
+    const result = await api("memory/automatic", {name, revision, ...change});
+    if (!renderable()) return;
+    toggle.checked = result.enabled;
+    toggle.disabled = false;
+    clear.disabled = !result.records.length;
+    label.textContent = result.records.length ? result.records.length + " retained statements." : "No retained statements.";
+    for (const row of result.records) {
+      const title = (row.kind === "fact" ? "Owner-stated fact" : "Tentative assumption") + " · " + row.observations + " observations";
+      appendRecord(list, title, row.text);
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.textContent = "Forget";
+      forget.onclick = () => updateAutomaticMemory({forget:row.id});
+      list.lastElementChild.append(forget);
+    }
+  } catch (error) {
+    if (!renderable()) return;
+    label.textContent = error.message;
+    if (Object.keys(change).length) {
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.textContent = "Reload memory";
+      reload.onclick = () => updateAutomaticMemory();
+      label.append(" ",reload);
+    }
+  }
+}
+$("automatic-memory-toggle").onchange = event => updateAutomaticMemory({enabled:event.target.checked});
+$("automatic-memory-clear").onclick = () => {
+  if (confirm("Clear all automatically retained statements for this profile?")) updateAutomaticMemory({clear:true});
+};
+let knowledgeEpoch = 0;
+async function updateIndexedKnowledge(rebuild = false, models) {
+  const name = selected, epoch = ++knowledgeEpoch;
+  const form = $("indexed-knowledge");
+  const label = $("knowledge-status");
+  const results = $("knowledge-results");
+  const settings = $("knowledge-models");
+  const modelStatus = $("knowledge-model-status");
+  const controls = [...form.querySelectorAll("button"), ...settings.querySelectorAll("button, input")];
+  const renderable = () => name === selected && epoch === knowledgeEpoch;
+  controls.forEach(button => button.disabled = true);
+  results.replaceChildren();
+  label.textContent = rebuild ? "Indexing profile documents…" : "Checking local index…";
+  try {
+    const query = models ? "" : form.elements.query.value;
+    const result = await api("knowledge", {name, revision, rebuild, query, models});
+    if (!renderable()) return;
+    label.textContent = result.last_indexed_at === null ? "No index yet." :
+      result.documents + " documents · " + result.chunks + " excerpts." +
+      (query && !result.hits.length ? " No matching excerpts." : "") +
+      (result.semantic_hits ? " Semantic matches included." : "") +
+      (result.reranked ? " Locally reranked." : "");
+    for (const kind of ["embedding","reranker"]) {
+      const option = result.models[kind];
+      settings.elements[kind + "_enabled"].checked = Boolean(option);
+      settings.elements[kind + "_port"].value = option?.port ?? "";
+      settings.elements[kind + "_name"].value = option?.name ?? "";
+    }
+    modelStatus.textContent = models
+      ? "Saved. Rebuild the index after changing embeddings." : "";
+    for (const hit of result.hits) {
+      appendRecord(results, hit.source + ":" + hit.start_line + "–" + hit.end_line, hit.excerpt);
+    }
+  } catch (error) {
+    if (renderable()) (models ? modelStatus : label).textContent = error.message;
+  } finally {
+    if (renderable()) controls.forEach(button => button.disabled = false);
+  }
+}
+$("indexed-knowledge").onsubmit = event => { event.preventDefault(); updateIndexedKnowledge(); };
+$("knowledge-rebuild").onclick = () => updateIndexedKnowledge(true);
+$("knowledge-models").onsubmit = event => {
+  event.preventDefault();
+  const elements = event.currentTarget.elements;
+  const models = Object.fromEntries(["embedding","reranker"].map(kind => [kind,
+    elements[kind+"_enabled"].checked
+      ? {port:Number(elements[kind+"_port"].value),name:elements[kind+"_name"].value.trim()}
+      : null
+  ]));
+  updateIndexedKnowledge(false,models);
+};
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;
   $("reference-list").replaceChildren();

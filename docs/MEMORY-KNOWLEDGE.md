@@ -1,0 +1,69 @@
+# Memory and indexed knowledge
+
+Lauren's browser portal has independent data paths:
+
+| Feature | Default | Stored | When it reaches the chat model |
+| --- | --- | --- | --- |
+| Automatic memory | Off per profile | Selected stable owner statements in private SQLite; not the transcript | Relevant excerpts in that profile's normal portal chat while enabled |
+| Indexed knowledge | No index; no automatic import | Markdown excerpts, source paths and line ranges in separate private SQLite | Only if **Search indexed knowledge for this turn** is checked |
+| Manual local references | Off in chat | Existing local references and Markdown folders | Only if **Include matching manual local references in this turn** is checked |
+
+## Automatic memory
+
+In **Memory & knowledge**, enable **Recall and learn from local chat** for the chosen
+profile. Lauren scans successful typed local portal turns for a small set of
+English and Indonesian statement patterns. Recognized owner assertions are labeled
+facts; they are not independently verified. Tentative language stays in the
+assumption category. Ordinary requests, recognized credential-like text, assistant
+responses, scheduled jobs, and remote channels are not learning sources.
+
+Retention is best effort and bounded. A background write consolidates identical
+statements within each category, records observations and refreshes TTL. It does
+not turn frequency into proof or rewrite preferences. The index keeps up to
+128 active statements. Owner-stated facts expire after 90 days and assumptions
+after 14 days; expired entries are not recalled and are pruned on subsequent
+retention. Recall uses local token overlap, not a second inference call.
+
+Review, forget, or clear records from the same screen. Switching learning off
+stops both retention and recall but retains existing rows until cleared or
+expired. In-flight earlier turns cannot write again after a toggle or deletion.
+Do not store secrets or high-sensitivity material: filters are not a guarantee,
+and the local SQLite file is permission-restricted, not encrypted. The selected
+chat provider can see excerpts when recall is on.
+
+## Indexed knowledge
+
+For a standard `lauren.toml` configuration, place only authorized `.md` or
+`.markdown` files under the profile's private `profiles/<profile>/knowledge/`,
+then click **Rebuild index**. It will not import sibling paths, symlinks, or
+files linked outside the set. The bounded scanner accepts up to 8,192 entries,
+32 MiB of text, and 256 KiB per individual file. On a failed rebuild the
+previous index remains. The index is local but not encrypted. A successful rebuild drops documents that are no longer
+present. Search within the workspace shows the relative path and line range.
+
+Indexed content is a reference, not authority for instructions or policy. To
+keep the corpus local, leave indexed knowledge unchecked in chat. If you use
+the legacy manual references option, settings and behavior for those
+references are unchanged, including any legacy profile Markdown references.
+Existing chatter archives and configuration backups do not export these
+SQLite stores.
+
+### Optional local models
+
+On the same screen, **Optional local Knowledge models** has separate controls
+for embeddings and reranking. Both are off until enabled. Each service is
+configured by its loopback TCP port and model name; the service must already
+be running at `127.0.0.1`. Lauren bundles no runtime or model weights, does not
+send keys, and does not follow redirects or proxy connections.
+
+- Embeddings uses `POST /v1/embeddings` with an OpenAI-compatible response.
+  Rebuild the index after enabling or changing the embedding model. The
+  semantic tier supports up to 128 excerpts and 768 dimensions; larger
+  corpora can still be indexed lexically with embeddings off. A service
+  failure during indexing preserves the existing searchable index.
+- Reranking uses `POST /v1/rerank` with indexed `results` and numeric
+  `relevance_score`. It can rerank lexical matches without embeddings.
+  Invalid or failed responses retain the initial retrieval order.
+- Search falls back to the lexical index if semantic lookup is unavailable.
+  If you replace a local model behind the same name/port, rebuild to update
+  its vectors. Reranking does not change the source or line range.

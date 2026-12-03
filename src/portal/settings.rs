@@ -386,6 +386,11 @@ fn profile_summary(cfg: &Config) -> Value {
 }
 pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
     match route {
+        "/api/memory/automatic" => super::automatic_memory::dispatch(path, body),
+        "/api/knowledge" => super::knowledge::dispatch(
+            path,
+            serde_json::from_value(body).context("Invalid knowledge request.")?,
+        ),
         "/api/credentials" => {
             let (revision, cfg) = store::snapshot(path)?;
             if field(&body, "revision")? != revision {

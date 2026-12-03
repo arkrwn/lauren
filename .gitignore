@@ -12,6 +12,8 @@
 .lauren-whatsapp-*
 
 .lauren-history-*
+.lauren-portal-memory-v1-*
+.lauren-portal-knowledge-v1-*
 
 # Generated portal TLS identity: never commit its private key.
 portal-tls/
