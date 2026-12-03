@@ -319,11 +319,29 @@ function fallbackRow(route = {}) {
   $("fallback-rows").append(row);
   fallbackLimits();
 }
+function fallbackCredentials(models) {
+  const picker = $("secret").elements.kind;
+  const previous = picker.value;
+  picker.querySelector('optgroup[data-fallback-credentials]')?.remove();
+  const group = document.createElement("optgroup");
+  group.label = "Fallback routes";
+  group.dataset.fallbackCredentials = "true";
+  for (const [index, route] of models.entries()) {
+    if (!route.api_key_env) continue;
+    const option = document.createElement("option");
+    option.value = "fallback-" + (index + 1);
+    option.textContent = "Fallback " + (index + 1) + ": " + route.provider + " / " + route.model;
+    group.append(option);
+  }
+  if (group.children.length) picker.append(group);
+  if ([...picker.options].some(option => option.value === previous)) picker.value = previous;
+}
 function renderFallback(fallback) {
   $("fallback-rows").replaceChildren();
   $("fallback-mode").value = fallback?.mode || "stop";
   $("fallback-retries").value = fallback?.retries || 1;
   for (const route of fallback?.models || []) fallbackRow(route);
+  fallbackCredentials(fallback?.models || []);
   $("fallback-status").textContent = "";
   fallbackDirty = false;
   fallbackLimits();
@@ -349,6 +367,7 @@ $("fallback-save").onclick = async () => {
       // Adopt only the revision written by this exact transaction. If an
       // outside editor saved later, the next write will still be rejected.
       revision = result.revision;
+      fallbackCredentials(models);
       fallbackDirty = false;
       updateDirty();
       message.textContent = result.message;

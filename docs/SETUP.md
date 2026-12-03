@@ -120,6 +120,7 @@ cannot overwrite a file changed since the form loaded.
 The portal edits persona **paths**, not their contents. Fine-grained grants,
 MCP definitions and reviewer roles are managed in TOML. Use **Fallback models**
 in the portal to set up to five ordered routes with their own credential references.
+Save the route first, then choose it in **Vault → Credential** to save its actual key.
 
 ## Local dashboard
 
