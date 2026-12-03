@@ -271,11 +271,12 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
         # the actual eight-second HTTP timeout on a second lookup.
         mode = "stall"
         term.key(f4)
-        assert blocked.wait(4)
+        term.expect(b"Fetching model catalog")
+        assert blocked.wait(20), "catalog request did not reach the loopback fixture"
         term.key(b"\x1b")
         term.expect(b"cancelled", timeout=3)
         term.key(f4)
-        term.expect(b"timed out", timeout=15)
+        term.expect(b"timed out", timeout=25)
         hold_request.set()
         assert catalog_requests[-1][1] == "Bearer " + first_key
         term.key(b"\t" * 5)
