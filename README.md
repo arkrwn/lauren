@@ -69,5 +69,4 @@ message unanswered. Keep receipt files with the private daemon state.
 
 The candidate is available for testing. A public `v0.1.0` release requires
 owner acceptance and native package verification. Lauren is licensed under
-[Apache-2.0](LICENSE). See [ATTRIBUTION.md](ATTRIBUTION.md) for third-party
-notices.
+[Apache-2.0](LICENSE). The source and release archives include [third-party notices](ATTRIBUTION.md).

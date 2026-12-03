@@ -24,6 +24,9 @@ fixtures and exercises the extracted binary. See the [macOS test guide](MACOS-TE
   or `linux` and ARCH is `aarch64` or `x86_64`. Assemble one
   `SHA256SUMS` file with one entry per archive filename. Verify the combined
   file against the exact archives being uploaded.
+- Review the locked dependencies and any copied or bundled code for notice
+  requirements. Update [ATTRIBUTION.md](../ATTRIBUTION.md) and retain required
+  source headers. Verify that each package ships the current notices.
 - Confirm the extracted executables report `lauren 0.1.0`, each archive
   contains `LICENSE` and `ATTRIBUTION.md`, and the binaries pass the
   streaming and terminal fixtures. Record the verified platforms and known
