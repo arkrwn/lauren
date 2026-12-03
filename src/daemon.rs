@@ -35,10 +35,22 @@ pub(crate) struct Runtime {
     provider: Provider,
     profile: Profile,
     http: Client,
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<(String, String), Session>,
     settings: PathBuf,
 }
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn for_test(provider: Provider, profile: Profile) -> Self {
+        Self {
+            name: "fixture".into(),
+            provider,
+            profile,
+            http: Client::builder().no_proxy().build().unwrap(),
+            settings: "/unused/settings.toml".into(),
+            sessions: HashMap::new(),
+        }
+    }
+
     fn check_secrets(&self) -> Result<()> {
         let p = &self.profile;
         if let Some(key) = &p.api_key_env {
@@ -54,16 +66,13 @@ impl Runtime {
         }
         Ok(())
     }
-    pub(crate) async fn reply(
-        &mut self,
-        session: String,
-        text: &str,
-        route: &Route<'_>,
-    ) -> Result<Option<String>> {
+    pub(crate) async fn reply(&mut self, text: &str, route: &Route<'_>) -> Result<Option<String>> {
         let text = text.trim();
         if text.is_empty() || text.len() > 16_384 || !route.still_allowed()? {
             return Ok(None);
         }
+        let scope = route.scope();
+        let session = (scope.conversation.clone(), scope.actor.clone());
         if text == "/new" || text == "!new" {
             if let Some(chat) = self.sessions.get_mut(&session)
                 && !chat.current.is_empty()
@@ -98,21 +107,13 @@ impl Runtime {
                 reply.chars().take(3000).collect()
             }));
         }
-        let scope = route.scope();
         if crate::actions::recognizes(text) {
             let directory = self
                 .settings
                 .parent()
                 .context("missing settings directory")?;
-            return crate::actions::dispatch(
-                directory,
-                &self.name,
-                text,
-                &scope,
-                &self.profile.permissions.managers,
-                self.profile.permissions.reviewed_pins,
-            )
-            .map(Some);
+            return crate::actions::dispatch(directory, &self.name, text, &scope, &self.profile)
+                .map(Some);
         }
         use crate::profile_state::Lookup;
         if let Some((command, query)) = text.split_once(char::is_whitespace) {
@@ -208,6 +209,9 @@ impl Runtime {
             .take(3000)
             .collect()
         };
+        if !route.still_allowed()? {
+            return Ok(None);
+        }
         if self.sessions.len() >= 32
             && !self.sessions.contains_key(&session)
             && let Some(old) = self.sessions.keys().next().cloned()
@@ -324,8 +328,12 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
         if let Some((cfg, app, bot, receipts)) = slack {
             let name = name.clone();
             let copy = runtime.clone();
+            let mut stop = stop.clone();
             jobs.spawn(async move {
-                slack_forever(name, copy, cfg, app, bot, receipts).await;
+                tokio::select! {
+                    _ = slack_forever(name, copy, cfg, app, bot, receipts) => {},
+                    _ = stop.changed() => {},
+                }
                 Ok(())
             });
         }
@@ -342,8 +350,12 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
         }
         if let Some((cfg, token, receipts)) = telegram {
             let api = format!("https://api.telegram.org/bot{token}");
+            let mut stop = stop.clone();
             jobs.spawn(async move {
-                telegram_forever(name, runtime, cfg, api, receipts).await;
+                tokio::select! {
+                    _ = telegram_forever(name, runtime, cfg, api, receipts) => {},
+                    _ = stop.changed() => {},
+                }
                 Ok(())
             });
         }
@@ -526,7 +538,7 @@ async fn telegram_forever(
                 chat,
                 draft: id.max(1),
             };
-            match rt.reply(format!("{chat}:{sender}"), text, &route).await {
+            match rt.reply(text, &route).await {
                 Ok(Some(reply)) => {
                     if telegram_call(
                         &rt.http,
@@ -767,10 +779,14 @@ fn queue_slack(
     if !id.valid() {
         return Ok(true);
     }
+    let now = crate::telegram_receipts::now()?;
+    if receipts.contains_recent(&id, now) {
+        return Ok(true);
+    }
     let Ok(slot) = tx.try_reserve() else {
         return Ok(false);
     };
-    if receipts.claim(id, crate::telegram_receipts::now()?)? {
+    if receipts.claim(id, now)? {
         slot.send(event.clone());
     }
     Ok(true)
@@ -818,10 +834,7 @@ async fn slack_forever(
                 channel,
                 root,
             };
-            match rt
-                .reply(format!("{channel}:{root}:{sender}"), text, &route)
-                .await
-            {
+            match rt.reply(text, &route).await {
                 Ok(Some(reply)) => {
                     if slack_api(
                         &rt.http,
@@ -990,6 +1003,10 @@ mod chat_acceptance {
         }
         let first = event("Ev1", "U1", "C1");
         assert!(queue_slack(&first, &cfg, &mut receipts, &tx).unwrap());
+        assert!(
+            queue_slack(&first, &cfg, &mut receipts, &tx).unwrap(),
+            "acknowledge an existing receipt even when the queue is full"
+        );
         let next = event("Ev2", "U1", "C1");
         assert!(!queue_slack(&next, &cfg, &mut receipts, &tx).unwrap());
         assert_eq!(rx.try_recv().unwrap()["ts"], "1.2");
@@ -1018,33 +1035,46 @@ mod chat_acceptance {
     #[tokio::test]
     async fn new_chat_history_and_denials_do_not_invoke_the_provider() {
         let mut cfg: Config = toml::from_str(crate::EXAMPLE).unwrap();
-        let (name, profile) = cfg.profiles.pop_first().unwrap();
-        let mut runtime = Runtime {
-            provider: cfg.providers.remove(&profile.provider).unwrap(),
-            name,
-            profile,
-            http: Client::new(),
-            settings: "/unused/settings.toml".into(),
-            sessions: HashMap::new(),
+        let (_, profile) = cfg.profiles.pop_first().unwrap();
+        let provider = cfg.providers.remove(&profile.provider).unwrap();
+        let mut runtime = Runtime::for_test(provider.clone(), profile.clone());
+        let mut other = Runtime::for_test(provider, profile);
+        other.name = "second".into();
+        let slack = |actor, channel, thread| Route::Slack {
+            sender: actor,
+            private: false,
+            token: "fixture",
+            channel,
+            root: thread,
         };
+        let original = slack("U1", "C1", "1.2");
+        let key = ("slack:C1:1.2".into(), "slack:U1".into());
         runtime.sessions.insert(
-            "one".into(),
+            key.clone(),
             Session {
                 current: vec![("private question".into(), "private answer".into())],
                 previous: vec![],
             },
         );
-        let route = Route::Telegram {
-            sender: 1,
-            chat: 1,
-            api: "http://127.0.0.1",
-            draft: 1,
-        };
-        runtime.reply("one".into(), "/new", &route).await.unwrap();
-        assert!(runtime.sessions["one"].current.is_empty());
+        runtime.reply("/new", &original).await.unwrap();
+        assert!(runtime.sessions[&key].current.is_empty());
+        for different_chat in [
+            slack("U2", "C1", "1.2"),
+            slack("U1", "C2", "1.2"),
+            slack("U1", "C1", "1.3"),
+        ] {
+            assert!(
+                runtime
+                    .reply("/history", &different_chat)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("No previous")
+            );
+        }
         assert!(
-            runtime
-                .reply("two".into(), "/history", &route)
+            other
+                .reply("/history", &original)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1052,20 +1082,44 @@ mod chat_acceptance {
         );
         assert!(
             runtime
-                .reply("one".into(), "/history", &route)
+                .reply("/history", &original)
                 .await
                 .unwrap()
                 .unwrap()
                 .contains("private answer")
         );
-        assert!(
-            runtime
-                .reply("one".into(), "/terminal list", &route)
-                .await
-                .unwrap()
-                .unwrap()
-                .starts_with("Denied")
+
+        // Missing hook credentials would fail if an action ever reached the hook.
+        runtime.profile.hooks.system_one = Some(lauren::config::SystemOne {
+            enabled: true,
+            endpoint: "http://127.0.0.1:1".into(),
+            token_env: "LAUREN_MISSING_HOOK_TEST_KEY".into(),
+            model: "fixture".into(),
+        });
+        runtime.profile.hooks.audit_completed_turns = true;
+        for command in [
+            "/terminal list",
+            "/system list",
+            "/mcp list",
+            "/tool list",
+            "/integration list",
+            "/approve any",
+        ] {
+            assert!(
+                runtime
+                    .reply(command, &original)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("Denied")
+            );
+        }
+        runtime.profile.hooks.ignore_prefixes = vec!["ignored".into()];
+        assert_eq!(
+            runtime.reply("ignored turn", &original).await.unwrap(),
+            None
         );
+        assert!(runtime.sessions[&key].current.is_empty());
     }
 }
 

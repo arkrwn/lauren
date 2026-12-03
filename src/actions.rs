@@ -1,5 +1,6 @@
 //! Manager-reviewed actions. Model output never enters this dispatcher.
 use anyhow::{Context, Result, ensure};
+use lauren::config::{Profile, ReviewedAction};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -18,11 +19,89 @@ pub struct Scope {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Pin {
+struct Request {
+    // Older state files contain only pin requests and pins.
+    #[serde(default)]
+    action: ReviewedAction,
     actor: String,
     conversation: String,
     text: String,
     created: u64,
+    #[serde(default)]
+    private: bool,
+}
+
+impl Request {
+    fn parse(arguments: &str, scope: &Scope, now: u64) -> Option<Self> {
+        let (action, text) = if let Some(text) = arguments.strip_prefix("pin ") {
+            (ReviewedAction::Pin, text.trim())
+        } else if let Some(text) = arguments.strip_prefix("tool word-count ") {
+            (ReviewedAction::ToolWordCount, text.trim())
+        } else if arguments == "system version" {
+            (ReviewedAction::SystemVersion, "")
+        } else {
+            return None;
+        };
+        if (action != ReviewedAction::SystemVersion && text.is_empty())
+            || text.len() > 512
+            || text.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self {
+            action,
+            actor: scope.actor.clone(),
+            conversation: scope.conversation.clone(),
+            text: text.into(),
+            created: now,
+            private: scope.private,
+        })
+    }
+
+    // A request may outlive a daemon restart and a change of role or allowlist.
+    fn still_allowed(&self, profile: &Profile) -> bool {
+        if !profile.permissions.allows(&self.actor, self.action) {
+            return false;
+        }
+        match self.actor.split_once(':') {
+            Some(("telegram", id)) => profile.telegram.as_ref().is_some_and(|cfg| {
+                id.parse::<i64>()
+                    .is_ok_and(|id| cfg.allowed_users.contains(&id))
+            }),
+            Some(("slack", id)) => profile.slack.as_ref().is_some_and(|cfg| {
+                cfg.allowed_users.iter().any(|user| user == id)
+                    && self
+                        .conversation
+                        .strip_prefix("slack:")
+                        .and_then(|s| s.split_once(':'))
+                        .is_some_and(|(channel, _)| {
+                            self.private || cfg.allowed_channels.iter().any(|c| c == channel)
+                        })
+            }),
+            Some(("whatsapp", jid)) => profile.whatsapp.as_ref().is_some_and(|cfg| {
+                jid.strip_suffix("@s.whatsapp.net")
+                    .is_some_and(|number| cfg.allowed_users.iter().any(|user| user == number))
+            }),
+            _ => false,
+        }
+    }
+
+    fn description(&self) -> String {
+        match self.action {
+            ReviewedAction::Pin => format!("pin {:?}", self.text),
+            ReviewedAction::ToolWordCount => format!("tool word-count {:?}", self.text),
+            ReviewedAction::SystemVersion => "system version".into(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct ActionResult {
+    id: String,
+    actor: String,
+    conversation: String,
+    action: ReviewedAction,
+    output: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -31,17 +110,37 @@ struct Audit {
     actor: String,
     id: String,
     decision: String,
+    #[serde(default)]
+    action: Option<ReviewedAction>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    requester: Option<String>,
+    #[serde(default)]
+    conversation: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 struct State {
-    pending: BTreeMap<String, Pin>,
-    pins: Vec<Pin>,
+    pending: BTreeMap<String, Request>,
+    pins: Vec<Request>,
+    #[serde(default)]
+    results: Vec<ActionResult>,
     audit: Vec<Audit>,
 }
 
 impl State {
-    fn record(&mut self, actor: &str, id: &str, decision: &str, time: u64) {
+    fn record(
+        &mut self,
+        profile: &str,
+        actor: &str,
+        id: &str,
+        decision: &str,
+        request: &Request,
+        time: u64,
+    ) {
         if self.audit.len() >= 512 {
             self.audit.remove(0);
         }
@@ -50,32 +149,38 @@ impl State {
             actor: actor.into(),
             id: id.into(),
             decision: decision.into(),
+            action: Some(request.action),
+            profile: Some(profile.into()),
+            requester: Some(request.actor.clone()),
+            conversation: Some(request.conversation.clone()),
+            arguments: Some(request.text.clone()),
         });
     }
     fn apply(
         &mut self,
         text: &str,
         scope: &Scope,
-        managers: &[String],
-        enabled: bool,
+        profile_name: &str,
+        profile: &Profile,
         now: u64,
     ) -> Result<String> {
         self.pending
             .retain(|_, pin| now.saturating_sub(pin.created) < PENDING_TTL && pin.created <= now);
         let (cmd, arguments) = text.split_once(' ').unwrap_or((text, ""));
-        let manager = managers.contains(&scope.actor);
-        let visible = |pin: &Pin| {
+        let policy = &profile.permissions;
+        let manager = policy.managers.contains(&scope.actor);
+        let visible = |pin: &Request| {
             pin.conversation == scope.conversation
                 || (scope.private
                     && pin.actor.split_once(':').map(|p| p.0)
                         == scope.actor.split_once(':').map(|p| p.0))
         };
         match cmd {
-            "/request" if enabled => {
-                let Some(note) = arguments.strip_prefix("pin ").map(str::trim).filter(|s| {
-                    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
-                }) else {
-                    return Ok("Denied. The supported request is /request pin <one-line note, up to 512 bytes>.".into());
+            "/request" => {
+                let Some(request) = Request::parse(arguments, scope, now)
+                    .filter(|request| request.still_allowed(profile))
+                else {
+                    return Ok("Denied by this profile's action policy.".into());
                 };
                 if self.pending.len() >= 64 {
                     return Ok(
@@ -90,21 +195,13 @@ impl State {
                     .map_err(|_| anyhow::anyhow!("cannot generate approval ID"))?;
                 let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
                 ensure!(!self.pending.contains_key(&id), "approval ID collision");
-                self.pending.insert(
-                    id.clone(),
-                    Pin {
-                        actor: scope.actor.clone(),
-                        conversation: scope.conversation.clone(),
-                        text: note.into(),
-                        created: now,
-                    },
-                );
-                self.record(&scope.actor, &id, "requested", now);
+                self.record(profile_name, &scope.actor, &id, "requested", &request, now);
+                self.pending.insert(id.clone(), request);
                 Ok(format!(
-                    "Pin request {id} awaits a different manager for 10 minutes."
+                    "Action request {id} awaits a different manager for 10 minutes."
                 ))
             }
-            "/pins" if enabled => {
+            "/pins" if arguments.is_empty() && policy.allows(&scope.actor, ReviewedAction::Pin) => {
                 let pins: Vec<_> = self
                     .pins
                     .iter()
@@ -119,16 +216,39 @@ impl State {
                     pins.join("\n")
                 })
             }
-            "/requests" if enabled && manager => {
+            "/results" if arguments.is_empty() && policy.reviews_enabled() => {
+                let outputs: Vec<_> = self
+                    .results
+                    .iter()
+                    .rev()
+                    .filter(|result| {
+                        result.actor == scope.actor
+                            && result.conversation == scope.conversation
+                            && policy.allows(&scope.actor, result.action)
+                    })
+                    .take(5)
+                    .map(|result| format!("{} {}", result.id, result.output))
+                    .collect();
+                Ok(if outputs.is_empty() {
+                    "No approved action results in this chat.".into()
+                } else {
+                    outputs.join("\n")
+                })
+            }
+            "/requests" if arguments.is_empty() && policy.reviews_enabled() && manager => {
                 let items: Vec<_> = self
                     .pending
                     .iter()
-                    .filter(|(_, p)| visible(p))
+                    .filter(|(_, p)| {
+                        visible(p) && p.actor != scope.actor && p.still_allowed(profile)
+                    })
                     .take(4)
                     .map(|(id, p)| {
                         format!(
-                            "{id} from {} in {}\n  Pin: {}",
-                            p.actor, p.conversation, p.text
+                            "{id} from {} in {}\n  {}",
+                            p.actor,
+                            p.conversation,
+                            p.description()
                         )
                     })
                     .collect();
@@ -138,27 +258,48 @@ impl State {
                     items.join("\n")
                 })
             }
-            "/approve" | "/deny" if enabled && manager => {
+            "/approve" | "/deny" if policy.reviews_enabled() && manager => {
                 let id = arguments.trim();
-                if !self
+                let Some(request) = self
                     .pending
                     .get(id)
-                    .is_some_and(|p| visible(p) && p.actor != scope.actor)
-                {
+                    .filter(|r| visible(r) && r.actor != scope.actor && r.still_allowed(profile))
+                else {
                     return Ok("Denied. No eligible request in scope.".into());
-                }
-                if cmd == "/approve" && self.pins.len() >= 256 {
+                };
+                let action = request.action;
+                if cmd == "/approve" && action == ReviewedAction::Pin && self.pins.len() >= 256 {
                     return Ok("Pin storage is full.".into());
                 }
-                let pin = self.pending.remove(id).context("approval expired")?;
-                if cmd == "/approve" {
-                    self.pins.push(pin);
-                    self.record(&scope.actor, id, "approved", now);
-                    Ok("Pin approved and saved.".into())
-                } else {
-                    self.record(&scope.actor, id, "denied", now);
-                    Ok("Pin request denied.".into())
+                let request = self.pending.remove(id).context("approval expired")?;
+                if cmd == "/deny" {
+                    self.record(profile_name, &scope.actor, id, "denied", &request, now);
+                    return Ok("Action request denied.".into());
                 }
+                self.record(profile_name, &scope.actor, id, "approved", &request, now);
+                let output = match action {
+                    ReviewedAction::Pin => {
+                        self.pins.push(request);
+                        return Ok("Pin approved and saved.".into());
+                    }
+                    ReviewedAction::ToolWordCount => {
+                        format!("Word count: {}", request.text.split_whitespace().count())
+                    }
+                    ReviewedAction::SystemVersion => {
+                        format!("Lauren version {}", env!("CARGO_PKG_VERSION"))
+                    }
+                };
+                if self.results.len() >= 256 {
+                    self.results.remove(0);
+                }
+                self.results.push(ActionResult {
+                    id: id.into(),
+                    actor: request.actor,
+                    conversation: request.conversation,
+                    action,
+                    output: output.clone(),
+                });
+                Ok(output)
             }
             _ => Ok("Denied by this profile's action policy.".into()),
         }
@@ -172,6 +313,7 @@ pub fn recognizes(text: &str) -> bool {
             "/request"
                 | "/requests"
                 | "/pins"
+                | "/results"
                 | "/approve"
                 | "/deny"
                 | "/tool"
@@ -185,14 +327,14 @@ pub fn recognizes(text: &str) -> bool {
 
 pub fn dispatch(
     directory: &Path,
-    profile: &str,
+    profile_name: &str,
     text: &str,
     scope: &Scope,
-    managers: &[String],
-    enabled: bool,
+    profile: &Profile,
 ) -> Result<String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let path = directory.join(format!(".lauren-actions-{profile}.json"));
+    let policy = &profile.permissions;
+    let path = directory.join(format!(".lauren-actions-{profile_name}.json"));
     let lock_path = path.with_extension("lock");
     let regular_private = |path: &Path| -> Result<bool> {
         match fs::symlink_metadata(path) {
@@ -207,10 +349,11 @@ pub fn dispatch(
             Err(e) => Err(e.into()),
         }
     };
-    let permitted = enabled
+    let permitted = policy.reviews_enabled()
         && match text.split_whitespace().next() {
-            Some("/request" | "/pins") => true,
-            Some("/requests" | "/approve" | "/deny") => managers.contains(&scope.actor),
+            Some("/request" | "/results") => true,
+            Some("/pins") => policy.allows(&scope.actor, ReviewedAction::Pin),
+            Some("/requests" | "/approve" | "/deny") => policy.managers.contains(&scope.actor),
             _ => false,
         };
     if !permitted {
@@ -237,8 +380,8 @@ pub fn dispatch(
     let result = state.apply(
         text,
         scope,
-        managers,
-        enabled,
+        profile_name,
+        profile,
         crate::telegram_receipts::now()?,
     )?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -257,6 +400,24 @@ pub fn dispatch(
 mod tests {
     use super::*;
 
+    use lauren::config::Permissions;
+
+    fn profile(permissions: Permissions) -> Profile {
+        let mut cfg: Profile = toml::from_str(
+            r#"
+provider = "fixture"
+model = "fixture"
+soul = "fixture"
+[telegram]
+token_env = "FIXTURE"
+allowed_users = [1, 2, 3]
+"#,
+        )
+        .unwrap();
+        cfg.permissions = permissions;
+        cfg
+    }
+
     fn dm(actor: &str) -> Scope {
         Scope {
             actor: format!("telegram:{actor}"),
@@ -270,9 +431,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let user = dm("1");
         let manager = dm("2");
-        let managers = [user.actor.clone(), manager.actor.clone(), "slack:U3".into()];
+        let settings = profile(Permissions {
+            managers: vec![user.actor.clone(), manager.actor.clone(), "slack:U3".into()],
+            reviewed_pins: true,
+            ..Permissions::default()
+        });
         let run = |profile, scope: &Scope, cmd: &str| {
-            dispatch(dir.path(), profile, cmd, scope, &managers, true).unwrap()
+            dispatch(dir.path(), profile, cmd, scope, &settings).unwrap()
         };
         let receipt = run("a", &user, "/request pin fixture");
         let id = receipt.split_whitespace().nth(2).unwrap();
@@ -301,17 +466,66 @@ mod tests {
     }
 
     #[test]
+    fn tool_requires_exact_review_and_current_role_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dm("1");
+        let manager = dm("2");
+        let mut settings = profile(Permissions {
+            managers: vec![manager.actor.clone()],
+            reviewed_pins: true,
+            ..Permissions::default()
+        });
+        let run = |settings: &Profile, actor: &Scope, command: &str| {
+            dispatch(dir.path(), "a", command, actor, settings).unwrap()
+        };
+        let command = "/request tool word-count /approve forged-id";
+        assert!(run(&settings, &user, command).starts_with("Denied"));
+        settings
+            .permissions
+            .user_actions
+            .insert(ReviewedAction::ToolWordCount);
+        let request = run(&settings, &user, command);
+        let id = request.split_whitespace().nth(2).unwrap();
+        let approve = format!("/approve {id}");
+        assert!(run(&settings, &user, &approve).starts_with("Denied"));
+        assert!(run(&settings, &manager, &format!("{approve} changed")).starts_with("Denied"));
+        assert!(run(&settings, &manager, "/requests").contains("/approve forged-id"));
+        settings.permissions.user_actions.clear();
+        assert!(run(&settings, &manager, &approve).starts_with("Denied"));
+        settings
+            .permissions
+            .user_actions
+            .insert(ReviewedAction::ToolWordCount);
+        assert_eq!(run(&settings, &manager, &approve), "Word count: 2");
+        assert!(run(&settings, &manager, &approve).starts_with("Denied"));
+        assert!(run(&settings, &user, "/results").ends_with("Word count: 2"));
+        assert!(!run(&settings, &manager, "/results").contains("Word count"));
+        let audit: State =
+            serde_json::from_slice(&fs::read(dir.path().join(".lauren-actions-a.json")).unwrap())
+                .unwrap();
+        let approved = audit.audit.last().unwrap();
+        assert_eq!(approved.arguments.as_deref(), Some("/approve forged-id"));
+        assert_eq!(approved.action, Some(ReviewedAction::ToolWordCount));
+        assert_eq!(approved.requester.as_deref(), Some(user.actor.as_str()));
+        assert_eq!(approved.profile.as_deref(), Some("a"));
+    }
+
+    #[test]
     fn expired_requests_and_unconfigured_capabilities_stay_denied() {
         let mut state = State::default();
         let manager = dm("2");
-        let managers = [manager.actor.clone()];
+        let settings = profile(Permissions {
+            managers: vec![manager.actor.clone()],
+            reviewed_pins: true,
+            ..Permissions::default()
+        });
         let request = state
-            .apply("/request pin sample", &dm("1"), &managers, true, 100)
+            .apply("/request pin sample", &dm("1"), "a", &settings, 100)
             .unwrap();
         let id = request.split_whitespace().nth(2).unwrap();
         assert!(
             state
-                .apply(&format!("/approve {id}"), &manager, &managers, true, 700)
+                .apply(&format!("/approve {id}"), &manager, "a", &settings, 700)
                 .unwrap()
                 .starts_with("Denied")
         );
@@ -326,7 +540,7 @@ mod tests {
             assert!(recognizes(cmd));
             assert!(
                 state
-                    .apply(cmd, &manager, &managers, false, 701)
+                    .apply(cmd, &manager, "a", &profile(Permissions::default()), 701)
                     .unwrap()
                     .starts_with("Denied")
             );

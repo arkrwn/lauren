@@ -175,69 +175,85 @@ impl Inbox {
         }
     }
 
+    fn on_messages<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = &'a whatsapp_rust::types::events::InboundMessage>,
+    ) -> Result<()> {
+        self.queue.begin_batch()?;
+        let result = self.apply_messages(messages);
+        self.queue.finish_batch(result.is_ok())?;
+        result
+    }
+
+    fn apply_messages<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = &'a whatsapp_rust::types::events::InboundMessage>,
+    ) -> Result<()> {
+        let observed = now()?;
+        for msg in messages {
+            let info = &msg.info;
+            let source = &info.source;
+            let chat = &source.chat;
+            if info.is_status_stanza
+                || info.multicast
+                || source.is_group
+                || !(chat.is_pn() || chat.is_lid())
+            {
+                continue;
+            }
+            if !source.is_from_me && source.sender.to_non_ad() != chat.to_non_ad() {
+                continue;
+            }
+            let alternate = if source.is_from_me {
+                source.recipient_alt.as_ref()
+            } else {
+                source.sender_alt.as_ref()
+            };
+            let (pn, lid) = if chat.is_pn() {
+                (Some(chat), alternate.filter(|v| v.is_lid()))
+            } else {
+                (alternate.filter(|v| v.is_pn()), Some(chat))
+            };
+            let phone = if let Some(pn) = pn {
+                if !self
+                    .cfg
+                    .allowed_users
+                    .iter()
+                    .any(|id| id == pn.user.as_str())
+                {
+                    continue;
+                }
+                if let Some(lid) = lid {
+                    self.queue.remember_alias(&lid.user, &pn.user)?;
+                }
+                Some(pn.user.to_string())
+            } else {
+                self.queue.phone_for(&chat.user)?
+            };
+            let stamp = info.timestamp.as_secs();
+            if let Some(phone) = phone {
+                self.queue.observe(
+                    &phone,
+                    &info.id,
+                    source.is_from_me,
+                    msg.message.text_content(),
+                    stamp,
+                    observed,
+                )?;
+            } else if source.is_from_me && (observed - 48 * 3600..=observed + 60).contains(&stamp) {
+                self.queue.unknown_owner(&info.id, stamp)?;
+            }
+        }
+        Ok(())
+    }
+
     fn on_event(&mut self, event: &Event) -> Result<()> {
         match event {
             Event::OfflineSyncCompleted(_) => self.ready = true,
             Event::Disconnected(_) | Event::OfflineSyncInterrupted(_) => self.ready = false,
             Event::LoggedOut(_) | Event::PairingQrCode(_) => self.failed = true,
             Event::Messages(_) => {
-                let observed = now()?;
-                for msg in event.messages() {
-                    let info = &msg.info;
-                    let source = &info.source;
-                    let chat = &source.chat;
-                    if info.is_status_stanza
-                        || info.multicast
-                        || source.is_group
-                        || !(chat.is_pn() || chat.is_lid())
-                    {
-                        continue;
-                    }
-                    if !source.is_from_me && source.sender.to_non_ad() != chat.to_non_ad() {
-                        continue;
-                    }
-                    let alternate = if source.is_from_me {
-                        source.recipient_alt.as_ref()
-                    } else {
-                        source.sender_alt.as_ref()
-                    };
-                    let (pn, lid) = if chat.is_pn() {
-                        (Some(chat), alternate.filter(|v| v.is_lid()))
-                    } else {
-                        (alternate.filter(|v| v.is_pn()), Some(chat))
-                    };
-                    let phone = if let Some(pn) = pn {
-                        if !self
-                            .cfg
-                            .allowed_users
-                            .iter()
-                            .any(|id| id == pn.user.as_str())
-                        {
-                            continue;
-                        }
-                        if let Some(lid) = lid {
-                            self.queue.remember_alias(&lid.user, &pn.user)?;
-                        }
-                        Some(pn.user.to_string())
-                    } else {
-                        self.queue.phone_for(&chat.user)?
-                    };
-                    let stamp = info.timestamp.as_secs();
-                    if let Some(phone) = phone {
-                        self.queue.observe(
-                            &phone,
-                            &info.id,
-                            source.is_from_me,
-                            msg.message.text_content(),
-                            stamp,
-                            observed,
-                        )?;
-                    } else if source.is_from_me
-                        && (observed - 48 * 3600..=observed + 60).contains(&stamp)
-                    {
-                        self.queue.unknown_owner(&info.id, stamp)?;
-                    }
-                }
+                self.on_messages(event.messages())?;
             }
             _ => {}
         }
@@ -252,6 +268,25 @@ impl Handler {
         self.0
             .lock()
             .map_err(|_| anyhow::anyhow!("WhatsApp inbox unavailable"))
+    }
+}
+// Persist owner takeovers before the transport acknowledges encrypted messages.
+#[whatsapp_rust::async_trait]
+impl whatsapp_rust::InboundDurabilityHook for Handler {
+    async fn on_messages(
+        &self,
+        _client: Arc<Client>,
+        messages: &[whatsapp_rust::types::events::InboundMessage],
+    ) -> whatsapp_rust::HookResult {
+        let mut inbox = self.lock()?;
+        if inbox.failed {
+            return Err("WhatsApp inbox unavailable".into());
+        }
+        if let Err(error) = inbox.on_messages(messages) {
+            inbox.failed = true;
+            return Err(error.into());
+        }
+        Ok(())
     }
 }
 impl EventHandler for Handler {
@@ -285,10 +320,7 @@ async fn dispatch(rt: &mut Runtime, handler: &Handler, client: &Client, turn: Tu
         chat: &jid,
         still_allowed: &allowed,
     };
-    let reply = match rt
-        .reply(format!("whatsapp:{jid}"), &turn.text, &route)
-        .await
-    {
+    let reply = match rt.reply(&turn.text, &route).await {
         Ok(Some(reply)) if !reply.trim().is_empty() => reply,
         Ok(_) => return Ok(()),
         Err(_) => {
@@ -333,6 +365,7 @@ pub async fn run(
     let bot = Bot::builder()
         .with_backend(db)
         .skip_history_sync()
+        .with_inbound_durability_hook(handler.clone())
         .with_event_handler(handler.clone())
         .build()
         .await
@@ -401,8 +434,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn restart_waits_for_manual_outbound_sync_before_releasing_due_turns() -> Result<()> {
+    #[tokio::test]
+    async fn restart_waits_for_manual_outbound_sync_before_releasing_due_turns() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("queue");
         let open = || -> Result<Inbox> {
@@ -442,6 +475,25 @@ mod tests {
         assert!(restarted.queue.current(&turn)?);
         restarted.on_event(&message("new-handset", start + 4, true))?;
         assert!(!restarted.queue.current(&turn)?);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut config: lauren::config::Config = toml::from_str(crate::EXAMPLE)?;
+        let (_, mut profile) = config.profiles.pop_first().unwrap();
+        profile.api_key_env = None;
+        let mut provider = config.providers.remove(&profile.provider).unwrap();
+        provider.base_url = format!("http://{}", listener.local_addr()?);
+        let mut runtime = Runtime::for_test(provider, profile);
+        let allowed = || restarted.queue.current(&turn);
+        let route = Route::WhatsApp {
+            chat: "15550101111@s.whatsapp.net",
+            still_allowed: &allowed,
+        };
+        assert_eq!(runtime.reply(&turn.text, &route).await?, None);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }

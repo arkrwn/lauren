@@ -22,6 +22,8 @@ binary = pathlib.Path(sys.argv[1]).resolve()
 passphrase = "typed-test-passphrase"
 first_key = "fake-test-provider-key"
 next_key = "rotated-test-provider-key"
+primary_rules = "Use the primary profile convention.\nPreserve incoming dates."
+secondary_rules = "Use the second profile convention."
 catalog_requests = []
 anthropic_requests = []
 adapter_hosts = set()
@@ -76,14 +78,27 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_POST(self):
-        assert self.path == "/v1/chat/completions"
-        assert self.headers["Authorization"] == "Bearer " + next_key
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert body["model"] == "manual-model" and body["stream"]
+        assert body["stream"]
+        if self.path == "/service/messages":
+            assert self.headers["x-api-key"] == "fake-test-second-profile"
+            assert "Authorization" not in self.headers
+            assert body["model"] == "beta"
+            assert secondary_rules in body["system"] and primary_rules not in body["system"]
+            reply = (b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"second profile"}}\n\n'
+                     b'data: {"type":"message_stop"}\n\n')
+        else:
+            assert self.path == "/v1/chat/completions"
+            assert self.headers["Authorization"] == "Bearer " + next_key
+            assert "x-api-key" not in self.headers
+            assert body["model"] == "manual-model"
+            instructions = body["messages"][0]["content"]
+            assert primary_rules in instructions and secondary_rules not in instructions
+            reply = b'data: {"choices":[{"delta":{"content":"accepted"}}]}\n\ndata: [DONE]\n\n'
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(b'data: {"choices":[{"delta":{"content":"accepted"}}]}\n\ndata: [DONE]\n\n')
+        self.wfile.write(reply)
 
     def do_CONNECT(self):
         # Reject every tunnel locally. Credentials never leave the test machine.
@@ -176,7 +191,7 @@ def setup(tmp, env):
 
 
 def assert_redacted(data):
-    for secret in [passphrase, first_key, next_key, "fake-test-telegram", "fake-test-second-profile", "xapp-fake", "xoxb-fake"]:
+    for secret in [passphrase, "wrong-test-passphrase", first_key, next_key, "fake-test-telegram", "fake-test-second-profile", "xapp-fake", "xoxb-fake"]:
         assert secret.encode() not in data, "credential in fixture output"
 
 
@@ -209,6 +224,8 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
         for value in ["xapp-fake-test-app", "xoxb-fake-test-bot", "U12345", "C12345", passphrase, passphrase]:
             term.key(b"\t")
             term.paste(value)
+        term.key(b"\t" * 4 + b"\r")
+        term.paste(primary_rules)
         term.save_exit()
         assert_redacted(term.output)
 
@@ -225,9 +242,30 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
         assert_redacted(path.read_bytes())
 
     unlock = pathlib.Path(tmp, "unlock")
-    unlock.touch(mode=0o600)
-    unlock.write_text(passphrase)
     env["LAUREN_VAULT_PASSWORD_FILE"] = str(unlock)
+    # Simulate a missing service credential file. The operator knows the
+    # passphrase and restores service access through setup at a terminal.
+    saved_settings = cfg.read_bytes()
+    saved_vault = vault.read_bytes()
+    f8 = b"\x1b[19~"
+    with setup(tmp, env) as term:
+        term.expect(b"Use the primary profile convention.")
+        term.key(b"\t" * 16)
+        term.paste("wrong-test-passphrase")
+        term.key(f8)
+        term.expect(b"vault unlock failed")
+        assert not unlock.exists()
+        term.key(b"\r")
+        term.paste(passphrase)
+        term.key(f8)
+        term.expect(b"Service unlock file created")
+        assert unlock.stat().st_mode & 0o077 == 0
+        assert unlock.read_text().rstrip("\n") == passphrase
+        term.paste(passphrase)
+        term.key(f8)
+        term.expect(b"already exists")
+        assert_redacted(term.output)
+    assert cfg.read_bytes() == saved_settings and vault.read_bytes() == saved_vault
     with setup(tmp, env) as term:
         # Reload the stored key. Cancel a stalled response with Esc, then allow
         # the actual eight-second HTTP timeout on a second lookup.
@@ -272,6 +310,8 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
         term.expect(b"2 models from provider.")
         term.key(b"beta\r")
         term.expect(b"Model selected.")
+        term.key(b"\t" * 17 + b"\r")
+        term.paste(secondary_rules)
         term.save_exit()
         assert_redacted(term.output)
         assert anthropic_requests[-2:] == ["/service/models?limit=100", "/service/models?limit=100&after_id=next+page"]
@@ -279,10 +319,11 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
     for path in (cfg, vault):
         assert_redacted(path.read_bytes())
     subprocess.run([binary, "check"], cwd=tmp, env=env, check=True)
-    result = subprocess.run([binary, "ask", "fixture"], cwd=tmp, env=env, input=b"test",
-                            capture_output=True, timeout=10, check=True)
-    assert result.stdout == b"accepted\n"
-    assert_redacted(result.stdout + result.stderr)
+    for profile, reply in [("fixture", b"accepted\n"), ("second", b"second profile\n")]:
+        result = subprocess.run([binary, "ask", profile], cwd=tmp, env=env, input=b"test",
+                                capture_output=True, timeout=10, check=True)
+        assert result.stdout == reply
+        assert_redacted(result.stdout + result.stderr)
     with subprocess.Popen([binary, "run"], cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as daemon:
         try:
@@ -296,7 +337,7 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127
                 daemon.kill()
     server.shutdown()
 
-print("Ratatui setup, catalog paging/retry/cancel/timeout, vault rotation, manual fallback and daemon startup passed")
+print("Ratatui setup, catalog paging/retry/cancel/timeout, unlock-file recovery, credential rotation, profile isolation, manual fallback and daemon startup passed")
 
 # Verify the Ratatui WhatsApp fields round-trip and unpaired startup fails
 # locally. Keep the HTTP fixture closed for this block.

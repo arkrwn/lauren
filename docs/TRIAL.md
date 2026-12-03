@@ -176,3 +176,30 @@ should still arrive. Tokens and private message text are not printed in errors.
   through a [manager approval](PERMISSIONS.md) and a
   [reviewed answer promotion and rollback](PROFILE-STATE.md).
 - Keep feedback to version, OS/CPU, adapter, time, and redacted errors.
+
+## v0.1.0 owner acceptance run
+
+Use the exact candidate revision and checksum in the build handoff. Start in
+a private scratch directory with two profiles, a provider that can count test
+requests, separate bot identities and synthetic messages. Record the OS,
+architecture, provider request count and exact revision.
+
+1. Run setup from empty settings. Fetch a model catalog, enter a manual ID,
+   save, reopen and rotate the test key. Confirm each profile still calls its
+   own model and uses its own persona and rules. Verify `lauren check` and a
+   streamed `lauren ask`.
+2. Slack: mention the test app at the root and again in its thread. Each reply
+   should stay under the same root. Try a denied actor and channel, reconnect
+   and check for duplicate replies. Repeat with a second profile.
+3. Telegram: send a private DM and confirm one direct reply. Try a denied
+   sender, then restart after an accepted update. Use `/new` and `/history`
+   and check that another actor or profile cannot retrieve that session.
+4. WhatsApp: use the dedicated linked number. Repeat manual takeover while
+   Lauren is running and while it is stopped. After restart, record zero
+   provider calls for those turns. Let a fresh message wait five minutes, then
+   verify an immediate follow-up during the active window and a new wait
+   after expiry. Use the handset procedure to check bot echoes and reconnect.
+5. Review a word-count request from a different manager. Confirm the same
+   approval ID fails on reuse and that its scope and arguments appear in the
+   audit. Exercise explicit memory and knowledge recall, a backup restore,
+   and promotion and rollback of an approved synthetic answer.

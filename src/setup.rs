@@ -25,7 +25,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const LABELS: [&str; 21] = [
+const LABELS: [&str; 22] = [
     "Profile",
     "Provider",
     "Protocol",
@@ -47,6 +47,7 @@ const LABELS: [&str; 21] = [
     "Enable WhatsApp",
     "WhatsApp handset (international digits)",
     "WhatsApp allowed numbers",
+    "Profile rules",
 ];
 const PRESETS: [(&str, &str, &str); 6] = [
     (
@@ -161,6 +162,7 @@ impl Form {
         self.set(3, provider.base_url);
         self.set(4, profile.model);
         self.set(6, profile.soul);
+        self.set(21, profile.rules);
         self.set(7, if profile.stream_replies { "on" } else { "off" });
         self.set(
             8,
@@ -248,6 +250,7 @@ impl Form {
             model: String::new(),
             api_key_env: None,
             soul: String::new(),
+            rules: String::new(),
             stream_replies: false,
             slack: None,
             telegram: None,
@@ -258,6 +261,7 @@ impl Form {
         profile.provider = provider_name.clone();
         profile.model = self.get(4).trim().into();
         profile.soul = self.get(6).trim().into();
+        profile.rules = self.get(21).trim().into();
         profile.stream_replies = self.on(7);
         let mut pending = Vec::new();
         let mut reference = |old: Option<&str>, i: usize, label: &str| {
@@ -485,6 +489,35 @@ impl Form {
         self.select(&name);
         Ok(())
     }
+    fn recover_unlock_file(&mut self, path: &Path) -> Result<()> {
+        let destination = std::env::var_os("LAUREN_VAULT_PASSWORD_FILE")
+            .context("set LAUREN_VAULT_PASSWORD_FILE to the service's missing unlock file")?;
+        let destination = Path::new(&destination);
+        let storage = self.config.vault_path(path).context("save a vault first")?;
+        ensure!(
+            !self.get(16).is_empty(),
+            "enter the existing vault passphrase"
+        );
+        let pass = self.pass(false)?;
+        Vault::read(&storage, pass.as_bytes())?;
+        let parent = directory(destination);
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .context("cannot create a private file in the service unlock directory")?;
+        file.write_all(pass.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(destination).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!("service unlock file already exists; choose an unused path")
+            } else {
+                anyhow::anyhow!("cannot install service unlock file: {}", e.error.kind())
+            }
+        })?;
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all()?;
+        self.set(16, "");
+        self.set(17, "");
+        Ok(())
+    }
     fn preset(&mut self) {
         let name = self.get(1);
         let i = PRESETS
@@ -523,7 +556,7 @@ impl Form {
         let i = self.focus;
         for c in text
             .chars()
-            .filter(|c| !c.is_control() || (i == 6 && *c == '\n'))
+            .filter(|c| !c.is_control() || (matches!(i, 6 | 21) && *c == '\n'))
         {
             if self.values[i].len() + c.len_utf8() > 8192 {
                 break;
@@ -551,7 +584,13 @@ fn refs(p: &Profile) -> impl Iterator<Item = &str> {
                 .iter()
                 .flat_map(|s| [s.app_token_env.as_str(), s.bot_token_env.as_str()]),
         )
-        .chain(p.hooks.system_one.iter().map(|s| s.token_env.as_str()))
+        .chain(
+            p.hooks
+                .system_one
+                .iter()
+                .filter(|hook| hook.enabled)
+                .map(|hook| hook.token_env.as_str()),
+        )
 }
 fn directory(path: &Path) -> &Path {
     path.parent()
@@ -668,7 +707,7 @@ fn draw(f: &mut Frame, app: &Form) {
     let hint = if app.models.is_some() {
         "Type to filter | Up/Down select | Enter apply | Esc cancel"
     } else {
-        "Tab/Up/Down move | Enter edit/replace | Space toggle | F2 next profile | F3 new profile\nF4 fetch models | F5 check chat tokens | F6 save | F7 next provider preset | Esc exit"
+        "Tab/Up/Down move | Enter edit/replace | Space toggle | F2 next profile | F3 new profile\nF4 fetch models | F5 check chat tokens | F6 save | F7 provider | F8 create service unlock file | Esc exit"
     };
     f.render_widget(Paragraph::new(hint).wrap(Wrap { trim: true }), help);
 }
@@ -925,6 +964,7 @@ pub async fn run(path: &Path) -> Result<()> {
                 app.select(&first);
                 let defaults: Config = toml::from_str(crate::EXAMPLE)?;
                 app.set(6, defaults.profiles["personal"].soul.clone());
+                app.set(21, defaults.profiles["personal"].rules.clone());
                 app.selected = None;
                 for i in [0, 1, 4, 5, 10, 14, 15, 19, 20] {
                     app.set(i, "");
@@ -975,6 +1015,15 @@ pub async fn run(path: &Path) -> Result<()> {
                 app.focus = 1;
                 app.replace = false;
                 app.status = "Preset selected. Review Base URL, enter a key, then F4.".into();
+            }
+            KeyCode::F(8) => {
+                app.status = match app.recover_unlock_file(path) {
+                    Ok(()) => {
+                        "Service unlock file created. You can now restart the service.".into()
+                    }
+                    Err(e) => format!("Unlock file recovery failed: {e}"),
+                };
+                app.replace = false;
             }
             _ => {}
         }
