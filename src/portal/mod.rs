@@ -330,11 +330,18 @@ impl App {
                 }
             } else {
                 match route.as_str() {
-                    "/api/chat/jobs" => self.jobs.list(),
+                    "/api/chat/jobs" => {
+                        let path = self.path.clone();
+                        let ledger = self.jobs.clone();
+                        tokio::task::spawn_blocking(move || ledger.list(&path, body))
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result)
+                    }
                     "/api/chat/jobs/start" => self.jobs.start(self.path.clone(), body).await,
                     "/api/chat/handoffs" => {
                         let path = self.path.clone();
-                        tokio::task::spawn_blocking(move || jobs::handoffs(&path))
+                        tokio::task::spawn_blocking(move || jobs::handoffs(&path, body))
                             .await
                             .unwrap_or_else(|_| {
                                 Err(anyhow::anyhow!("Handoff metadata unavailable."))

@@ -42,6 +42,16 @@ fn both_profiles_must_authorize_before_the_exact_recipient_can_take_once() {
         .request(&rules, &source, &target, "review the fixture", 100)
         .unwrap();
     assert_eq!(handoff.pending(&rules, &home_manager, 100).len(), 1);
+    assert!(handoff.statuses(&rules, "unrelated", 100).is_empty());
+    let metadata = handoff.statuses(&rules, "home", 100);
+    assert_eq!(metadata, handoff.statuses(&rules, "work", 100));
+    assert_eq!(
+        metadata,
+        vec![serde_json::json!({
+            "id": id, "source": "home", "target": "work",
+            "state": "awaiting source manager",
+        })]
+    );
     assert!(handoff.take(&rules, &target, id, 100).is_err());
     assert!(handoff.review(&rules, &source, id, true, 100).is_err());
     assert!(handoff.pending(&rules, &work_manager, 100).is_empty());

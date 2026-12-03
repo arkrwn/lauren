@@ -212,6 +212,11 @@ async function main() {
   await page.getByLabel("Message", {exact:true}).fill("browser test message");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
+  await ctx.grantPermissions(["clipboard-read","clipboard-write"],{origin});
+  const firstReply = page.locator('#chat-lines li[data-role="Lauren"]').last();
+  await firstReply.getByRole("button",{name:"Copy reply",exact:true}).click({timeout:3000});
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"Browser fixture chat reply");
+  await waitText(firstReply.getByRole("status"),"Copied");
   await page.locator("#chat-bots").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#chat-bot-title"),"work");
   assert.equal(await page.locator("#chat-lines li").count(),0);

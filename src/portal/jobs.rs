@@ -53,16 +53,23 @@ struct State {
     last: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Jobs(Arc<Mutex<State>>);
 
 impl Jobs {
-    pub fn list(&self) -> Result<Value> {
+    pub fn list(&self, path: &Path, request: Value) -> Result<Value> {
+        let (name, _) = activity_profile(path, &request)?;
         let state = self
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
-        Ok(json!({"jobs":state.items.iter().rev().collect::<Vec<_>>()}))
+        let jobs: Vec<_> = state
+            .items
+            .iter()
+            .rev()
+            .filter(|job| job.source == name || job.target == name)
+            .collect();
+        Ok(json!({"jobs": jobs}))
     }
 
     pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
@@ -169,13 +176,23 @@ impl Jobs {
     }
 }
 
-pub fn handoffs(path: &Path) -> Result<Value> {
+fn activity_profile<'a>(
+    path: &Path,
+    request: &'a Value,
+) -> Result<(&'a str, lauren::config::Config)> {
+    let name = request["name"].as_str().context("Choose a profile.")?;
+    let (_, cfg) = store::snapshot(path)?;
+    ensure!(cfg.profiles.contains_key(name), "Unknown profile.");
+    Ok((name, cfg))
+}
+
+pub fn handoffs(path: &Path, request: Value) -> Result<Value> {
+    let (name, cfg) = activity_profile(path, &request)?;
     let parent = path.parent().context("Settings directory unavailable.")?;
     if !parent.join(".lauren-handoffs").exists() {
         return Ok(json!({"handoffs":[]}));
     }
-    let (_, cfg) = store::snapshot(path)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let store = handoff::Store::open(parent)?;
-    Ok(json!({"handoffs":store.statuses(&cfg, now)}))
+    Ok(json!({"handoffs":store.statuses(&cfg, name, now)}))
 }

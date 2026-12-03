@@ -189,8 +189,13 @@ impl Store {
     }
 
     /// Metadata for the authenticated local operator. Never includes remote actors or payloads.
-    pub(crate) fn statuses(&self, policy: &impl Policy, now: u64) -> Vec<serde_json::Value> {
-        self.state.records.values().rev().filter(|item| item.live(now)).map(|item| {
+    pub(crate) fn statuses(
+        &self,
+        policy: &impl Policy,
+        profile: &str,
+        now: u64,
+    ) -> Vec<serde_json::Value> {
+        self.state.records.values().rev().filter(|item| item.live(now) && (item.from.profile == profile || item.to.profile == profile)).map(|item| {
             let state = if !item.currently_allowed(policy, now) {
                 "blocked"
             } else if item.approved(policy, now) {
