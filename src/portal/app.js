@@ -192,6 +192,9 @@ async function openProfile(name) {
     window.laurenVoice?.stop();
     $("chat-form").reset();
     $("job-form").reset();
+    $("schedule-form").reset();
+    $("schedule-create").open = false;
+    $("schedule-status").textContent = "";
     $("job-target").hidden = true;
   }
   selected = name;
@@ -1112,17 +1115,18 @@ async function refreshTasks() {
     list.replaceChildren();
     for (const job of jobs) {
       const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
-      const row = appendRecord(list,title,job.task + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
-      if (job.state === "running" && job.source === name) {
+      const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() : "";
+      const row = appendRecord(list,title,job.task + time + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+      if (["scheduled","running"].includes(job.state) && job.source === name) {
         const stop = document.createElement("button");
         stop.type = "button";
-        stop.textContent = "Stop task";
+        stop.textContent = job.state === "scheduled" ? "Cancel schedule" : "Stop task";
         stop.onclick = async () => {
           stop.disabled = true;
           try {
             await api("chat/jobs/cancel",{name,id:job.id});
             if (selected === name && panel === "tasks") {
-              $("job-status").textContent = "Task #" + job.id + " stopped locally.";
+              status.textContent = (job.state === "scheduled" ? "Schedule #" + job.id + " cancelled." : "Task #" + job.id + " stopped locally.");
               await refreshTasks();
             }
           } catch (error) {
@@ -1133,7 +1137,7 @@ async function refreshTasks() {
       }
     }
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
-    if (jobs.some(j=>j.state === "running")) taskTimer = setTimeout(refreshTasks,1100);
+    if (jobs.some(j=>["scheduled","running"].includes(j.state))) taskTimer = setTimeout(refreshTasks,1100);
   } catch(error) {
     if (isCurrent()) $("job-status").textContent = error.message;
   }
@@ -1175,6 +1179,25 @@ action($("job-form"), async () => {
     $("job-status").textContent = "Task #" + result.id + " started.";
     if (panel === "tasks") await refreshTasks();
   } catch(error) { if (selected === source) $("job-status").textContent = error.message; }
+});
+action($("schedule-form"), async () => {
+  const form = $("schedule-form"), name = selected, feedback = $("schedule-status");
+  const runAt = Math.floor(new Date(form.elements.run_at.value).getTime() / 1000);
+  const prompt = form.elements.prompt.value.trim();
+  if (dirty || fallbackDirty) { feedback.textContent = "Save or discard profile changes first."; return; }
+  if (!form.elements.confirmed.checked || !prompt || !Number.isFinite(runAt)) {
+    feedback.textContent = "Enter a task and future time, then confirm the model can run.";
+    return;
+  }
+  try {
+    const result = await api("chat/jobs/schedule",{name,revision,prompt,run_at:runAt});
+    if (name !== selected || panel !== "tasks") return;
+    form.reset();
+    feedback.textContent = "Task #" + result.id + " scheduled.";
+    await refreshTasks();
+  } catch (error) {
+    if (name === selected && panel === "tasks") feedback.textContent = error.message;
+  }
 });
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;

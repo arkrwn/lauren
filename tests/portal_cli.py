@@ -55,7 +55,9 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture_url = f"http://127.0.0.1:{provider.server_port}"
     home = Path(tmp).resolve() / "home"
     env = dict(os.environ, LAUREN_HOME=str(home), HTTPS_PROXY=fixture_url, NO_PROXY="127.0.0.1")
-    env.pop("LAUREN_VAULT_PASSWORD_FILE", None)
+    password_file = Path(tmp) / "isolated-fixture-unlock"
+    password_file.touch(mode=0o600)
+    env["LAUREN_VAULT_PASSWORD_FILE"] = str(password_file)
     env.pop("LAUREN_VAULT_PASSWORD", None)
     def cli(*args):
         return subprocess.check_output([binary, *args], env=env, text=True)
@@ -242,6 +244,42 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(2.2)
             stopped = next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == slow["id"])
             assert stopped["state"] == "cancelled" and stopped["reply"] is None
+            password_file.write_text(passphrase)
+            def job_state(job_id):
+                return next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == job_id)
+            future = int(time.time()) + 10
+            call("chat/jobs/schedule", profile_payload(prompt="no browser secret", run_at=future, passphrase=passphrase), want=400)
+            schedule = call("chat/jobs/schedule", profile_payload(prompt="scheduled local fixture", run_at=future))
+            assert job_state(schedule["id"])["state"] == "scheduled"
+            assert job_state(schedule["id"])["run_at"] == future
+            assert all(j["id"] != schedule["id"] for j in call("chat/jobs", {"name":"work"})["jobs"])
+            call("chat/jobs/cancel", {"name":"work","id":schedule["id"]}, want=400)
+            assert call("chat/jobs/cancel", {"name":"personal","id":schedule["id"]})["state"] == "cancelled"
+            due = int(time.time())+5
+            will_run = call("chat/jobs/schedule", profile_payload(prompt="scheduled approved route", run_at=due))
+            assert not any("scheduled approved route" in str(req[2]) for req in requests)
+            for _ in range(100):
+                if job_state(will_run["id"])["state"] == "complete":
+                    break
+                time.sleep(.10)
+            assert job_state(will_run["id"])["reply"] == "Fixture dashboard reply"
+            scheduled_requests = [(request[1], request[2]["model"]) for request in requests
+                                  if any(message.get("content") == "scheduled approved route"
+                                         for message in request[2].get("messages", []))]
+            assert scheduled_requests == [
+                ("Bearer local-model-key", "dashboard-rate-limit"),
+                ("Bearer local-backup-key", "dashboard-backup"),
+            ], scheduled_requests
+            assert not any("scheduled local fixture" in str(req[2]) for req in requests)
+            changed = call("chat/jobs/schedule", profile_payload(prompt="would leak to changed route", run_at=int(time.time())+5))
+            with cfg.open("a") as f:
+                f.write("\n# revision changed after schedule confirmation\n")
+            for _ in range(100):
+                if job_state(changed["id"])["state"] == "failed":
+                    break
+                time.sleep(.10)
+            assert job_state(changed["id"])["state"] == "failed"
+            assert not any("would leak to changed route" in str(req[2]) for req in requests)
             call("chat/jobs", {"name":"unknown"}, want=400)
             assert call("chat/handoffs", {"name":"personal"})["handoffs"] == []
             call("chat/handoffs", want=400)

@@ -169,6 +169,15 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   portal exits. Only the initiating profile can stop a running task. This
   discards its result locally, not work the provider has already received.
   Reviewed channel handoffs remain under **Chat → Handoffs**.
+  **Schedule once** runs one text-only task up to seven days ahead in the
+  browser’s local time zone. This schedule is in memory and is lost if the
+  portal exits. It does not run early, retry a missed run, or send a message
+  to any channel. For a vault-backed route the running portal must have
+  `LAUREN_VAULT_PASSWORD_FILE` pointing to the operator's private unlock file
+  (permissions `0600` on Unix); no password is accepted by the scheduling
+  form. Schedule again after editing the configuration: pending tasks use the
+  confirmed configuration revision or fail closed. A profile with an
+  external decision hook enabled cannot be scheduled.
 - **Skills:** in **Tools & handoff**, save text instructions under a skill name.
   New skills are disabled. Enable only instructions you trust: active skills
   are included in model requests for that profile, not installed as code or

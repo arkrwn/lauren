@@ -183,6 +183,17 @@
           <button class="primary">Run task</button>
         </form>
       </details>
+      <details class="surface" id="schedule-create">
+        <summary>Schedule once</summary>
+        <p class="note" id="schedule-note">Runs only if this portal stays open. Times use your browser’s time zone. The worker has no chat history, memory, or tools; it sends the task to this profile’s configured model route. Saved schedules do not survive a portal restart. A vault-backed route needs an unattended unlock file configured on the host.</p>
+        <form id="schedule-form" aria-describedby="schedule-note">
+          <label>Scheduled task <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
+          <label>Run at <input name="run_at" type="datetime-local" required></label>
+          <label class="flag"><input name="confirmed" type="checkbox" required> Let this profile send the task to its model at that time</label>
+          <button class="primary">Schedule task</button>
+        </form>
+        <p role="status" id="schedule-status"></p>
+      </details>
       <div class="section-bar"><h2>Recent tasks</h2><button type="button" id="activity-refresh">Refresh tasks</button></div>
       <p role="status" id="job-status"></p>
       <ul id="job-list" class="record-list"></ul>

@@ -324,6 +324,7 @@ impl App {
                 | "/api/gateway"
                 | "/api/chat/jobs"
                 | "/api/chat/jobs/start"
+                | "/api/chat/jobs/schedule"
                 | "/api/chat/jobs/cancel"
                 | "/api/chat/handoffs"
         ) {
@@ -345,6 +346,7 @@ impl App {
                             .and_then(|result| result)
                     }
                     "/api/chat/jobs/start" => self.jobs.start(self.path.clone(), body).await,
+                    "/api/chat/jobs/schedule" => self.jobs.schedule(self.path.clone(), body).await,
                     "/api/chat/jobs/cancel" => {
                         let path = self.path.clone();
                         let ledger = self.jobs.clone();

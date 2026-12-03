@@ -152,6 +152,7 @@ footer{padding:18px 0 28px;color:var(--dim);font-size:.8rem;overflow-wrap:anywhe
 [data-view="tasks"]>.section-bar h2{margin:0}
 [data-view="tasks"]>p:first-child{margin-bottom:14px}
 #job-list li>button{margin-top:10px}
+#schedule-create{margin-top:12px}
 .record-list{list-style:none;margin:10px 0 18px;padding:0;display:grid;gap:8px}
 .record-list li{padding:.8rem .9rem;border:1px solid var(--line);border-radius:9px;background:var(--raised)}
 .record-list li p{margin:.3rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}

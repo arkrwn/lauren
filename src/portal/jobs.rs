@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
@@ -15,6 +15,9 @@ use super::chat::{self, Turn};
 
 const MAX_ACTIVE: usize = 2;
 const MAX_RECORDS: usize = 24;
+const MAX_SCHEDULED: usize = 8;
+const MAX_DELAY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const UNATTENDED_UNLOCK: &str = "LAUREN_VAULT_PASSWORD_FILE";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +30,15 @@ struct Start {
     prompt: String,
     #[serde(default)]
     passphrase: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    name: String,
+    revision: String,
+    prompt: String,
+    run_at: u64,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -44,6 +56,8 @@ struct Job {
     target: String,
     task: String,
     state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_at: Option<u64>,
     reply: Option<String>,
     error: Option<String>,
 }
@@ -84,8 +98,10 @@ impl Jobs {
         let job = state
             .items
             .iter_mut()
-            .find(|job| job.id == id && job.source == name && job.state == "running")
-            .context("No running task owned by this profile.")?;
+            .find(|job| {
+                job.id == id && job.source == name && matches!(job.state, "running" | "scheduled")
+            })
+            .context("No running or scheduled task owned by this profile.")?;
         job.state = "cancelled";
         if let Some(stop) = state.stops.remove(&id) {
             let _ = stop.send(());
@@ -96,6 +112,44 @@ impl Jobs {
     pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
         let input: Start =
             serde_json::from_value(request).context("Invalid worker or consultation request.")?;
+        self.enqueue(path, input, None).await
+    }
+
+    pub async fn schedule(&self, path: PathBuf, request: Value) -> Result<Value> {
+        let input: Schedule =
+            serde_json::from_value(request).context("Invalid schedule request.")?;
+        let at = UNIX_EPOCH
+            .checked_add(Duration::from_secs(input.run_at))
+            .context("Invalid schedule time.")?;
+        let delay = at
+            .duration_since(SystemTime::now())
+            .context("Choose a future time.")?;
+        ensure!(
+            !delay.is_zero() && delay <= MAX_DELAY,
+            "Choose a future time within seven days."
+        );
+        let due = tokio::time::Instant::now() + delay;
+        self.enqueue(
+            path,
+            Start {
+                name: input.name,
+                revision: input.revision,
+                mode: Mode::Worker,
+                source: None,
+                prompt: input.prompt,
+                passphrase: String::new(),
+            },
+            Some((input.run_at, due)),
+        )
+        .await
+    }
+
+    async fn enqueue(
+        &self,
+        path: PathBuf,
+        input: Start,
+        schedule: Option<(u64, tokio::time::Instant)>,
+    ) -> Result<Value> {
         let pass = Zeroizing::new(input.passphrase);
         ensure!(
             pass.len() <= 4096 && !input.prompt.trim().is_empty() && input.prompt.len() <= 2048,
@@ -111,7 +165,7 @@ impl Jobs {
         let job_target = input.name.clone();
         let peer = source.clone();
         let snapshot = path.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
+        let needs_unattended_unlock = tokio::task::spawn_blocking(move || -> Result<bool> {
             let (revision, config) = store::snapshot(&snapshot)?;
             if expected != revision {
                 return Err(store::Stale.into());
@@ -132,7 +186,19 @@ impl Jobs {
                     "Both profiles must allow each other in Tools & handoff."
                 );
             }
-            Ok(())
+            if schedule.is_none() {
+                return Ok(false);
+            }
+            ensure!(!target.hooks.system_one.as_ref().is_some_and(|h| h.enabled),
+                "Disable the external decision hook before scheduling this profile.");
+            let keyed = target.api_key_env.is_some() || target.fallback.as_ref().is_some_and(|f|
+                f.models.iter().any(|m| m.enabled && m.api_key_env.is_some()));
+            let needs_unlock = keyed && config.vault_path(&snapshot).is_some();
+            if needs_unlock {
+                ensure!(std::env::var_os(UNATTENDED_UNLOCK).is_some(),
+                    "Configure LAUREN_VAULT_PASSWORD_FILE for this portal before scheduling a vault-backed route.");
+            }
+            Ok(needs_unlock)
         })
         .await??;
         let (stop, stopped) = oneshot::channel();
@@ -141,20 +207,32 @@ impl Jobs {
                 .0
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
-            ensure!(
-                state
-                    .items
-                    .iter()
-                    .filter(|job| job.state == "running")
-                    .count()
-                    < MAX_ACTIVE,
-                "Two jobs are already running. Wait for one to finish."
-            );
+            if schedule.is_some() {
+                ensure!(
+                    state
+                        .items
+                        .iter()
+                        .filter(|job| job.state == "scheduled")
+                        .count()
+                        < MAX_SCHEDULED,
+                    "Eight tasks are already scheduled."
+                );
+            } else {
+                ensure!(
+                    state
+                        .items
+                        .iter()
+                        .filter(|job| job.state == "running")
+                        .count()
+                        < MAX_ACTIVE,
+                    "Two jobs are already running. Wait for one to finish."
+                );
+            }
             if state.items.len() == MAX_RECORDS {
                 let index = state
                     .items
                     .iter()
-                    .position(|job| job.state != "running")
+                    .position(|job| !matches!(job.state, "running" | "scheduled"))
                     .context("Activity is full.")?;
                 state.items.remove(index);
             }
@@ -170,26 +248,48 @@ impl Jobs {
                 source,
                 target: input.name.clone(),
                 task: input.prompt.clone(),
-                state: "running",
+                state: if schedule.is_some() {
+                    "scheduled"
+                } else {
+                    "running"
+                },
+                run_at: schedule.map(|(at, _)| at),
                 reply: None,
                 error: None,
             });
             id
         };
         let ledger = Arc::clone(&self.0);
-        let turn = Turn::isolated(input.name, input.revision, input.prompt, pass);
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = stopped => return,
-                result = chat::answer(path, turn) => result,
+                result = async {
+                    if let Some((_, due)) = schedule {
+                        tokio::time::sleep_until(due).await;
+                        {
+                            let mut state = ledger.lock().map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+                            let active = state.items.iter().filter(|job| job.state == "running").count();
+                            let job = state.items.iter_mut().find(|job| job.id == id && job.state == "scheduled")
+                                .context("Schedule no longer active.")?;
+                            ensure!(active < MAX_ACTIVE, "Two tasks were already running at this scheduled time.");
+                            job.state = "running";
+                        }
+                    }
+                    let pass = if needs_unattended_unlock {
+                        tokio::task::spawn_blocking(|| lauren::vault::passphrase(false))
+                            .await?.context("Cannot read the portal's unattended vault unlock file.")?
+                    } else { pass };
+                    let turn = Turn::isolated(input.name, input.revision, input.prompt, pass);
+                    chat::answer(path, turn).await
+                } => result,
             };
             if let Ok(mut state) = ledger.lock() {
                 state.stops.remove(&id);
                 let Some(job) = state
                     .items
                     .iter_mut()
-                    .find(|job| job.id == id && job.state == "running")
+                    .find(|job| job.id == id && matches!(job.state, "running" | "scheduled"))
                 else {
                     return;
                 };
