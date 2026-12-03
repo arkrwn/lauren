@@ -43,6 +43,10 @@ working directory for persistent settings and state. The
 masked credentials, key rotation, and vault unlock-file recovery. You can
 install a previously published build from [GitHub Releases](https://github.com/arkrwn/lauren/releases).
 
+Run `lauren doctor [settings.toml]` for local diagnostics. The command
+checks credentials, receipt files, and the saved WhatsApp pairing without
+contacting chat services. Stop the daemon before checking a WhatsApp snapshot.
+
 ## Features
 
 | Area | What Lauren supports |

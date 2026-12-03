@@ -404,7 +404,7 @@ async fn api_ok(response: reqwest::Response) -> Result<Value> {
     Ok(doc)
 }
 
-fn telegram_token(profile: &str, cfg: &Telegram) -> Result<String> {
+pub(crate) fn telegram_token(profile: &str, cfg: &Telegram) -> Result<String> {
     let token = credential(profile, &cfg.token_env)?;
     let (id, tail) = token
         .split_once(':')

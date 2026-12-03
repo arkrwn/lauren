@@ -1,5 +1,6 @@
 mod actions;
 mod daemon;
+mod doctor;
 mod profile_state;
 mod reconnect;
 #[cfg(feature = "tui")]
@@ -244,6 +245,7 @@ async fn main() -> Result<()> {
             opts.open(&path)?.write_all(EXAMPLE.as_bytes())?;
             println!("Wrote {}", path.display());
         }
+        "doctor" => doctor::run(&path)?,
         "check" => {
             Config::load(&path)?;
             println!("Settings valid.");
@@ -262,7 +264,7 @@ async fn main() -> Result<()> {
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
             println!(
-                "lauren <init|check|profiles|edit|tui|setup|run|ask|vault|state|whatsapp-pair|version> [settings.toml]"
+                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|vault|state|whatsapp-pair|version> [settings.toml]"
             )
         }
         _ => bail!("unknown command; run lauren help"),
