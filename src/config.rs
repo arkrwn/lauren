@@ -112,6 +112,8 @@ pub struct Profile {
     pub permissions: Permissions,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skill_files: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_skills: BTreeSet<String>,
     #[serde(skip)]
     pub loaded_skills: BTreeMap<String, String>,
 }
@@ -171,6 +173,7 @@ impl Profile {
         self.skills
             .iter()
             .chain(&self.loaded_skills)
+            .filter(|(name, _)| !self.disabled_skills.contains(*name))
             .map(|(name, instructions)| (name.as_str(), instructions.as_str()))
     }
 }
@@ -575,6 +578,12 @@ impl Config {
                     "{name}: invalid skill file configuration"
                 );
             }
+            ensure!(
+                p.disabled_skills
+                    .iter()
+                    .all(|name| p.skills.contains_key(name) || p.skill_files.contains_key(name)),
+                "{name}: disabled skill not in the profile library"
+            );
             for (skill, instructions) in &p.skills {
                 ensure!(
                     capability_name(skill)

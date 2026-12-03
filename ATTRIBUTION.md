@@ -16,8 +16,18 @@ dependency graph for the macOS and glibc Linux release targets.
 | WhatsApp client and workspace crates | Linked-device transport, SQLite backend, and inbound durability hook | [Version 0.8.0 at `f326af669b36263a23ecbf682ab64580098b1faa`](https://github.com/oxidezap/whatsapp-rust/tree/f326af669b36263a23ecbf682ab64580098b1faa) | [MIT](#whatsapp-linked-device-dependencies) |
 | SQLite | Bundled database engine | [SQLite 3.54.1 amalgamation](https://www.sqlite.org/src/info/555e07ef33f69a0957d24d8e555b702464a1) in `libsqlite3-sys` 0.40.0 | [Public domain](https://sqlite.org/copyright.html) |
 | Curve arithmetic | Included in the linked crypto component | Linked-device dependency stack above | [BSD-3-Clause](#curve-arithmetic) |
+| Onboarding reveal | Modified layout and staggered reveal CSS in `src/portal/style.css` | [Nod, `welcome.css` at `ff4ce8c`](https://github.com/n8n-io/nod/blob/ff4ce8cd29df51b9ef34553a3a534f1710696974/src/web/pages/onboarding/steps/welcome.css) | [Apache-2.0](LICENSE) |
 
 ## Full license notices
+
+### Onboarding reveal
+
+Nod. Copyright 2026 n8n GmbH.
+
+This product includes software developed at n8n GmbH (https://n8n.io/).
+
+The adapted CSS is distributed under [Apache-2.0](LICENSE). Only the design CSS
+identified above was adapted; no brand assets or speech components are included.
 
 ### Reconnect backoff
 

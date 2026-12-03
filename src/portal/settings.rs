@@ -2,8 +2,8 @@ use crate::settings_store as store;
 use anyhow::{Context, Result, bail, ensure};
 use lauren::{
     config::{
-        Config, FallbackSettings, Profile, Provider, Slack, SystemOne, Telegram, VaultSettings,
-        WhatsApp,
+        Config, FallbackSettings, Profile, Provider, Slack, SpeechSettings, SystemOne, Telegram,
+        VaultSettings, WhatsApp,
     },
     vault::Vault,
 };
@@ -190,6 +190,10 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
         let reference = match kind {
             "provider" => profile.api_key_env.as_deref(),
             "telegram" => profile.telegram.as_ref().map(|t| t.token_env.as_str()),
+            "speech" => profile
+                .speech
+                .as_ref()
+                .and_then(|s| s.api_key_env.as_deref()),
             "system-one" => profile
                 .hooks
                 .system_one
@@ -214,46 +218,157 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
         }
         .context("Save the credential reference in this profile first.")?
         .to_owned();
-        let storage = if let Some(existing) = cfg.vault_path(path) {
-            ensure!(
-                existing.is_file(),
-                "Configured vault file is missing. Recover it before saving."
-            );
-            existing
-        } else {
-            ensure!(
-                pass.as_str() == confirm.as_str(),
-                "Confirm the new vault passphrase."
-            );
-            let new = path.with_file_name("secrets.vault");
-            ensure!(
-                !new.exists(),
-                "An unreferenced vault already exists. Check the TOML before proceeding."
-            );
-            cfg.vault = Some(VaultSettings {
-                path: "secrets.vault".into(),
-            });
-            new
-        };
-        let migrating = !storage.exists();
-        Vault::update(&storage, pass.as_bytes(), |vault| {
-            if migrating {
-                for (other, profile) in &cfg.profiles {
-                    for key in store::credential_refs(profile) {
-                        if other == name && key == reference {
-                            continue;
-                        }
-                        // Unconfigured profiles have references but no secret to migrate.
-                        // Do not fall back to the host environment once a vault is enabled.
-                        if let Some(value) = store::environment_secret(key)? {
-                            vault.set(other, key, &value)?;
-                        }
+        save_vault_secret(path, cfg, name, &reference, &pass, &confirm, &secret)
+    })
+}
+fn save_vault_secret(
+    path: &Path,
+    cfg: &mut Config,
+    name: &str,
+    reference: &str,
+    pass: &str,
+    confirm: &str,
+    secret: &str,
+) -> Result<()> {
+    let storage = if let Some(existing) = cfg.vault_path(path) {
+        ensure!(
+            existing.is_file(),
+            "Configured vault file is missing. Recover it before saving."
+        );
+        existing
+    } else {
+        ensure!(pass == confirm, "Confirm the new vault passphrase.");
+        let new = path.with_file_name("secrets.vault");
+        ensure!(
+            !new.exists(),
+            "An unreferenced vault already exists. Check the TOML before proceeding."
+        );
+        cfg.vault = Some(VaultSettings {
+            path: "secrets.vault".into(),
+        });
+        new
+    };
+    let migrating = !storage.exists();
+    Vault::update(&storage, pass.as_bytes(), |vault| {
+        if migrating {
+            for (other, profile) in &cfg.profiles {
+                for key in store::credential_refs(profile) {
+                    if other == name && key == reference {
+                        continue;
+                    }
+                    // Unconfigured profiles have references but no secret to migrate.
+                    // Do not fall back to the host environment once a vault is enabled.
+                    if let Some(value) = store::environment_secret(key)? {
+                        vault.set(other, key, &value)?;
                     }
                 }
             }
-            vault.set(name, &reference, &secret)
-        })
+        }
+        vault.set(name, reference, secret)
     })
+}
+pub(super) fn preset_provider(name: &str) -> Result<Provider> {
+    use lauren::config::Protocol;
+    let (protocol, base) = match name {
+        "openrouter" => (Protocol::OpenaiCompatible, "https://openrouter.ai/api/v1"),
+        "openai" => (Protocol::OpenaiCompatible, "https://api.openai.com/v1"),
+        "anthropic" => (
+            Protocol::AnthropicCompatible,
+            "https://api.anthropic.com/v1",
+        ),
+        "deepseek" => (Protocol::OpenaiCompatible, "https://api.deepseek.com/v1"),
+        "groq" => (Protocol::OpenaiCompatible, "https://api.groq.com/openai/v1"),
+        "ollama" => (Protocol::OpenaiCompatible, "http://127.0.0.1:11434/v1"),
+        _ => bail!("Add a custom endpoint in Model settings first."),
+    };
+
+    Ok(Provider {
+        protocol,
+        base_url: base.into(),
+    })
+}
+fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
+    let secret = Zeroizing::new(optional_sensitive(body, "secret")?);
+    let pass = Zeroizing::new(optional_sensitive(body, "passphrase")?);
+    let confirm = Zeroizing::new(optional_sensitive(body, "confirm")?);
+    let n = name(body)?;
+    let rev = field(body, "revision")?;
+    let p = field(body, "provider")?;
+    ensure!(store::name_valid(p), "Choose a supported provider.");
+    let model = field(body, "model")?.trim();
+    ensure!(
+        !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control),
+        "Enter a model ID of up to 256 bytes."
+    );
+    let new_ref = if secret.is_empty() {
+        None
+    } else {
+        ensure!(
+            secret.len() <= 16_384 && !secret.chars().any(char::is_control),
+            "Invalid API key."
+        );
+        ensure!(
+            (12..=4096).contains(&pass.len()),
+            "Vault passphrase must be 12–4096 bytes."
+        );
+        let random = ring::rand::SystemRandom::new();
+        let mut bytes = [0_u8; 16];
+        ring::rand::SecureRandom::fill(&random, &mut bytes)
+            .map_err(|_| anyhow::anyhow!("Cannot generate a credential reference."))?;
+        Some(format!(
+            "LAUREN_WEB_{}",
+            bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+        ))
+    };
+    store::update(path, Some(rev), |cfg| {
+        if !cfg.providers.contains_key(p) {
+            let provider = preset_provider(p)?;
+            cfg.providers.insert(p.into(), provider);
+        }
+        let profile = cfg.profiles.get_mut(n).context("Unknown profile.")?;
+        let changed = profile.provider != p;
+        if secret.is_empty()
+            && !changed
+            && cfg.vault.is_none()
+            && let Some(key) = profile.api_key_env.as_deref()
+        {
+            ensure!(
+                store::environment_secret(key)?.is_some(),
+                "Enter an API key before opening chat."
+            );
+        }
+        if secret.is_empty() && changed {
+            ensure!(
+                p == "ollama" && cfg.providers[p].base_url == "http://127.0.0.1:11434/v1",
+                "Enter an API key when switching to this provider."
+            );
+            profile.api_key_env = None;
+        }
+        if let Some(ref reference) = new_ref {
+            profile.api_key_env = Some(reference.clone());
+        }
+        profile.provider = p.into();
+        profile.model = model.into();
+        if let Some(ref reference) = new_ref {
+            save_vault_secret(path, cfg, n, reference, &pass, &confirm, &secret)?;
+        }
+        Ok(())
+    })?;
+    Ok(json!({"message":"Model saved. Send a message to test the connection."}))
+}
+fn browser_chat_scope(path: &Path) -> String {
+    ring::digest::digest(&ring::digest::SHA256, path.as_os_str().as_encoded_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+fn optional_sensitive(body: &mut Value, key: &str) -> Result<String> {
+    match body[key].take() {
+        Value::Null => Ok(String::new()),
+        Value::String(value) => Ok(value),
+        _ => bail!("Invalid credential field."),
+    }
 }
 fn take_sensitive(body: &mut Value, key: &str) -> Result<String> {
     match body[key].take() {
@@ -371,15 +486,25 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
         }
         "/api/profiles" => {
             let (revision, cfg) = store::snapshot(path)?;
-            Ok(json!({"revision":revision, "profiles":profile_summary(&cfg)}))
+            Ok(
+                json!({"revision":revision, "profiles":profile_summary(&cfg), "browser_chat_scope":browser_chat_scope(path)}),
+            )
         }
         "/api/profile" => {
             let (revision, cfg) = store::snapshot(path)?;
             let p = cfg.profiles.get(name(&body)?).context("Unknown profile.")?;
+            // An authenticated client only receives the state, never the key.
+            let provider_key_missing = cfg.vault.is_none()
+                && p.api_key_env
+                    .as_deref()
+                    .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
-                "vault":cfg.vault.is_some(),"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
-                "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers}),
+                "vault":cfg.vault.is_some(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
+                "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,
+                "speech":p.speech,
+                "skill_library":p.skills.keys().chain(p.skill_files.keys()).map(|id|json!({"id":id,"enabled":!p.disabled_skills.contains(id),"editable":p.skills.contains_key(id)})).collect::<Vec<_>>(),
+                "browser_chat_scope": browser_chat_scope(path)}),
             )
         }
         "/api/save" => {
@@ -428,6 +553,76 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 json!({"message":"Profile created with separate persona, memory, knowledge and skills folders."}),
             )
         }
+        "/api/voice/config" => {
+            let n = name(&body)?.to_owned();
+            let speech: Option<SpeechSettings> = serde_json::from_value(body["speech"].take())
+                .map_err(|_| anyhow::anyhow!("Invalid speech settings."))?;
+            store::update(path, Some(field(&body, "revision")?), |cfg| {
+                let p = cfg.profiles.get_mut(&n).context("Unknown profile.")?;
+                if let (Some(old), Some(new)) = (&p.speech, &speech) {
+                    ensure!(
+                        old.base_url == new.base_url
+                            || new.api_key_env.is_none()
+                            || old.api_key_env != new.api_key_env,
+                        "A new speech endpoint needs a different credential reference."
+                    );
+                }
+                p.speech = speech;
+                Ok(())
+            })?;
+            Ok(json!({"message":"Voice settings saved."}))
+        }
+        "/api/skills" => {
+            let n = name(&body)?;
+            let id = field(&body, "id")?.trim();
+            ensure!(
+                store::name_valid(id),
+                "Use letters, digits, underscores or hyphens for the skill name."
+            );
+            store::update(path, Some(field(&body, "revision")?), |cfg| {
+                let p = cfg.profiles.get_mut(n).context("Unknown profile.")?;
+                match field(&body, "action")? {
+                    "save" => {
+                        let text = field(&body, "instructions")?.trim();
+                        ensure!(
+                            !text.is_empty() && text.len() <= 4096,
+                            "Enter up to 4096 bytes of skill instructions."
+                        );
+                        ensure!(
+                            !p.skill_files.contains_key(id),
+                            "Edit file-backed instructions on disk."
+                        );
+                        if p.skills.insert(id.into(), text.into()).is_none() {
+                            p.disabled_skills.insert(id.into());
+                        }
+                    }
+                    "enable" | "disable" => {
+                        ensure!(
+                            p.skills.contains_key(id) || p.skill_files.contains_key(id),
+                            "Unknown skill."
+                        );
+                        if field(&body, "action")? == "enable" {
+                            p.disabled_skills.remove(id);
+                        } else {
+                            p.disabled_skills.insert(id.into());
+                        }
+                    }
+                    "remove" => {
+                        ensure!(
+                            p.skills.remove(id).is_some(),
+                            "This skill cannot be removed from the portal."
+                        );
+                        p.disabled_skills.remove(id);
+                    }
+                    _ => bail!("Invalid skill action."),
+                }
+                Ok(())
+            })?;
+            Ok(
+                json!({"message":"Skill settings saved. Restart a running messaging gateway to apply changes."}),
+            )
+        }
+        "/api/setup/model" => setup_model(path, &mut body),
         "/api/secret" => {
             apply_vault(path, &mut body)?;
             Ok(

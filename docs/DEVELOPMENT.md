@@ -31,7 +31,11 @@ test environment (not the operator's browser profile). Run
 `node tests/portal_browser.cjs target/debug/lauren` with Playwright resolvable
 through `NODE_PATH`; set `LAUREN_TEST_CHROMIUM` to a test Chromium executable if
 needed. It uses synthetic credentials and blocks browsing outside the fixture
-portal.
+portal. The suite verifies the automatic onboarding guide, provider
+catalog and encrypted credentials, a real incremental response, opt-in reload
+recovery, profile-scoped skills, and a WAV/virtual-microphone Live Mode turn.
+Use `LAUREN_TEST_SCREENSHOTS` for optional screenshots. No fixture contacts
+live chat accounts or a hardware microphone.
 
 ## Owner acceptance
 

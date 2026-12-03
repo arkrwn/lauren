@@ -7,10 +7,10 @@ mod settings;
 mod tls;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response, StatusCode,
-    body::{Bytes, Incoming},
+    body::{Bytes, Frame, Incoming},
     server::conn::http1,
     service::service_fn,
 };
@@ -33,6 +33,7 @@ struct App {
     pairing: pairing::Pairing,
     gateway: gateway::Gateway,
     jobs: jobs::Jobs,
+    offer_setup: bool,
 }
 pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Result<()> {
     let mut port = PORT;
@@ -62,6 +63,7 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             _ => bail!("unknown option; run lauren portal --help"),
         }
     }
+    let offer_setup = setup && file.is_none();
     let file = match file {
         Some(file) => file,
         None if setup => {
@@ -115,6 +117,7 @@ SHA-256: {}",
         pairing: Default::default(),
         gateway: Default::default(),
         jobs: Default::default(),
+        offer_setup,
     });
     println!("{}/#{}", app.origin, token.as_str());
     std::io::stdout().flush()?;
@@ -165,8 +168,13 @@ fn token(random: &SystemRandom) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("random generator unavailable"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-type Reply = Response<Full<Bytes>>;
+type Reply = Response<UnsyncBoxBody<Bytes, std::convert::Infallible>>;
 fn respond(code: StatusCode, mime: &'static str, content: impl Into<Bytes>) -> Reply {
+    response_headers(code, mime)
+        .body(Full::new(content.into()).boxed_unsync())
+        .expect("static response headers")
+}
+fn response_headers(code: StatusCode, mime: &'static str) -> hyper::http::response::Builder {
     Response::builder().status(code)
         .header("Content-Type", mime)
         .header("Cache-Control", "no-store")
@@ -174,8 +182,33 @@ fn respond(code: StatusCode, mime: &'static str, content: impl Into<Bytes>) -> R
         .header("X-Frame-Options", "DENY")
         .header("Referrer-Policy", "no-referrer")
         .header("Cross-Origin-Resource-Policy", "same-origin")
-        .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-        .body(Full::new(content.into())).expect("static response headers")
+        .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+}
+fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
+    use tokio::sync::mpsc;
+    let (sender, receiver) = mpsc::channel::<Bytes>(256);
+    tokio::spawn(async move {
+        let events = sender.clone();
+        let result = tokio::select! {
+            result = chat::run(path, turn, Some(move |content: &str| {
+                events.try_send(Bytes::from(format!("{}\n", json!({"delta":content}))))
+                    .map_err(|_| anyhow::anyhow!("Browser stream cannot keep up."))?;
+                Ok(())
+            })) => result,
+            _ = sender.closed() => return,
+        };
+        let event = match result {
+            Ok(_) => json!({"done":true}),
+            Err(error) => json!({"error":error.to_string()}),
+        };
+        let _ = sender.send(Bytes::from(format!("{event}\n"))).await;
+    });
+    let stream = futures_util::stream::unfold(receiver, |mut rx| async move {
+        rx.recv().await.map(|next| (Ok(Frame::data(next)), rx))
+    });
+    response_headers(StatusCode::OK, "application/x-ndjson; charset=utf-8")
+        .body(StreamBody::new(stream).boxed_unsync())
+        .expect("static response headers")
 }
 fn data(code: StatusCode, v: Value) -> Reply {
     respond(code, "application/json", v.to_string())
@@ -207,6 +240,16 @@ impl App {
                     "text/css; charset=utf-8",
                     include_str!("style.css"),
                 ),
+                "/voice-ui.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("voice-ui.js"),
+                ),
+                "/voice-worklet.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("voice-worklet.js"),
+                ),
                 "/app.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -232,9 +275,14 @@ impl App {
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "JSON is required.");
         }
         let route = req.uri().path().to_owned();
+        let voice_upload = route == "/api/voice/transcribe";
         let Ok(Ok(body)) = tokio::time::timeout(
-            Duration::from_secs(4),
-            Limited::new(req.into_body(), 65536).collect(),
+            Duration::from_secs(if voice_upload { 8 } else { 4 }),
+            Limited::new(
+                req.into_body(),
+                if voice_upload { 3_000_000 } else { 65536 },
+            )
+            .collect(),
         )
         .await
         else {
@@ -246,6 +294,25 @@ impl App {
         let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid request.");
         };
+        if matches!(&*route, "/api/voice/transcribe" | "/api/voice/speak") {
+            use crate::voice::{PortalSpeechReply, portal_speech};
+            return match portal_speech(self.path.clone(), voice_upload, body).await {
+                Ok(PortalSpeechReply::Transcript(text)) => {
+                    data(StatusCode::OK, json!({"text":text}))
+                }
+                Ok(PortalSpeechReply::Audio(bytes)) => respond(StatusCode::OK, "audio/wav", bytes),
+                Err(error_value) if error_value.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &error_value.to_string())
+                }
+                Err(error_value) => error(StatusCode::BAD_REQUEST, &error_value.to_string()),
+            };
+        }
+        if route == "/api/chat/stream" {
+            return match serde_json::from_value(body) {
+                Ok(turn) => streaming_reply(self.path.clone(), turn),
+                Err(_) => error(StatusCode::BAD_REQUEST, "Invalid chat request."),
+            };
+        }
         if matches!(
             route.as_str(),
             "/api/chat"
@@ -284,6 +351,18 @@ impl App {
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
         }
+        if route == "/api/setup/models" {
+            let Ok(request) = serde_json::from_value(body) else {
+                return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");
+            };
+            return match models::preview(self.path.clone(), request).await {
+                Ok(models) => data(StatusCode::OK, json!({"models":models})),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
         if route == "/api/models" {
             let Ok(request) = serde_json::from_value(body) else {
                 return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");
@@ -300,9 +379,19 @@ impl App {
             return self.pairing.handle(&route, &self.path, &body).await;
         }
         let file = self.path.clone();
+        let offer_setup = self.offer_setup && route == "/api/profiles";
         match tokio::task::spawn_blocking(move || settings::dispatch(&route, &file, body)).await {
             Ok(result) => match result {
-                Ok(v) => data(StatusCode::OK, v),
+                Ok(mut v) => {
+                    if offer_setup {
+                        // The installer already seeds this exact configuration before setup.
+                        // Compare the current revision, so a configured profile is not interrupted.
+                        let starter =
+                            settings_store::revision(include_str!("../../starter/lauren.toml"));
+                        v["offer_setup"] = json!(v["revision"].as_str() == Some(&starter));
+                    }
+                    data(StatusCode::OK, v)
+                }
                 Err(e) if e.is::<settings_store::Stale>() => {
                     error(StatusCode::CONFLICT, &e.to_string())
                 }
