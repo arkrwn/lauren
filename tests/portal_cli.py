@@ -142,6 +142,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert [(e["kind"], e["text"]) for e in refs if e["kind"] == "knowledge"] == [("knowledge","Orchid guide v2.")]
             assert draft in [e["text"] for e in refs]
             assert call("references", {"name":"work"})["records"] == []
+            for i in range(12):
+                call("references/save", profile_payload(kind="daily",text=f"Pagination fixture note {i:02d}."))
+            first = call("references", {"name":"personal","page":1,"kind":"daily","query":"pagination fixture"})
+            assert (first["page"], first["page_size"], first["total"], len(first["records"])) == (1,10,12,10)
+            assert first["records"][0]["text"] == "Pagination fixture note 11."
+            second = call("references", {"name":"personal","page":2,"kind":"daily","query":"pagination fixture"})
+            assert [r["text"] for r in second["records"]] == ["Pagination fixture note 01.","Pagination fixture note 00."]
+            assert call("references", {"name":"work","page":1,"kind":"daily"})["total"] == 0
+            call("references", {"name":"personal","page":0}, want=400)
+            call("references", {"name":"personal","kind":"unknown"}, want=400)
             assert not requests
             call("provider", {"name":"dashboard","revision":current["revision"],"provider":{
                 "protocol":"openai_compatible","base_url":fixture_url + "/v1"}})

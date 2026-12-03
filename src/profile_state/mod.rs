@@ -384,10 +384,39 @@ pub(crate) struct OwnerRecord {
     text: String,
 }
 
-pub(crate) fn owner_records(settings: &Path, profile: &str) -> Result<Vec<OwnerRecord>> {
+#[derive(Serialize)]
+pub(crate) struct OwnerPage {
+    records: Vec<OwnerRecord>,
+    page: usize,
+    page_size: usize,
+    total: usize,
+}
+pub(crate) fn owner_records(
+    settings: &Path,
+    profile: &str,
+    page: u64,
+    kind: &str,
+    query: &str,
+) -> Result<OwnerPage> {
+    const PAGE_SIZE: usize = 10;
+    ensure!(
+        (1..=(MAX_ENTRIES as u64)).contains(&page),
+        "Invalid reference page."
+    );
+    ensure!(
+        matches!(kind, "" | "work" | "daily" | "curated" | "knowledge"),
+        "Unknown reference filter."
+    );
+    ensure!(query.len() <= 256, "Search is too long.");
+    let empty = OwnerPage {
+        records: Vec::new(),
+        page: 1,
+        page_size: PAGE_SIZE,
+        total: 0,
+    };
     let scope = Scope::new(TERMINAL_ACTOR, TERMINAL_CONVERSATION)?;
     let Some(store) = Store::existing(settings, profile)? else {
-        return Ok(Vec::new());
+        return Ok(empty);
     };
     let data = store.load(storage::now()?)?;
     let mut records: Vec<_> = data
@@ -427,8 +456,28 @@ pub(crate) fn owner_records(settings: &Path, profile: &str) -> Result<Vec<OwnerR
         }
     }
     records.sort_unstable_by_key(|r| std::cmp::Reverse(r.id));
-    records.truncate(40);
-    Ok(records)
+    let query = query.trim().to_lowercase();
+    records.retain(|r| {
+        (kind.is_empty() || kind == r.kind)
+            && (query.is_empty()
+                || r.text.to_lowercase().contains(&query)
+                || r.key
+                    .as_ref()
+                    .is_some_and(|k| k.to_lowercase().contains(&query)))
+    });
+    let total = records.len();
+    let page = (page as usize).min(total.div_ceil(PAGE_SIZE).max(1));
+    let records = records
+        .into_iter()
+        .skip((page - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .collect();
+    Ok(OwnerPage {
+        records,
+        page,
+        page_size: PAGE_SIZE,
+        total,
+    })
 }
 
 pub(crate) fn put_owner_record(

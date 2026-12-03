@@ -1,15 +1,33 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const fragment = location.hash.slice(1);
-if (/^[a-f0-9]{64}$/.test(fragment)) {
-  sessionStorage.setItem("laurenPortal", fragment);
-  history.replaceState(null, "", "/");
+const freshToken = /^[a-f0-9]{64}$/.test(fragment) ? fragment : null;
+let token = freshToken;
+try {
+  if (freshToken) sessionStorage.setItem("laurenPortal", freshToken);
+  else token = sessionStorage.getItem("laurenPortal");
+} catch { /* The initial token still works when browser storage is unavailable. */ }
+if (freshToken) history.replaceState(null, "", "/");
+const pages = {
+  overview:["Workspace","Overview","Set up your profile, then test it before connecting a messaging platform."],
+  chat:["Workspace","Chat","Talk to your selected profile locally."],
+  memory:["Workspace","Memory & knowledge","Manage the local references this profile can use in chat."],
+  model:["Configuration","Model","Choose a provider, a primary model, and optional fallbacks."],
+  persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
+  vault:["Configuration","Vault","Save encrypted provider and messaging credentials."],
+  channels:["Operations","Channels","Configure the platforms and people that may reach this profile."],
+  gateway:["Operations","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
+  advanced:["Operations","Tools & handoff","See configured tools and control which profiles may receive handoffs."]
+};
+function routeFromHash() {
+  const value = location.hash.slice(1);
+  return Object.hasOwn(pages,value) ? value : "overview";
 }
-const token = sessionStorage.getItem("laurenPortal");
-let selected = "", revision = "", panel = "model", providers = {}, timer = null, qrUrl = "", dirty = false;
+let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let historyPairs = [], chatEpoch = 0, referenceEpoch = 0, activeVault = false;
+let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
@@ -43,8 +61,19 @@ function showPanel(view) {
   panel = view;
   if (view !== "chat") $("chat-form").elements.passphrase.value = "";
   if (view !== "gateway") $("gateway-form").elements.passphrase.value = "";
+  if (view !== "vault") $("secret").reset();
+  const [group,title,description] = pages[view];
+  $("page-group").textContent = group;
+  $("page-title").textContent = title;
+  $("page-description").textContent = description;
+  $("breadcrumb").textContent = title;
+  $("mobile-current").textContent = title;
+  document.title = title + " · Lauren";
   for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
-  for (const button of $("sections").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.panel === view));
+  for (const button of $("sections").querySelectorAll("button[data-panel]")) {
+    if (button.dataset.panel === view) button.setAttribute("aria-current","page");
+    else button.removeAttribute("aria-current");
+  }
   $("save").hidden = !["model","persona","channels","advanced"].includes(view);
   $("provider-section").hidden = view !== "model";
   renderPairing();
@@ -60,10 +89,12 @@ async function list(preferred) {
   revision = result.revision;
   $("profiles").replaceChildren();
   $("create").hidden = false;
+  $("create-panel").hidden = false;
   for (const item of result.profiles) {
     const button = document.createElement("button");
     button.textContent = item.name;
     button.dataset.name = item.name;
+    button.title = item.name;
     button.onclick = () => {
       if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
       openProfile(item.name).catch(e => status(e.message, true));
@@ -82,6 +113,12 @@ async function openProfile(name) {
     $("reference-key").hidden = true;
     $("reference-list").replaceChildren();
     $("gateway-form").reset();
+    $("secret").reset();
+    $("reference-filter").reset();
+    $("reference-create").open = false;
+    referenceFilter = {query:"",kind:""};
+    referencePage = 1;
+    showPlatform("telegram");
   }
   if (selected !== name || revision !== result.revision) resetChat();
   selected = name;
@@ -110,14 +147,23 @@ async function openProfile(name) {
     else element.value = value;
   }
   $("title").textContent = name;
+  $("active-profile").hidden = false;
+  $("welcome").textContent = name === "personal" ? "Your personal workspace" : name;
+  $("overview-model").textContent = result.settings.model;
+  $("overview-provider").textContent = result.settings.provider;
+  $("overview-vault").textContent = result.vault ? "Configured" : "Not configured";
+  $("overview-channels").textContent = ["telegram","slack","whatsapp"].filter(c => result.settings[c])
+    .map(c => ({telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"})[c]).join(", ") || "None";
   $("confirm").hidden = result.vault;
   $("vault").hidden = true;
   renderFallback(result.fallback);
   $("tools-info").textContent = "MCP: " + (result.mcp.join(", ") || "None") + " · Skills: " + (result.skills.join(", ") || "None");
   for (const button of $("profiles").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.name === name));
   $("sections").hidden = false;
+  $("mobile-menu").hidden = false;
   profile.hidden = false;
   dirty = false;
+  updateDirty();
   updateProviderNote();
   showPanel(panel);
   status("");
@@ -133,14 +179,63 @@ function action(form, handler) {
     finally { button.disabled = false; }
   });
 }
-$("sections").onclick = event => {
-  const view = event.target.dataset.panel;
-  if (view) showPanel(view);
+function navigate(view, updateUrl = true) {
+  if (!selected || !Object.hasOwn(pages,view)) return;
+  if (updateUrl && view !== panel) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
+  showPanel(view);
+  $("main").focus({preventScroll:true});
+  window.scrollTo(0,0);
+  mobileMenu(false);
+}
+function mobileMenu(open) {
+  $("mobile-menu").setAttribute("aria-expanded",String(open));
+  $("sections").classList.toggle("is-open",open);
+}
+$("mobile-menu").onclick = () => mobileMenu($("mobile-menu").getAttribute("aria-expanded") !== "true");
+$("sections").addEventListener("keydown", event => {
+  if (event.key === "Escape" && $("mobile-menu").getAttribute("aria-expanded") === "true") {
+    mobileMenu(false);
+    $("mobile-menu").focus();
+  }
+});
+document.addEventListener("click", event => {
+  const target = event.target.closest("[data-panel]");
+  if (!target || !selected) return;
+  event.preventDefault();
+  navigate(target.dataset.panel);
+});
+document.querySelector(".skip-link").onclick = event => {
+  event.preventDefault();
+  $("main").focus();
+};
+window.addEventListener("popstate", () => navigate(routeFromHash(),false));
+function showPlatform(name) {
+  platform = name;
+  for (const button of $("channel-tabs").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.channel === name));
+  }
+  for (const fieldset of document.querySelectorAll("[data-platform]")) fieldset.hidden = fieldset.dataset.platform !== name;
+  renderPairing();
+}
+$("channel-tabs").onclick = event => {
+  const name = event.target.closest("[data-channel]")?.dataset.channel;
+  if (name) showPlatform(name);
+};
+function updateDirty() {
+  const pending = dirty || fallbackDirty;
+  $("save").dataset.dirty = String(pending);
+  $("change-state").textContent = fallbackDirty ? "Unsaved fallback changes" : (dirty ? "Unsaved profile changes" : "No unsaved changes");
+  $("discard").hidden = !pending;
+}
+$("discard").onclick = () => {
+  if ((dirty || fallbackDirty) && confirm("Discard unsaved profile and fallback changes?"))
+    openProfile(selected).catch(error => status(error.message,true));
 };
 profile.addEventListener("input", event => {
-  if (event.target.closest("#fallback-edit")) { fallbackDirty = true; return; }
+  if (event.target.closest("#fallback-edit")) { fallbackDirty = true; updateDirty(); return; }
   if (event.target.closest("#catalog")) return;
   dirty = true;
+  updateDirty();
   updateProviderNote();
 });
 action(profile, async () => {
@@ -161,6 +256,7 @@ action($("create"), async () => {
   const name = $("create").elements.namedItem("name").value.trim();
   const result = await api("create",{name, revision});
   $("create").reset();
+  $("create-panel").open = false;
   await list(name);
   status(result.message);
 });
@@ -218,7 +314,7 @@ function fallbackRow(route = {}) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.textContent = "Remove fallback";
-  remove.onclick = () => { row.remove(); fallbackDirty = true; fallbackLimits(); };
+  remove.onclick = () => { row.remove(); fallbackDirty = true; fallbackLimits(); updateDirty(); };
   row.append(remove);
   $("fallback-rows").append(row);
   fallbackLimits();
@@ -233,7 +329,7 @@ function renderFallback(fallback) {
   fallbackLimits();
 }
 $("fallback-mode").onchange = fallbackLimits;
-$("fallback-add").onclick = () => { fallbackRow(); fallbackDirty = true; };
+$("fallback-add").onclick = () => { fallbackRow(); fallbackDirty = true; updateDirty(); };
 $("fallback-save").onclick = async () => {
   const button = $("fallback-save"), message = $("fallback-status");
   const name = selected, loaded = revision;
@@ -254,6 +350,7 @@ $("fallback-save").onclick = async () => {
       // outside editor saved later, the next write will still be rejected.
       revision = result.revision;
       fallbackDirty = false;
+      updateDirty();
       message.textContent = result.message;
     }
   } catch(error) {
@@ -297,10 +394,11 @@ $("catalog-model").onchange = event => {
   if (!event.target.value || profile.elements.provider.value !== loadedProvider) return;
   profile.elements.model.value = event.target.value;
   dirty = true;
+  updateDirty();
   $("catalog-status").textContent = "Model selected. Save the profile to use it.";
 };
 function pairingVisible(attempt) {
-  return attempt && selected === attempt.name && panel === "channels";
+  return attempt && selected === attempt.name && panel === "channels" && platform === "whatsapp";
 }
 function renderPairing() {
   const visible = pairingVisible(pairing);
@@ -386,6 +484,7 @@ function resetChat() {
   chatEpoch++;
   historyPairs = [];
   $("chat-lines").replaceChildren();
+  $("chat-empty").hidden = false;
   $("chat-status").textContent = "";
   $("chat-form").reset();
 }
@@ -393,6 +492,7 @@ function appendRecord(list, title, value) {
   const row = document.createElement("li");
   const label = document.createElement("strong");
   const body = document.createElement("p");
+  row.dataset.role = title;
   label.textContent = title;
   body.textContent = value;
   row.append(label, body);
@@ -415,6 +515,7 @@ action($("chat-form"), async () => {
   try {
     const result = await api("chat", body, AbortSignal.timeout(72000));
     if (epoch !== chatEpoch || name !== selected) return;
+    $("chat-empty").hidden = true;
     appendRecord($("chat-lines"),"You",prompt);
     appendRecord($("chat-lines"),"Lauren",result.reply);
     $("chat-lines").lastChild.scrollIntoView({block:"nearest"});
@@ -425,23 +526,42 @@ action($("chat-form"), async () => {
     if (epoch === chatEpoch && name === selected) $("chat-status").textContent = error.message;
   }
 });
-async function refreshReferences() {
+async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;
   $("reference-list").replaceChildren();
+  $("reference-prev").disabled = true;
+  $("reference-next").disabled = true;
+  $("reference-total").textContent = "";
   $("reference-status").textContent = "Loading profile references…";
   try {
-    const result = await api("references", {name});
+    const result = await api("references", {name, page, ...referenceFilter});
     if (name !== selected || epoch !== referenceEpoch) return;
+    referencePage = result.page;
+    const pages = Math.max(1,Math.ceil(result.total/result.page_size));
+    const start = (result.page-1)*result.page_size+1;
+    $("reference-total").textContent = result.total ? start + "–" + (start+result.records.length-1) + " of " + result.total + " records" : "";
+    $("reference-page").textContent = "Page " + result.page + " of " + pages;
+    $("reference-prev").disabled = result.page === 1;
+    $("reference-next").disabled = result.page === pages;
+    $("reference-pages").hidden = pages === 1;
     for (const item of result.records) {
       const title = item.kind === "knowledge"
         ? item.key + " · v" + item.version : item.kind + " memory #" + item.id;
       appendRecord($("reference-list"),title,item.text);
     }
-    $("reference-status").textContent = result.records.length ? "" : "No local-owner records yet.";
+    $("reference-status").textContent = result.total ? "" :
+      (referenceFilter.query || referenceFilter.kind ? "No references match this filter." : "No local-owner records yet. Add a reference above.");
   } catch(error) {
     if (name === selected && epoch === referenceEpoch) $("reference-status").textContent = error.message;
   }
 }
+$("reference-filter").onsubmit = event => {
+  event.preventDefault();
+  referenceFilter = Object.fromEntries(new FormData(event.currentTarget));
+  refreshReferences(1);
+};
+$("reference-prev").onclick = () => { if (referencePage > 1) refreshReferences(referencePage - 1); };
+$("reference-next").onclick = () => refreshReferences(referencePage + 1);
 const referencesForm = $("references-form");
 referencesForm.elements.kind.onchange = () => {
   $("reference-key").hidden = referencesForm.elements.kind.value !== "knowledge";
@@ -453,7 +573,9 @@ action(referencesForm, async () => {
     const result = await api("references/save", {name,revision,...fields});
     if (name !== selected) return;
     referencesForm.elements.text.value = "";
-    await refreshReferences();
+    $("reference-filter").reset();
+    referenceFilter = {query:"",kind:""};
+    await refreshReferences(1);
     if (name === selected) $("reference-status").textContent = result.message;
   } catch(error) {
     if (name === selected) $("reference-status").textContent = error.message;
@@ -480,8 +602,16 @@ async function gatewayAction(command) {
       form.elements.passphrase.value = "";
     }
     const result = await api("gateway",payload,AbortSignal.timeout(30000));
+    $("gateway-state").textContent = result.state[0].toUpperCase() + result.state.slice(1);
+    $("gateway-state").dataset.state = result.state;
     message.textContent = result.message;
-  } catch(error) { message.textContent = error.message; }
+  } catch(error) {
+    if (command === "status") {
+      $("gateway-state").textContent = "Unknown";
+      $("gateway-state").dataset.state = "unknown";
+    }
+    message.textContent = error.message;
+  }
   finally {
     controls.forEach(b => b.disabled = false);
     gatewayBusy = false;
