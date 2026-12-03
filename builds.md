@@ -19,25 +19,44 @@ Ship `v0.1.0` as the first complete candidate ready for Arie Kurniawan to test e
 - **Local validation:** run fmt, strict Clippy, locked tests, headless build, streaming/TUI, installer and package fixtures. Do not add, enable, dispatch, or require a GitHub Actions workflow unless Arie explicitly asks for that run in the future. Record the checked SHA, platform, actual results and gaps. Release and deploy only after Arie approves.
 - **Safe testing:** use local fixtures and synthetic credentials by default. Do not deploy, contact real bots, use real credentials, or broaden access without approval. Keep secrets out of settings files, PRs, logs, artifacts and model context. Separate test-bot account acceptance from mocked transport tests. Record exact SHA, test result and remaining limitations for every handoff.
 
-## 4. What exists and where
+## 4. Linux candidate
 
-| Area | Current state |
+| Item | Result |
 | --- | --- |
-| Published release | [v0.0.3](https://github.com/arkrwn/lauren/releases/tag/v0.0.3) is the latest published build. The current source manifest is 0.0.6; no newer release was published for this handoff. |
-| Baseline | Ratatui setup and admin CLI, custom-provider settings, encrypted vault, CLI text/JSONL streaming, Slack threaded replies, Telegram direct replies, and checksum-verifiable packaging. |
-| Telegram | 429/409/network backoff, bounded and ordered updates, durable bot-scoped receipts, stale polling offset reset, and no blind resend. |
-| Slack | A streamed preview is updated/deleted only with a confirmed channel and message timestamp. Ambiguous delivery does not trigger a second post. Startup rejects reuse of identical Slack app/bot token values across profiles without exposing credentials. Distinct tokens for one app are not detected by token equality. |
-| Verification | The integrated source was checked on cloud Linux with 31 Rust tests, strict Clippy, headless build, stream/TUI smoke tests, and installer/package fixtures. macOS and real-account E2E still need independent verification. |
+| GitHub main verified before changes | `e994df9737072c28813bf4f9e421dee3eff9a8a5` |
+| Linux candidate source on local main | `d5152b44edbb2b31b3faac4afbe12735119f76c8` |
+| Ratatui fixture rerun | `33d542582ddc06f1a5e9d8f8e7a419cd2a190f03` adds the catalog fixture wait adjustment. The runtime source matches the Linux package. |
+| Package version | `0.0.6` development candidate |
+| Toolchain | Rust 1.95.0, Debian 13, Linux x86_64, glibc 2.39 or newer |
+| Install, build and validation | See the gates below and the [readiness checklist](docs/V0.1.0-READINESS.md). |
+| Owner testing | Dedicated Slack, Telegram and WhatsApp account results and native macOS validation are pending. |
+| Release status | Local development candidate. Owner sign-off is required for publication. |
 
-The Telegram receipt map provides bounded at-most-once local dispatch on one host, not exactly-once delivery. A crash after claiming an update can leave a turn unanswered. No release above `v0.0.3` and no real Slack, Telegram or WhatsApp acceptance are claimed at this snapshot.
+## 5. Changes and test evidence
 
-## 5. What's left and what to do next
+The Linux gate passed formatting, strict Clippy, 49 locked Rust tests, debug
+and native release builds with and without the TUI, and both streaming and Ratatui smokes. The installer
+fixture exercised both architectures for Linux/Darwin archive selection,
+missing checksum rejection and mismatch rejection with the installed binary
+preserved. The package fixture compared repeated archives byte for byte.
+The extracted Linux binary reported `lauren 0.0.6` and passed the streaming
+and Ratatui smokes. The archive contained `LICENSE` and `ATTRIBUTION.md`.
 
-1. **Verify the starting point.** Read this file and the readiness checklist, run the local gate on the exact checkout, and track outstanding macOS and real-account verification. Do not reimplement the Telegram or Slack fixes already present.
-2. **Finish onboarding and providers.** Ratatui must support fresh profile setup, model discovery and manual fallback for custom endpoints, secret rotation, reopening settings, and startup without hand-editing TOML. Test provider errors, retries, cancellation and CLI text/JSONL streaming; ensure errors redact sensitive data. Validate signed or checksum-verified packages and documented local install/rollback on Linux and macOS.
-3. **Finish chat reliability and profile isolation.** Add persistent Slack event dedup, bounded reconnect/shutdown, and profile separation for credentials, queues and conversation state. Verify Slack thread replies and direct Telegram replies with authorized test bots; verify unallowlisted users cannot trigger a turn. Build WhatsApp pairing/reconnect using a dedicated test number: owner manual outbound cancels a pending five-minute reply before any model call; distinguish bot echoes, preserve the timer across restart, and allow prompt follow-ups only during the active reply window. Never test on real chats without approval.
-4. **Implement sessions and explicit approval.** New chat starts a clean session; prior history only on explicit, authorized request. Per-profile pre/post hooks cannot override permission decisions. Add explicit manager/user/tool/MCP/integration roles and deny side effects, terminal/system access and external calls by default. Require scoped manager approval, audit actions and protect trust boundaries from untrusted chat text.
-5. **Implement memory, knowledge and reviewed learning.** Use profile-bound short work state, daily state and curated persistent memory with separate indexed knowledge. Verify provenance, retention, authorization, backup/restore and cross-profile isolation. Learn from approved examples by proposing changes, evaluating them in tests and requiring promotion/rollback; no self-modification of permissions, safety policy or deployment.
-6. **Build and hand off `v0.1.0`.** Use the [readiness checklist](docs/V0.1.0-READINESS.md). Record a reproducible install/run/test path and exact local test evidence, plus the manual acceptance steps remaining for Arie. Do not present an unfinished checklist as a stable release.
+Archive `lauren-v0.0.6-linux-x86_64-d5152b44edbb.tar.gz` verified with SHA-256
+`cf1c1fe01fb4e381f22ee327539ec7e69319774c4ac42fde4f1bbdf585a90813`.
 
-See [setup](docs/SETUP.md), [development](docs/DEVELOPMENT.md), [trial](docs/TRIAL.md), and [release process](docs/RELEASING.md).
+
+- Ratatui edits profile rules for both provider dialects and can recover a missing service unlock file. Recovery verifies the masked passphrase and creates a private file without overwriting an existing one. The terminal fixture exercises separate providers and secrets, discovery and fallback, rotation and daemon startup.
+- Slack acknowledges claimed events even when the queue is full. Slack and Telegram stop accepting work when shutdown begins. Local transport fixtures cover routing, allowlists, duplicate deliveries and session scope. Durable receipt claims can lose the reply if the process stops after claiming it.
+- WhatsApp commits inbound encrypted message batches before the transport acknowledges them, waits for the offline drain, and checks takeover again at the model boundary. Timing and restart fixtures cover cancellation, echoes and the active window. Dedicated handset acceptance still needs to verify the linked device delivers the expected owner events under real reconnect conditions.
+- The reviewed action matrix supports exact word-count, version and pin requests with profile grants and an audit. MCP, external integrations, terminal and other system operations are denied. Local fixtures exercise scoped review and confirm model text does not approve a pending request.
+- The operator can forget one memory record. Withdrawing an approved example removes it from recall and evaluation, including after restore and rollback. Fixtures cover scope, retention, provenance and recovery.
+- Live Talk and STT/TTS are unimplemented. System One is an experimental, default-disabled veto hook.
+
+## 6. Owner acceptance
+
+The Linux candidate is ready for the owner’s dedicated-account acceptance run.
+
+Use the [dedicated-account run](docs/TRIAL.md#v010-owner-acceptance-run) and the
+[WhatsApp handset procedure](docs/WHATSAPP.md). Keep exact SHA, platform and
+redacted observed results. Native macOS checks and packaging require a Mac.
