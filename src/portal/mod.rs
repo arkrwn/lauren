@@ -3,6 +3,7 @@ pub(crate) mod gateway;
 mod jobs;
 mod models;
 mod pairing;
+mod schedule_store;
 mod settings;
 mod tls;
 use crate::{bootstrap, settings_store};
@@ -108,6 +109,7 @@ SHA-256: {}",
     let key = hmac::Key::generate(hmac::HMAC_SHA256, &random)
         .map_err(|_| anyhow::anyhow!("cannot initialize portal authorization"))?;
     let credential = hmac::sign(&key, token.as_bytes());
+    let queued = jobs::Jobs::open(&file).await?;
     let app = Arc::new(App {
         path: file,
         authority,
@@ -116,7 +118,7 @@ SHA-256: {}",
         credential,
         pairing: Default::default(),
         gateway: Default::default(),
-        jobs: Default::default(),
+        jobs: queued,
         offer_setup,
     });
     println!("{}/#{}", app.origin, token.as_str());
