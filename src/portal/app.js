@@ -98,6 +98,7 @@ function showPanel(view) {
   if (view !== "model") $("catalog-pass").value = "";
   panel = view;
   if (view !== "chat") {
+    window.laurenArchive?.clear();
     window.laurenVoice?.stop();
     $("chat-form").elements.passphrase.value = "";
     $("job-form").elements.passphrase.value = "";
@@ -931,6 +932,7 @@ function renderChat() {
   button.disabled = thread.pending;
   $("chat-delete").disabled = thread.pending;
   $("chat-stop").hidden = !thread.abort;
+  window.laurenArchive?.sync();
 }
 function resetChat() {
   window.laurenVoice?.stop();

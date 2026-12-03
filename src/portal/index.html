@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 <script defer src="/voice-ui.js"></script>
+<script defer src="/chat-archive.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -117,6 +118,18 @@
           </div>
           <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
           <p class="note">Optional browser storage. Keeps up to 6 chats and 12 recent turns per chat, without keys. Not encrypted; close the tab or switch this off to remove the stored copy.</p>
+          <details id="chat-archive" class="surface">
+            <summary>Encrypted chat archive</summary>
+            <p class="note">Manually save one encrypted snapshot per profile in this browser. It is separate from chat-tab history. Use a separate passphrase of at least 16 characters. Lauren cannot recover it.</p>
+            <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
+            <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+            <div class="button-row chat-thread-actions">
+              <button type="button" id="archive-save">Save archive</button>
+              <button type="button" id="archive-restore" disabled>Restore archive</button>
+              <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
+            </div>
+            <p class="note" id="archive-status" role="status"></p>
+          </details>
         </aside>
         <div class="chat-stack">
           <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div></div>
