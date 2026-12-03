@@ -42,9 +42,16 @@ impl Config {
         )
     }
     pub fn unlock(&self, config_path: &std::path::Path, interactive: bool) -> Result<()> {
-        if let Some(path) = self.vault_path(config_path) {
+        if self.vault.is_some() {
             let pass = crate::vault::passphrase(interactive)?;
-            let vault = crate::vault::Vault::read(&path, pass.as_bytes())?;
+            self.unlock_with(config_path, pass.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub fn unlock_with(&self, config_path: &std::path::Path, pass: &[u8]) -> Result<()> {
+        if let Some(path) = self.vault_path(config_path) {
+            let vault = crate::vault::Vault::read(&path, pass)?;
             ensure!(VAULT.set(vault).is_ok(), "vault is already initialized");
         }
         Ok(())
@@ -68,9 +75,26 @@ pub struct Profile {
     pub provider: String,
     pub model: String,
     pub api_key_env: Option<String>,
+    pub fallback: Option<FallbackSettings>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::builtin_tools::BuiltinTools::is_empty"
+    )]
+    pub builtin_tools: crate::builtin_tools::BuiltinTools,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub handoff_peers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub soul: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub loaded_soul: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub loaded_rules: Option<String>,
     #[serde(default)]
     pub stream_replies: bool,
     pub slack: Option<Slack>,
@@ -92,12 +116,92 @@ pub struct Profile {
     pub loaded_skills: BTreeMap<String, String>,
 }
 impl Profile {
+    pub fn effective_soul(&self) -> Result<&str> {
+        if self.soul_file.is_some() {
+            self.loaded_soul
+                .as_deref()
+                .context("persona file not loaded")
+        } else {
+            Ok(&self.soul)
+        }
+    }
+
+    pub fn effective_rules(&self) -> Result<&str> {
+        if self.rules_file.is_some() {
+            self.loaded_rules
+                .as_deref()
+                .context("rules file not loaded")
+        } else {
+            Ok(&self.rules)
+        }
+    }
+
+    /// Resolve configured files relative to the settings directory. Do this
+    /// on load and when validating a local settings edit, never for untrusted chat input.
+    pub fn load_persona_files(&mut self, settings: &Path) -> Result<()> {
+        // Clear old values even when a new path is invalid.
+        self.loaded_soul = None;
+        self.loaded_rules = None;
+        let root = settings
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let soul = self
+            .soul_file
+            .as_deref()
+            .map(|file| {
+                read_persona_file(root, file).context("cannot load configured persona file")
+            })
+            .transpose()?;
+        let rules = self
+            .rules_file
+            .as_deref()
+            .map(|file| read_persona_file(root, file).context("cannot load configured rules file"))
+            .transpose()?;
+        self.loaded_soul = soul;
+        self.loaded_rules = rules;
+        Ok(())
+    }
+
     pub fn skill_instructions(&self) -> impl Iterator<Item = (&str, &str)> {
         self.skills
             .iter()
             .chain(&self.loaded_skills)
             .map(|(name, instructions)| (name.as_str(), instructions.as_str()))
     }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackSettings {
+    #[serde(default)]
+    pub mode: FallbackMode,
+    #[serde(default)]
+    pub retries: u8,
+    #[serde(default)]
+    pub models: Vec<FallbackModel>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackMode {
+    #[default]
+    Stop,
+    Retry,
+    Loop,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackModel {
+    pub provider: String,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -146,6 +250,7 @@ pub enum ReviewedAction {
     ToolWordCount,
     SystemVersion,
     McpTool,
+    BuiltinWebSearch,
 }
 
 impl Permissions {
@@ -216,6 +321,69 @@ fn phone_number(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+const MAX_PERSONA_BYTES: usize = 16_384;
+
+fn persona_path(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().len() <= 1024
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "md" || extension == "markdown")
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn read_persona_file(root: &Path, path: &Path) -> Result<String> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::os::unix::fs::MetadataExt;
+
+    ensure!(persona_path(path), "expected a relative Markdown path");
+    let root = root
+        .canonicalize()
+        .context("settings directory unavailable")?;
+    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent =
+        open(&root, directory, Mode::empty()).context("cannot open settings directory")?;
+    let mut parts = path.components().peekable();
+    while let Some(Component::Normal(part)) = parts.next() {
+        if parts.peek().is_some() {
+            parent = openat(&parent, part, directory, Mode::empty())
+                .context("persona parent must be a real local directory")?;
+            continue;
+        }
+        // Nonblocking prevents an unexpected pipe from stalling startup. No
+        // instructions are read until the opened descriptor is validated.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = std::fs::File::from(
+            openat(&parent, part, flags, Mode::empty()).context("cannot open persona document")?,
+        );
+        let metadata = file.metadata().context("cannot inspect persona document")?;
+        ensure!(
+            metadata.is_file() && metadata.nlink() == 1,
+            "persona document must be a regular Markdown file without hard links"
+        );
+        ensure!(
+            metadata.len() <= MAX_PERSONA_BYTES as u64,
+            "persona document too large"
+        );
+        let mut bytes = Vec::new();
+        file.take((MAX_PERSONA_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .context("cannot read persona document")?;
+        ensure!(
+            bytes.len() <= MAX_PERSONA_BYTES,
+            "persona document too large"
+        );
+        let text = String::from_utf8(bytes).context("persona document is not UTF-8")?;
+        ensure!(
+            !text.trim().is_empty() && !text.contains('\0'),
+            "persona document must contain Markdown text"
+        );
+        return Ok(text);
+    }
+    anyhow::bail!("expected a relative Markdown path")
+}
+
 pub fn endpoint(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid endpoint URL"))?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -261,6 +429,11 @@ impl Config {
         let mut cfg: Self = toml::from_str(&raw)
             .map_err(|e| anyhow::anyhow!("invalid settings TOML at byte range {:?}", e.span()))?;
         cfg.validate()?;
+        for (name, profile) in &mut cfg.profiles {
+            profile
+                .load_persona_files(path)
+                .with_context(|| format!("{name}: invalid persona documents"))?;
+        }
         cfg.load_skill_files(path)?;
         Ok(cfg)
     }
@@ -328,12 +501,47 @@ impl Config {
                 .get(&p.provider)
                 .context("unknown provider")?;
             ensure!(
-                !p.soul.trim().is_empty() && !p.model.trim().is_empty(),
+                (p.soul_file.is_some() || !p.soul.trim().is_empty()) && !p.model.trim().is_empty(),
                 "{name}: model and soul required"
+            );
+            ensure!(
+                [p.soul_file.as_deref(), p.rules_file.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .all(persona_path),
+                "{name}: persona and rules files must be relative Markdown paths"
             );
             ensure!(
                 p.mcp.len() <= 8 && p.skills.len() + p.skill_files.len() <= 8,
                 "{name}: too many MCP servers or skills"
+            );
+            if let Some(fallback) = &p.fallback {
+                ensure!(
+                    fallback.models.len() <= 5
+                        && fallback.retries <= 5
+                        && (fallback.mode == FallbackMode::Retry || fallback.retries == 0),
+                    "{name}: invalid fallback limits"
+                );
+                let mut routes = BTreeSet::from([(&p.provider, &p.model)]);
+                for entry in &fallback.models {
+                    ensure!(
+                        self.providers.contains_key(&entry.provider)
+                            && !entry.model.trim().is_empty()
+                            && entry.model.len() <= 512
+                            && !entry.model.chars().any(char::is_control)
+                            && entry.api_key_env.as_deref().is_none_or(env_name)
+                            && routes.insert((&entry.provider, &entry.model)),
+                        "{name}: unknown, invalid, or duplicate fallback route"
+                    );
+                }
+            }
+            p.builtin_tools.validate()?;
+            ensure!(
+                p.handoff_peers.len() <= 16
+                    && p.handoff_peers
+                        .iter()
+                        .all(|peer| { peer != name && self.profiles.contains_key(peer) }),
+                "{name}: invalid handoff peers"
             );
             for (server, settings) in &p.mcp {
                 ensure!(
@@ -421,8 +629,12 @@ impl Config {
             }
             if let Some(w) = &p.whatsapp {
                 ensure!(
-                    phone_number(&w.account) && handsets.insert(&w.account),
-                    "{name}: invalid or shared WhatsApp handset"
+                    phone_number(&w.account),
+                    "{name}: WhatsApp account must use an international number such as +<country code><number> in setup"
+                );
+                ensure!(
+                    handsets.insert(&w.account),
+                    "{name}: WhatsApp account is already used by another profile"
                 );
                 ensure!(
                     !w.allowed_users.is_empty()
@@ -430,7 +642,7 @@ impl Config {
                         && w.allowed_users
                             .iter()
                             .all(|id| id != &w.account && phone_number(id)),
-                    "{name}: allowlist must contain up to 256 WhatsApp contact numbers (international digits)"
+                    "{name}: add 1 to 256 WhatsApp contact numbers you want to allow, excluding the linked account"
                 );
             }
             if let Some(t) = &p.telegram {

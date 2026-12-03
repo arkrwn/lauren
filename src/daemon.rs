@@ -4,14 +4,15 @@ use futures_util::{SinkExt, StreamExt};
 use lauren::{
     config::{Config, Profile, Provider, Slack, Telegram, credential},
     delivery::{Final, SlackPreview},
-    provider::{History, answer, decision, stream_answer},
+    provider::{History, ModelTurn, decision},
     slack_ingress, slack_payload, telegram_payload, telegram_private,
 };
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -33,7 +34,7 @@ pub(crate) struct Session {
 #[derive(Clone)]
 pub(crate) struct Runtime {
     name: String,
-    provider: Provider,
+    providers: Arc<BTreeMap<String, Provider>>,
     profile: Profile,
     http: Client,
     sessions: HashMap<(String, String), Session>,
@@ -44,7 +45,7 @@ impl Runtime {
     pub(crate) fn for_test(provider: Provider, profile: Profile) -> Self {
         Self {
             name: "fixture".into(),
-            provider,
+            providers: Arc::new(BTreeMap::from([(profile.provider.clone(), provider)])),
             profile,
             http: Client::builder().no_proxy().build().unwrap(),
             settings: "/unused/settings.toml".into(),
@@ -73,6 +74,48 @@ impl Runtime {
             return Ok(None);
         }
         let scope = route.scope();
+        if crate::handoff_commands::recognizes(text) {
+            let private = scope.private
+                && !matches!(route, Route::Telegram { sender, chat, .. } if sender != chat);
+            if !private {
+                return Ok(None);
+            }
+            if self.profile.handoff_peers.is_empty() {
+                return Ok(Some("Handoffs are disabled on this profile.".into()));
+            }
+            let directory = self
+                .settings
+                .parent()
+                .context("missing settings directory")?;
+            let policy = Config::load(&self.settings)?;
+            if policy
+                .profiles
+                .get(&self.name)
+                .is_none_or(|profile| profile.handoff_peers.is_empty())
+            {
+                return Ok(Some("Handoffs are disabled on this profile.".into()));
+            }
+            let actor = crate::handoff::Endpoint {
+                profile: self.name.clone(),
+                actor: scope.actor,
+            };
+            let outcome = crate::handoff_commands::dispatch(
+                directory,
+                &policy,
+                &actor,
+                private,
+                text,
+                crate::telegram_receipts::now()?,
+            );
+            use crate::handoff_commands::Dispatch;
+            return match outcome {
+                Ok(Dispatch::Reply(message)) => Ok(Some(message)),
+                Ok(Dispatch::Run(item)) => self.run_handoff(*item, &actor, route).await,
+                Err(_) => Ok(Some(
+                    "Handoff unavailable or invalid. See /handoff help.".into(),
+                )),
+            };
+        }
         let session = (scope.conversation.clone(), scope.actor.clone());
         if text == "/new" || text == "!new" {
             if let Some(chat) = self.sessions.get_mut(&session)
@@ -262,6 +305,14 @@ impl Runtime {
             .get(&session)
             .map(|s| &s.current)
             .unwrap_or(&empty);
+        let turn = ModelTurn {
+            client: &self.http,
+            profile_name: &self.name,
+            providers: &self.providers,
+            profile: &self.profile,
+            history,
+            prompt: text,
+        };
         let preview_enabled =
             self.profile.stream_replies && !matches!(route, Route::WhatsApp { .. });
         let safe = if preview_enabled {
@@ -269,26 +320,22 @@ impl Runtime {
             let produce = async {
                 let mut reply = String::new();
                 let mut count = 0usize;
-                let result = stream_answer(
-                    &self.http,
-                    &self.name,
-                    &self.provider,
-                    &self.profile,
-                    history,
-                    text,
-                    |delta| {
-                        let remaining = 3000 - count;
-                        if remaining > 0 {
-                            for c in delta.chars().take(remaining) {
-                                reply.push(c);
-                                count += 1;
+                let result = turn
+                    .stream(
+                        || route.still_allowed(),
+                        |delta| {
+                            let remaining = 3000 - count;
+                            if remaining > 0 {
+                                for c in delta.chars().take(remaining) {
+                                    reply.push(c);
+                                    count += 1;
+                                }
+                                tx.send_replace(reply.clone());
                             }
-                            tx.send_replace(reply.clone());
-                        }
-                        Ok(())
-                    },
-                )
-                .await;
+                            Ok(())
+                        },
+                    )
+                    .await;
                 drop(tx);
                 result.map(|_| reply)
             };
@@ -302,18 +349,11 @@ impl Runtime {
                 .await?;
             result?
         } else {
-            answer(
-                &self.http,
-                &self.name,
-                &self.provider,
-                &self.profile,
-                history,
-                text,
-            )
-            .await?
-            .chars()
-            .take(3000)
-            .collect()
+            turn.answer(|| route.still_allowed())
+                .await?
+                .chars()
+                .take(3000)
+                .collect()
         };
         if !route.still_allowed()? {
             return Ok(None);
@@ -338,6 +378,63 @@ impl Runtime {
             eprintln!("{}: model turn completed", self.name);
         }
         Ok((!preview_enabled).then_some(safe))
+    }
+
+    async fn run_handoff(
+        &self,
+        item: crate::handoff::Handoff,
+        actor: &crate::handoff::Endpoint,
+        route: &Route<'_>,
+    ) -> Result<Option<String>> {
+        if !route.still_allowed()? {
+            return Ok(None);
+        }
+        let skipped = "Handoff consumed without generation: blocked by profile policy.";
+        if self
+            .profile
+            .hooks
+            .ignore_prefixes
+            .iter()
+            .any(|prefix| item.payload.starts_with(prefix))
+        {
+            return Ok(Some(skipped.into()));
+        }
+        if let Some(settings) = &self.profile.hooks.system_one
+            && decision(&self.http, &self.name, settings, &item.payload)
+                .await?
+                .rejection()
+                .is_some()
+        {
+            return Ok(route.still_allowed()?.then(|| skipped.into()));
+        }
+        if !route.still_allowed()? {
+            return Ok(None);
+        }
+        // Pass the reviewed note only as untrusted user content. Do not enter
+        // normal command dispatch or load/store session, history, or memory.
+        let empty = History::new();
+        let turn = ModelTurn {
+            client: &self.http,
+            profile_name: &self.name,
+            providers: &self.providers,
+            profile: &self.profile,
+            history: &empty,
+            prompt: &item.payload,
+        };
+        let result = match turn.answer(|| route.still_allowed()).await {
+            Ok(text) => crate::handoff_commands::rendered(
+                actor,
+                &text.chars().take(3000).collect::<String>(),
+            ),
+            Err(_) => {
+                "Handoff consumed; no usable model reply. Submit a newly reviewed request to retry."
+                    .into()
+            }
+        };
+        if self.profile.hooks.audit_completed_turns {
+            eprintln!("{}: reviewed handoff turn ended", self.name);
+        }
+        Ok(route.still_allowed()?.then_some(result))
     }
 }
 
@@ -375,11 +472,11 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let mut wa_stopped = Vec::new();
     let mut runtimes = Vec::new();
+    let providers = Arc::new(cfg.providers);
     for (name, profile) in cfg.profiles {
-        let provider = cfg.providers[&profile.provider].clone();
         let runtime = Runtime {
             name: name.clone(),
-            provider,
+            providers: Arc::clone(&providers),
             profile,
             http: http.clone(),
             sessions: HashMap::new(),

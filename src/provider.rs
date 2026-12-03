@@ -1,8 +1,12 @@
-use crate::config::{Profile, Protocol, Provider, credential, endpoint};
+use crate::config::{FallbackMode, Profile, Protocol, Provider, credential, endpoint};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
 pub type History = Vec<(String, String)>;
 
@@ -60,10 +64,12 @@ fn request_parts(
     prompt: &str,
 ) -> Result<(Url, Value)> {
     let mut messages = Vec::new();
-    let instructions = if profile.rules.is_empty() {
-        std::borrow::Cow::Borrowed(profile.soul.as_str())
+    let soul = profile.effective_soul()?;
+    let rules = profile.effective_rules()?;
+    let instructions = if rules.is_empty() {
+        std::borrow::Cow::Borrowed(soul)
     } else {
-        std::borrow::Cow::Owned(format!("{}\n\nRules:\n{}", profile.soul, profile.rules))
+        std::borrow::Cow::Owned(format!("{soul}\n\nRules:\n{rules}"))
     };
     let mut instructions = instructions;
     for (name, skill) in profile.skill_instructions() {
@@ -93,7 +99,7 @@ fn request_parts(
     Ok((url, body))
 }
 
-fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<String>) -> RequestBuilder {
+fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<&str>) -> RequestBuilder {
     let builder = match protocol {
         Protocol::AnthropicCompatible => builder.header("anthropic-version", "2023-06-01"),
         Protocol::OpenaiCompatible => builder,
@@ -101,7 +107,7 @@ fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<String>) -
     match (protocol, key) {
         (Protocol::OpenaiCompatible, Some(key)) => builder.bearer_auth(key),
         (Protocol::AnthropicCompatible, Some(key)) => {
-            match reqwest::header::HeaderValue::from_str(&key) {
+            match reqwest::header::HeaderValue::from_str(key) {
                 Ok(mut header) => {
                     header.set_sensitive(true);
                     builder.header("x-api-key", header)
@@ -113,7 +119,7 @@ fn authorize(builder: RequestBuilder, protocol: Protocol, key: Option<String>) -
     }
 }
 
-pub async fn answer(
+async fn answer_once(
     client: &Client,
     profile_name: &str,
     provider: &Provider,
@@ -121,12 +127,41 @@ pub async fn answer(
     history: &History,
     prompt: &str,
 ) -> Result<String> {
-    let (url, body) = request_parts(provider, profile, history, prompt)?;
     let key = profile
         .api_key_env
         .as_deref()
         .map(|name| credential(profile_name, name))
         .transpose()?;
+    answer_with_key(client, provider, profile, history, prompt, key.as_deref()).await
+}
+
+pub const QUICK_OPENROUTER_URL: &str = "https://openrouter.ai/api/v1";
+
+/// A quick terminal credential is valid only for the built-in OpenRouter
+/// origin, never for a configured endpoint or any fallback route.
+pub async fn answer_quick_openrouter(
+    client: &Client,
+    profile: &Profile,
+    history: &History,
+    prompt: &str,
+    key: &str,
+) -> Result<String> {
+    let provider = Provider {
+        protocol: Protocol::OpenaiCompatible,
+        base_url: QUICK_OPENROUTER_URL.into(),
+    };
+    answer_with_key(client, &provider, profile, history, prompt, Some(key)).await
+}
+
+async fn answer_with_key(
+    client: &Client,
+    provider: &Provider,
+    profile: &Profile,
+    history: &History,
+    prompt: &str,
+    key: Option<&str>,
+) -> Result<String> {
+    let (url, body) = request_parts(provider, profile, history, prompt)?;
     let res = authorize(client.post(url).json(&body), provider.protocol, key)
         .send()
         .await
@@ -216,7 +251,7 @@ fn decision_error(error: reqwest::Error) -> anyhow::Error {
     }
 }
 
-pub async fn stream_answer(
+async fn stream_answer_once(
     client: &Client,
     profile_name: &str,
     provider: &Provider,
@@ -234,10 +269,14 @@ pub async fn stream_answer(
         .as_deref()
         .map(|name| credential(profile_name, name))
         .transpose()?;
-    let response = authorize(client.post(url).json(&body), provider.protocol, key)
-        .send()
-        .await
-        .map_err(request_error)?;
+    let response = authorize(
+        client.post(url).json(&body),
+        provider.protocol,
+        key.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(request_error)?;
     let response = successful(response)?;
     let mime = response
         .headers()
@@ -284,7 +323,7 @@ async fn catalog_page(
     protocol: Protocol,
     key: Option<&str>,
 ) -> Result<Value> {
-    let get = || authorize(client.get(page.clone()), protocol, key.map(str::to_owned)).send();
+    let get = || authorize(client.get(page.clone()), protocol, key).send();
     let mut response = get().await.map_err(request_error)?;
     if let Some(delay) = catalog_retry_delay(&response) {
         drop(response);
@@ -372,6 +411,151 @@ pub async fn setup_json(response: Response) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(|_| ServiceError::InvalidJson.into())
 }
 
+/// An explicitly configured model chain. Unconfirmed POSTs and visible partial
+/// replies are never replayed. No credentials move between provider entries.
+pub struct ModelTurn<'a> {
+    pub client: &'a Client,
+    pub profile_name: &'a str,
+    pub providers: &'a BTreeMap<String, Provider>,
+    pub profile: &'a Profile,
+    pub history: &'a History,
+    pub prompt: &'a str,
+}
+
+fn fallback_eligible(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ServiceError>(),
+        Some(ServiceError::Http(
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        ))
+    )
+}
+
+impl ModelTurn<'_> {
+    fn routes(&self) -> anyhow::Result<Vec<(&Provider, Profile)>> {
+        let mut routes = vec![(
+            self.providers
+                .get(&self.profile.provider)
+                .context("unknown primary provider")?,
+            self.profile.clone(),
+        )];
+        if let Some(settings) = &self.profile.fallback {
+            for entry in settings.models.iter().filter(|entry| entry.enabled).take(5) {
+                let mut profile = self.profile.clone();
+                profile.provider.clone_from(&entry.provider);
+                profile.model.clone_from(&entry.model);
+                profile.api_key_env.clone_from(&entry.api_key_env);
+                let provider = self
+                    .providers
+                    .get(&entry.provider)
+                    .context("unknown fallback provider")?;
+                routes.push((provider, profile));
+            }
+        }
+        Ok(routes)
+    }
+
+    fn next_pass(&self, routes: usize, pass: u8) -> bool {
+        routes > 1
+            && self
+                .profile
+                .fallback
+                .as_ref()
+                .is_some_and(|settings| match settings.mode {
+                    FallbackMode::Stop => false,
+                    FallbackMode::Retry => pass < settings.retries.min(5),
+                    FallbackMode::Loop => true,
+                })
+    }
+
+    pub async fn answer(self, allowed: impl Fn() -> Result<bool>) -> Result<String> {
+        let routes = self.routes()?;
+        let mut pass = 0_u8;
+        let process = async {
+            loop {
+                let mut last = None;
+                for (provider, profile) in &routes {
+                    ensure!(allowed()?, "turn no longer authorized");
+                    match answer_once(
+                        self.client,
+                        self.profile_name,
+                        provider,
+                        profile,
+                        self.history,
+                        self.prompt,
+                    )
+                    .await
+                    {
+                        Ok(reply) => return Ok(reply),
+                        Err(error) if fallback_eligible(&error) => last = Some(error),
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !self.next_pass(routes.len(), pass) {
+                    return Err(last.context("no available model route")?);
+                }
+                pass = pass.saturating_add(1);
+                tokio::time::sleep(Duration::from_secs(1 << (pass - 1).min(3))).await;
+            }
+        };
+        if routes.len() == 1 {
+            process.await
+        } else {
+            tokio::time::timeout(Duration::from_secs(60), process)
+                .await
+                .context("model fallback turn reached its time budget")?
+        }
+    }
+
+    pub async fn stream(
+        self,
+        allowed: impl Fn() -> Result<bool>,
+        mut delta: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let routes = self.routes()?;
+        let mut pass = 0_u8;
+        let process = async {
+            loop {
+                let mut last = None;
+                for (provider, profile) in &routes {
+                    ensure!(allowed()?, "turn no longer authorized");
+                    let mut emitted = false;
+                    let result = stream_answer_once(
+                        self.client,
+                        self.profile_name,
+                        provider,
+                        profile,
+                        self.history,
+                        self.prompt,
+                        |content| {
+                            emitted = true;
+                            delta(content)
+                        },
+                    )
+                    .await;
+                    match result {
+                        Ok(()) => return Ok(()),
+                        Err(error) if !emitted && fallback_eligible(&error) => last = Some(error),
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !self.next_pass(routes.len(), pass) {
+                    return Err(last.context("no available model route")?);
+                }
+                pass = pass.saturating_add(1);
+                tokio::time::sleep(Duration::from_secs(1 << (pass - 1).min(3))).await;
+            }
+        };
+        if routes.len() == 1 {
+            process.await
+        } else {
+            tokio::time::timeout(Duration::from_secs(60), process)
+                .await
+                .context("model fallback turn reached its time budget")?
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,8 +612,15 @@ calendar = "Use local time."
             provider: "test".into(),
             model: "test-model".into(),
             api_key_env: None,
+            fallback: None,
+            builtin_tools: Default::default(),
+            handoff_peers: Default::default(),
             soul: "persona".into(),
+            soul_file: None,
+            loaded_soul: None,
             rules: String::new(),
+            rules_file: None,
+            loaded_rules: None,
             stream_replies: false,
             slack: None,
             telegram: None,

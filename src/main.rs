@@ -1,13 +1,21 @@
 mod actions;
 mod backup;
+mod bootstrap;
+mod cli_help;
 mod daemon;
 mod doctor;
+#[cfg(test)]
+mod experimental;
+mod handoff;
+mod handoff_commands;
 mod history;
+mod local_chat;
+mod local_context;
 mod mcp;
+mod portal;
 mod profile_state;
 mod reconnect;
-#[cfg(feature = "tui")]
-mod setup;
+mod settings_store;
 mod telegram_poll;
 mod telegram_receipts;
 mod voice;
@@ -54,7 +62,7 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         .next()
         .and_then(|s| s.into_string().ok())
         .context("profile required")?;
-    let mut path = PathBuf::from("lauren.toml");
+    let mut path = bootstrap::default_settings();
     let mut jsonl = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -73,7 +81,6 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     let config = Config::load(&path)?;
     let profile = config.profiles.get(&name).context("unknown profile")?;
-    let provider = &config.providers[&profile.provider];
     config.unlock(&path, true)?;
     let mut prompt = String::new();
     io::stdin().take(16_385).read_to_string(&mut prompt)?;
@@ -120,15 +127,15 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         {
             bail!("{message}");
         }
-        lauren::provider::stream_answer(
-            &client,
-            &name,
-            provider,
+        lauren::provider::ModelTurn {
+            client: &client,
+            profile_name: &name,
+            providers: &config.providers,
             profile,
-            &Vec::new(),
-            prompt.trim(),
-            |text| emit("delta", text),
-        )
+            history: &Vec::new(),
+            prompt: prompt.trim(),
+        }
+        .stream(|| Ok(true), |text| emit("delta", text))
         .await
     }
     .await;
@@ -143,7 +150,6 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 
 fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     use lauren::vault::{Vault, passphrase};
-    use zeroize::Zeroizing;
     let method = args
         .next()
         .and_then(|s| s.into_string().ok())
@@ -159,7 +165,7 @@ fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = args
         .next()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("lauren.toml"));
+        .unwrap_or_else(bootstrap::default_settings);
     ensure!(
         args.next().is_none(),
         "usage: lauren vault set|remove PROFILE KEY_REF [settings.toml]"
@@ -179,7 +185,7 @@ fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let pass = passphrase(true)?;
     match method.as_str() {
         "set" => {
-            let value = Zeroizing::new(rpassword::prompt_password("Secret value: ")?);
+            let value = lauren::vault::prompt_hidden("Secret value: ")?;
             Vault::update(&storage, pass.as_bytes(), |v| v.set(&profile, &key, &value))?;
         }
         "remove" => Vault::update(&storage, pass.as_bytes(), |v| {
@@ -194,8 +200,20 @@ fn vault_admin(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
     let command = args.next().unwrap_or_else(|| OsString::from("help"));
+    if command == "help" {
+        return cli_help::show(args.next().as_deref().and_then(|v| v.to_str()));
+    }
+    if args.peek().is_some_and(|v| v == "--help" || v == "-h") {
+        return cli_help::show(command.to_str());
+    }
+    if matches!(command.to_str(), Some("setup" | "portal" | "settings")) {
+        return portal::serve(args, command == "setup").await;
+    }
+    if command == "config" {
+        return settings_store::cli(args);
+    }
     if command == "state" {
         return profile_state::run(args);
     }
@@ -205,6 +223,21 @@ async fn main() -> Result<()> {
     if command == "ask" {
         return ask(args).await;
     }
+    if command == "chat" {
+        return local_chat::run(args).await;
+    }
+    if command == "bootstrap" {
+        let args = args
+            .map(|arg| {
+                arg.into_string()
+                    .map_err(|_| anyhow::anyhow!("bootstrap directory must be UTF-8"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return bootstrap::run(&args);
+    }
+    if command == "init" && args.peek().is_none() {
+        return bootstrap::run(&[]);
+    }
     if command == "whatsapp-pair" {
         let profile = args
             .next()
@@ -213,7 +246,7 @@ async fn main() -> Result<()> {
         let path = args
             .next()
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("lauren.toml"))
+            .unwrap_or_else(bootstrap::default_settings)
             .canonicalize()?;
         ensure!(
             args.next().is_none(),
@@ -250,13 +283,14 @@ async fn main() -> Result<()> {
         println!("{}", path.display());
         return Ok(());
     }
-    let path = args
-        .next()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("lauren.toml"));
+    let path = match args.next() {
+        Some(flag) if flag == "--config" => args.next().context("--config needs a path")?.into(),
+        Some(path) => PathBuf::from(path),
+        None => bootstrap::default_settings(),
+    };
     ensure!(
         args.next().is_none(),
-        "usage: lauren <command> [settings.toml]"
+        "unexpected argument; run lauren COMMAND --help"
     );
     match command.to_str().context("invalid command")? {
         "init" => {
@@ -277,21 +311,19 @@ async fn main() -> Result<()> {
         }
         "profiles" => summary(&Config::load(&path)?),
         "edit" => edit(&path)?,
-        #[cfg(feature = "tui")]
-        "tui" | "setup" => setup::run(&path).await?,
-        #[cfg(not(feature = "tui"))]
-        "tui" | "setup" => bail!("this Lauren build was compiled without the TUI feature"),
         "run" => {
             let cfg = Config::load(&path)?;
+            ensure!(
+                cfg.profiles
+                    .values()
+                    .any(|p| p.slack.is_some() || p.telegram.is_some() || p.whatsapp.is_some()),
+                "no chat account configured; use lauren chat for terminal chat, or connect a platform in lauren portal"
+            );
             cfg.unlock(&path, io::stdin().is_terminal())?;
             daemon::run(cfg, &path).await?;
         }
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
-        "help" | "--help" => {
-            println!(
-                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|voice|vault|state|backup|restore|whatsapp-pair|version> [settings.toml]"
-            )
-        }
+        "help" | "--help" | "-h" => cli_help::show(None)?,
         _ => bail!("unknown command; run lauren help"),
     }
     Ok(())

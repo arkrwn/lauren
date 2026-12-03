@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lauren · Profile settings</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><a href="/" aria-label="Lauren home">Lauren</a><span>Local settings</span></header>
+<main>
+  <aside>
+    <h1>Profiles</h1>
+    <nav id="profiles" aria-label="Profiles"></nav>
+    <form id="create" hidden>
+      <label>New profile <input name="name" required maxlength="48" placeholder="e.g. work"></label>
+      <button>Add profile</button>
+    </form>
+  </aside>
+  <article>
+    <h2 id="title">Profile settings</h2>
+    <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
+    <nav id="sections" aria-label="Profile sections" hidden>
+      <button type="button" data-panel="model">Model</button>
+      <button type="button" data-panel="persona">Persona</button>
+      <button type="button" data-panel="channels">Channels</button>
+      <button type="button" data-panel="vault">Vault</button>
+      <button type="button" data-panel="advanced">Tools &amp; handoff</button>
+    </nav>
+    <form id="profile" hidden>
+      <section data-view="model"><h3>Model</h3>
+        <label>Provider <select name="provider"></select></label>
+        <p id="provider-url" class="note"></p>
+        <label>Model ID <input name="model" required placeholder="openrouter/free"></label>
+        <label>API key reference <input name="key_ref" autocomplete="off" placeholder="LAUREN_PERSONAL_API_KEY"></label>
+        <p class="note">A reference is a name, not the secret. Use Vault to set the actual value. When switching providers, choose a new reference.</p>
+        <p id="fallbacks" class="note"></p>
+      </section>
+      <section data-view="persona" hidden><h3>Persona files</h3>
+        <label>SOUL.md path <input name="soul_file" placeholder="profiles/personal/SOUL.md"></label>
+        <label>RULES.md path <input name="rules_file" placeholder="profiles/personal/RULES.md"></label>
+        <p class="note">Use paths relative to the Lauren config folder. Edit the documents in your own editor.</p>
+      </section>
+      <section data-view="channels" hidden><h3>Channels</h3>
+        <label class="flag"><input type="checkbox" name="stream_replies"> Stream partial chat replies</label>
+        <fieldset><legend>Telegram</legend>
+          <label class="flag"><input type="checkbox" name="telegram"> Enable Telegram</label>
+          <label>Bot token reference <input name="telegram_key" placeholder="LAUREN_TELEGRAM_BOT_TOKEN"></label>
+          <label>Allowed user IDs <input name="telegram_users" placeholder="123456789"></label>
+        </fieldset>
+        <fieldset><legend>Slack</legend>
+          <label class="flag"><input type="checkbox" name="slack"> Enable Slack</label>
+          <label>App token reference <input name="slack_app" placeholder="LAUREN_SLACK_APP_TOKEN"></label>
+          <label>Bot token reference <input name="slack_bot" placeholder="LAUREN_SLACK_BOT_TOKEN"></label>
+          <label>Allowed user IDs <input name="slack_users" placeholder="U0123456789"></label>
+          <label>Allowed channel IDs <input name="slack_channels" placeholder="C0123456789"></label>
+        </fieldset>
+        <fieldset><legend>WhatsApp</legend>
+          <label class="flag"><input type="checkbox" name="whatsapp"> Enable WhatsApp</label>
+          <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel"></label>
+          <label>Allowed contacts, separated by commas <input name="whatsapp_users"></label>
+          <p class="note">Save this section first. If the messaging gateway is using the handset, stop it before linking.</p>
+          <button id="pair" type="button">Show linking QR</button>
+          <button id="cancel" type="button" hidden>Cancel pairing</button>
+          <p id="pair-info" role="status"></p>
+          <img id="qr" alt="WhatsApp linked-device QR code" width="248" height="248" hidden>
+        </fieldset>
+      </section>
+      <section data-view="advanced" hidden><h3>Tools and handoff</h3>
+        <label>Allowed peer profiles <input name="handoff_peers" placeholder="work, research"></label>
+        <p class="note">Both profiles must opt in. Manager approvals remain required.</p>
+        <p id="tools-info"></p>
+        <p class="note">Edit tool grants, MCP endpoints, fallback model routes and reviewer roles in TOML with <code>lauren edit</code>.</p>
+      </section>
+      <div class="save" id="save"><button class="primary">Save profile</button></div>
+    </form>
+    <section id="provider-section" hidden>
+      <details><summary>Add a custom provider</summary>
+        <form id="provider">
+          <label>Provider name <input name="name" required placeholder="my-provider"></label>
+          <label>Protocol <select name="protocol"><option value="openai_compatible">OpenAI-compatible</option><option value="anthropic_compatible">Anthropic-compatible</option></select></label>
+          <label>Base URL <input name="base_url" type="url" required placeholder="https://provider.example/v1"></label>
+          <button>Add provider</button>
+        </form>
+      </details>
+    </section>
+    <section id="vault" data-view="vault" hidden><h3>Vault</h3>
+      <p class="note">Values are never shown after saving. Leave the portal running only while administering Lauren.</p>
+      <form id="secret">
+        <label>Credential <select name="kind"><option value="provider">Provider API key</option><option value="telegram">Telegram bot token</option><option value="slack-app">Slack app token</option><option value="slack-bot">Slack bot token</option></select></label>
+        <label>Value <input type="password" name="secret" autocomplete="new-password" required></label>
+        <label>Vault passphrase <input type="password" name="passphrase" autocomplete="off" required></label>
+        <label id="confirm">Confirm new passphrase <input type="password" name="confirm" autocomplete="off"></label>
+        <button class="primary">Save secret</button>
+      </form>
+    </section>
+  </article>
+</main>
+<footer>Config is stored as TOML. Restart <code>lauren run</code> after changing an active channel or its credentials.</footer>
+</body>
+</html>

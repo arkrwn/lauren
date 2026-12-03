@@ -233,9 +233,13 @@ mod tests {
 
     #[test]
     fn reports_interruptions_and_ambiguity_without_replaying_after_restart() {
+        use std::io::Write;
+
         let dir = tempdir().unwrap();
         let path = dir.path().join(".lauren-telegram-123.json");
-        fs::write(&path, br#"{"1":1000}"#).unwrap();
+        let mut fixture = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        fixture.write_all(br#"{"1":1000}"#).unwrap();
+        fixture.persist(&path).unwrap();
         let mut receipts = Receipts::open(dir.path(), 123).unwrap();
         for id in [2, 3, 4] {
             assert!(receipts.claim(id, 1000).unwrap());

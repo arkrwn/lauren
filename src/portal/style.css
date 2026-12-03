@@ -1,0 +1,38 @@
+:root{font:16px/1.55 system-ui,sans-serif;color:#173128;background:#f5f8f6;--border:#ccd9d1;--muted:#445950;--accent:#176145;--paper:#fff}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+header{height:3.6rem;border-bottom:1px solid var(--border);padding:0 clamp(1rem,5vw,3rem);display:flex;align-items:center;gap:1rem;background:var(--paper)}
+header a{color:#123d2c;text-decoration:none;font-size:1.25rem;font-weight:750;letter-spacing:-.02em}
+header span,footer,.note{color:var(--muted);font-size:.9rem}
+main{max-width:72rem;margin:1.5rem auto;padding:0 1rem;display:grid;grid-template-columns:14rem 1fr;gap:1.4rem}
+aside,article{background:var(--paper);border:1px solid var(--border);border-radius:.75rem;padding:1.2rem}
+aside{align-self:start}
+h1,h2,h3{margin:0 0 .8rem;font-weight:700;line-height:1.22}
+h1{font-size:1.12rem}
+h2{font-size:1.8rem}
+h3{font-size:1.2rem}
+nav{display:flex;gap:.38rem;flex-wrap:wrap;margin:0 0 1.1rem}
+#profiles{flex-direction:column}
+#profiles button{text-align:left;overflow-wrap:anywhere}
+button,input,select{font:inherit;border:1px solid #849b90;border-radius:.42rem;padding:.48rem .7rem;color:inherit;background:#fff}
+button{cursor:pointer;min-height:2.65rem}
+button:hover,button[aria-current="true"]{background:#e7f2ea;border-color:#55866a}
+button.primary{background:var(--accent);border-color:var(--accent);color:white}
+button.primary:hover{background:#114e36}
+button:disabled{cursor:wait;opacity:.58}
+:focus-visible{outline:3px solid #287a59;outline-offset:2px}
+label{display:grid;gap:.25rem;font-weight:580;margin:.7rem 0;max-width:31rem}
+input,select{max-width:100%;min-width:0}
+.flag{display:flex;align-items:center;gap:.6rem}
+fieldset{border:1px solid var(--border);border-radius:.45rem;margin:1rem 0;padding:.7rem 1rem}
+legend{font-weight:650}
+.note{margin:.3rem 0 .9rem;overflow-wrap:anywhere}
+#status{min-height:1.5rem;color:#22593f}
+#status.error{color:#962924}
+#qr{display:block;max-width:100%;height:auto;background:white;image-rendering:pixelated}
+.save{margin-block:1.15rem}
+details{border-top:1px solid var(--border);padding-top:.8rem}
+summary{cursor:pointer}
+footer{max-width:72rem;margin:1rem auto;padding:0 1rem}
+@media(max-width:650px){main{grid-template-columns:1fr;margin:.8rem auto;gap:.7rem}#profiles{flex-direction:row}article,aside{padding:.9rem}}

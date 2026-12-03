@@ -40,6 +40,8 @@ impl Request {
             (ReviewedAction::Pin, text.trim())
         } else if let Some(text) = arguments.strip_prefix("tool word-count ") {
             (ReviewedAction::ToolWordCount, text.trim())
+        } else if let Some(text) = arguments.strip_prefix("tool web-search ") {
+            (ReviewedAction::BuiltinWebSearch, text.trim())
         } else if let Some(text) = arguments.strip_prefix("mcp ") {
             (ReviewedAction::McpTool, text.trim())
         } else if arguments == "system version" {
@@ -56,6 +58,9 @@ impl Request {
         let (text, binding) = if action == ReviewedAction::McpTool {
             let (target, _, server, args) = mcp_request(profile, text)?;
             (format!("{target} {args}"), Some(server_binding(server)?))
+        } else if action == ReviewedAction::BuiltinWebSearch {
+            let search = profile.builtin_tools.resolve(text, scope.private).ok()?;
+            (text.into(), Some(search.binding))
         } else {
             (text.into(), None)
         };
@@ -79,6 +84,14 @@ impl Request {
             && !mcp_request(profile, &self.text).is_some_and(|(_, _, server, _)| {
                 self.binding.is_some() && server_binding(server) == self.binding
             })
+        {
+            return false;
+        }
+        if self.action == ReviewedAction::BuiltinWebSearch
+            && !profile
+                .builtin_tools
+                .resolve(&self.text, self.private)
+                .is_ok_and(|search| self.binding.as_ref() == Some(&search.binding))
         {
             return false;
         }
@@ -111,6 +124,7 @@ impl Request {
             ReviewedAction::ToolWordCount => format!("tool word-count {:?}", self.text),
             ReviewedAction::SystemVersion => "system version".into(),
             ReviewedAction::McpTool => format!("mcp {}", self.text),
+            ReviewedAction::BuiltinWebSearch => format!("tool web-search {:?}", self.text),
         }
     }
 }
@@ -141,6 +155,7 @@ fn mcp_request<'a, 'b>(
 pub(crate) struct McpCall {
     id: String,
     scope: Scope,
+    action: ReviewedAction,
     pub server: McpServer,
     pub tool: String,
     pub arguments: Value,
@@ -337,9 +352,19 @@ impl State {
                     ReviewedAction::ToolWordCount => {
                         format!("Word count: {}", request.text.split_whitespace().count())
                     }
-                    ReviewedAction::McpTool => {
-                        let (_, tool, server, arguments) = mcp_request(profile, &request.text)
-                            .context("MCP request is unavailable")?;
+                    ReviewedAction::McpTool | ReviewedAction::BuiltinWebSearch => {
+                        let (server, tool, arguments) = if action
+                            == ReviewedAction::BuiltinWebSearch
+                        {
+                            let search = profile
+                                .builtin_tools
+                                .resolve(&request.text, request.private)?;
+                            (search.server, search.tool, search.arguments)
+                        } else {
+                            let (_, tool, server, arguments) = mcp_request(profile, &request.text)
+                                .context("MCP request is unavailable")?;
+                            (server.clone(), tool.into(), arguments)
+                        };
                         *call = Some(McpCall {
                             id: id.into(),
                             scope: Scope {
@@ -347,8 +372,9 @@ impl State {
                                 conversation: request.conversation,
                                 private: request.private,
                             },
-                            server: server.clone(),
-                            tool: tool.into(),
+                            action,
+                            server,
+                            tool,
                             arguments,
                         });
                         return Ok("MCP request approved.".into());
@@ -450,7 +476,7 @@ pub(crate) fn save_mcp_result(
             id: call.id,
             actor: call.scope.actor,
             conversation: call.scope.conversation,
-            action: ReviewedAction::McpTool,
+            action: call.action,
             output,
         });
         Ok(())
@@ -582,6 +608,81 @@ allowed_users = [1, 2, 3]
         assert_eq!(call.tool, "search");
         assert_eq!(call.arguments["q"], "fixture");
         assert!(run(&profile, &manager, &approval).1.is_none());
+    }
+
+    #[test]
+    fn builtin_search_requires_private_same_profile_review_and_current_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dm("1");
+        let manager = dm("2");
+        let public = Scope {
+            private: false,
+            ..dm("1")
+        };
+        let mut settings = profile(Permissions {
+            managers: vec![manager.actor.clone()],
+            user_actions: [ReviewedAction::BuiltinWebSearch].into(),
+            ..Permissions::default()
+        });
+        let command = "/request tool web-search exact public fixture";
+        let run = |profile_name, settings: &Profile, actor: &Scope, command: &str| {
+            dispatch_turn(dir.path(), profile_name, command, actor, settings).unwrap()
+        };
+        assert!(run("a", &settings, &user, command).0.starts_with("Denied"));
+        settings.builtin_tools = toml::from_str(
+            r#"[web_search]
+enabled = true
+endpoint = "http://127.0.0.1:8000/mcp"
+tool = "search"
+query_argument = "q"
+"#,
+        )
+        .unwrap();
+        assert!(
+            run("a", &settings, &public, command)
+                .0
+                .starts_with("Denied")
+        );
+        let (receipt, call) = run("a", &settings, &user, command);
+        assert!(call.is_none());
+        let id = receipt.split_whitespace().nth(2).unwrap();
+        let approval = format!("/approve {id}");
+        assert!(run("b", &settings, &manager, &approval).1.is_none());
+        assert!(run("a", &settings, &user, &approval).1.is_none());
+        assert!(run("a", &settings, &dm("3"), &approval).1.is_none());
+        let mut changed = settings.clone();
+        changed.builtin_tools.web_search.as_mut().unwrap().enabled = false;
+        assert!(run("a", &changed, &manager, &approval).1.is_none());
+        let search = changed.builtin_tools.web_search.as_mut().unwrap();
+        search.enabled = true;
+        search.endpoint.push_str("/new");
+        assert!(run("a", &changed, &manager, &approval).1.is_none());
+        let call = run("a", &settings, &manager, &approval).1.unwrap();
+        assert!(call.action == ReviewedAction::BuiltinWebSearch);
+        assert_eq!(call.tool, "search");
+        assert_eq!(
+            call.arguments,
+            serde_json::json!({"q": "exact public fixture"})
+        );
+        save_mcp_result(dir.path(), "a", call, "fixture answer".into()).unwrap();
+        assert!(
+            run("a", &settings, &user, "/results")
+                .0
+                .contains("fixture answer")
+        );
+        assert!(
+            !run("b", &settings, &user, "/results")
+                .0
+                .contains("fixture answer")
+        );
+        let mut mcp_only = settings.clone();
+        mcp_only.permissions.user_actions = [ReviewedAction::McpTool].into();
+        assert!(
+            !run("a", &mcp_only, &user, "/results")
+                .0
+                .contains("fixture answer")
+        );
+        assert!(run("a", &settings, &manager, &approval).1.is_none());
     }
 
     #[test]

@@ -4,8 +4,14 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT HUP INT TERM
 cp "${1:?binary required}" "$root/test-binary"
 sh scripts/package.sh "$root/test-binary" "$root/lauren.tar.gz"
-touch -t 200101010000 "$root/test-binary"
-sh scripts/package.sh "$root/test-binary" "$root/rebuilt.tar.gz"
+sleep 1
+cp "$1" "$root/fresh-binary"
+python3 - "$root/test-binary" "$root/fresh-binary" <<'PYTHON'
+import os
+import sys
+assert os.stat(sys.argv[1]).st_mtime_ns != os.stat(sys.argv[2]).st_mtime_ns
+PYTHON
+sh scripts/package.sh "$root/fresh-binary" "$root/rebuilt.tar.gz"
 cmp "$root/lauren.tar.gz" "$root/rebuilt.tar.gz"
 printf '%s\n' ATTRIBUTION.md DEPENDENCY-LICENSES.txt LICENSE lauren > "$root/expected"
 tar -tzf "$root/lauren.tar.gz" | LC_ALL=C sort > "$root/actual"

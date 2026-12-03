@@ -122,3 +122,56 @@ records and 3 MiB per profile. An oversized mutation fails before replacement.
 Run `cargo test --locked --test profile_state` for the CLI fixtures and
 `cargo test --locked --bin lauren profile_state::storage` for retention,
 locking, interrupted writes and corrupt-state recovery.
+
+## Saved terminal chat
+
+`lauren bootstrap` creates private folders next to the standard
+`lauren.toml`. Rerun it to add folders for newly configured profiles; it
+does not overwrite settings or existing documents.
+
+```text
+~/.lauren/
+├── lauren.toml
+└── profiles/
+    └── personal/
+        ├── README.md
+        ├── SOUL.md
+        ├── RULES.md
+        ├── mcp.example.toml
+        ├── memory/
+        ├── knowledge/
+        └── skills/
+```
+
+1. Add a plain UTF-8 Markdown note to `memory/` for a standing preference,
+   or a reference document to `knowledge/`. Nested folders work. Only
+   add material you are allowed to send to the configured model provider.
+2. Run `lauren chat personal`. Ask a question containing a relevant
+   topic or term. Lauren searches locally and forwards up to three matching
+   excerpts as quoted data, not instructions. The search is lexical, not
+   embedding-based; the answer itself still requires a model.
+3. To save a durable note without sending the save command to a model,
+   type `/remember TEXT`. This uses the existing private profile state store,
+   separate from Markdown. Restarting or using `/new` clears conversation
+   history, not durable notes.
+4. Inspect or remove those notes with
+   `lauren state personal find memory local-owner terminal QUERY` and
+   `lauren state personal forget ID`. You can also save structured memory or
+   versioned knowledge under that explicit terminal audience using
+   `lauren state`. Other audiences and profiles are not included.
+
+A retrieval pass is bounded to 512 entries, 2 MiB of input, 128 KiB per file
+and five levels of nesting. Symlinks, hard links, non-regular files, and
+hidden files are not used. Alternate settings filenames do not share
+the Markdown folders. They retain their own structured state.
+
+Use `lauren chat --no-context` to disable retrieval and durable note creation
+for a run. `--quick` has no saved-context access. External hooks receive
+the original question, not excerpts; the chosen model provider and any
+fallback handling that turn can see the selected excerpts. No ordinary
+chat turn is automatically committed as a durable note. Telegram, Slack
+and WhatsApp do not receive saved-terminal context.
+
+Keep a separate private copy of your Markdown folders when backing them
+up. The `lauren state ... backup` command backs up structured records, not
+folder documents.
