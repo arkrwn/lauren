@@ -1,4 +1,5 @@
 import platform
+import atexit
 import hashlib, http.server, json, os, pathlib, re, shutil, signal, ssl, subprocess, sys, threading, time
 from urllib.request import Request, urlopen
 
@@ -16,9 +17,21 @@ settings = home / ".lauren/lauren.toml"
 password_file = home / ".lauren/service-unlock"
 capture = []
 proxy = []
+model_list = []
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_GET(self):
+        model_list.append((self.path, self.headers.get("Authorization")))
+        if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer " + fake_key:
+            self.send_error(401)
+            return
+        b = json.dumps({"data":[{"id":"fixture-v2"},{"id":"fixture-v1"},{"id":"fixture-v1"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         capture.append((self.path, self.headers.get("Authorization"), data))
@@ -68,6 +81,15 @@ print("INSTALL PASS (real installer and candidate; download substituted); bare c
 initial = settings.read_bytes()
 (workspace/"lauren.toml").write_text("invalid project settings; must not shadow the initialized home")
 portal = subprocess.Popen([str(bin),"setup","--port","0"],cwd=workspace,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+def cleanup_portal():
+    if portal.poll() is None:
+        portal.terminate()
+        try:
+            portal.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            portal.kill()
+            portal.wait()
+atexit.register(cleanup_portal)
 try:
     line=portal.stdout.readline()
     found=re.search(r"(https://127\.0\.0\.1:\d+)/#([0-9a-f]{64})",line)
@@ -93,7 +115,23 @@ try:
         api("secret",{"name":"personal","revision":current()["revision"],
             "kind":kind,"secret":value,"passphrase":fake_pass,"confirm":confirm})
     edit_profile(provider="fixture",model="fixture-v1",key_ref="LAUREN_FIXTURE_API_KEY")
+    api("create",{"name":"work","revision":current()["revision"]})
     secret("provider",fake_key,fake_pass)
+    from urllib.error import HTTPError
+    def status_for_models(data):
+        try:
+            api("models",data)
+        except HTTPError as error:
+            return error.code
+        return 200
+    assert status_for_models({"name":"personal","revision":"stale","passphrase":fake_pass}) == 409
+    assert status_for_models({"name":"personal","revision":current()["revision"],"passphrase":"wrong-password"}) == 400
+    assert not model_list, "bad requests must not call the provider"
+    models = api("models",{"name":"personal","revision":current()["revision"],"passphrase":fake_pass})
+    assert models["models"] == ["fixture-v1","fixture-v2"]
+    assert model_list == [("/v1/models","Bearer "+fake_key)]
+    assert fake_key not in json.dumps(models)
+    assert not capture, "model list must not start an inference turn"
     assert (home/".lauren/secrets.vault").exists()
     assert fake_key.encode() not in settings.read_bytes()
 except BaseException:
@@ -115,6 +153,7 @@ assert "use lauren chat" in blocked.stderr
 print("GATEWAY GUARD PASS: without a platform, run explains the terminal-chat path",flush=True)
 doc=home/".lauren/profiles/personal/knowledge"/"onboarding.md"
 doc.write_text("Atlas knowledge fixture is Harbor-192.\n")
+doc.chmod(0o600)
 first=cli(["chat"],"/remember Atlas memory fixture is Pine-826.\nWhat is the Atlas knowledge?\n/quit\n")
 assert first.returncode==0 and "Saved memory #" in first.stdout and "Fixture response fixture-v1" in first.stdout,first
 assert capture[0][0]=="/v1/chat/completions" and capture[0][1]=="Bearer "+fake_key

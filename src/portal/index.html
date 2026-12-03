@@ -28,14 +28,32 @@
       <button type="button" data-panel="vault">Vault</button>
       <button type="button" data-panel="advanced">Tools &amp; handoff</button>
     </nav>
-    <form id="profile" hidden>
+    <form id="profile" hidden novalidate>
       <section data-view="model"><h3>Model</h3>
-        <label>Provider <select name="provider"></select></label>
+        <label for="model-provider">Provider</label><select name="provider" id="model-provider"></select>
         <p id="provider-url" class="note"></p>
         <label>Model ID <input name="model" required placeholder="openrouter/free"></label>
+        <details id="catalog">
+          <summary>Find models on this provider</summary>
+          <p class="note">Uses the saved provider and key. Does not send a chat message.</p>
+          <label id="catalog-vault" hidden>Vault passphrase <input id="catalog-pass" type="password" autocomplete="off"></label>
+          <button id="load-models" type="button">Load models</button>
+          <p id="catalog-status" role="status"></p>
+          <label id="catalog-model-label" hidden>Available models <select id="catalog-model"></select></label>
+        </details>
+
         <label>API key reference <input name="key_ref" autocomplete="off" placeholder="LAUREN_PERSONAL_API_KEY"></label>
         <p class="note">A reference is a name, not the secret. Use Vault to set the actual value. When switching providers, choose a new reference.</p>
-        <p id="fallbacks" class="note"></p>
+        <details id="fallback-edit">
+          <summary>Fallback models</summary>
+          <p class="note">On a 429 or 503 before any output, Lauren tries enabled routes in this order. Each route uses its own key reference.</p>
+          <label for="fallback-mode">Retry behavior</label><select id="fallback-mode"><option value="stop">Stop after one pass</option><option value="retry">Retry a fixed number of times</option><option value="loop">Retry within the turn time limit</option></select>
+          <label>Extra passes <input type="number" id="fallback-retries" min="1" max="5" value="1"></label>
+          <div id="fallback-rows"></div>
+          <button id="fallback-add" type="button">Add fallback model</button>
+          <button id="fallback-save" type="button">Save fallback</button>
+          <p id="fallback-status" role="status"></p>
+        </details>
       </section>
       <section data-view="persona" hidden><h3>Persona files</h3>
         <label>SOUL.md path <input name="soul_file" placeholder="profiles/personal/SOUL.md"></label>

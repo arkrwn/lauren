@@ -8,6 +8,7 @@ if (/^[a-f0-9]{64}$/.test(fragment)) {
 const token = sessionStorage.getItem("laurenPortal");
 let selected = "", revision = "", panel = "model", providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
+let profileRequest = 0, loadedProvider = "", fallbackDirty = false;
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
@@ -35,6 +36,7 @@ function stopPreview() {
 }
 function showPanel(view) {
   if (view !== "channels") stopPreview();
+  if (view !== "model") $("catalog-pass").value = "";
   panel = view;
   for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
   for (const button of $("sections").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.panel === view));
@@ -55,7 +57,7 @@ async function list(preferred) {
     button.textContent = item.name;
     button.dataset.name = item.name;
     button.onclick = () => {
-      if (dirty && !confirm("Discard unsaved profile changes?")) return;
+      if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
       openProfile(item.name).catch(e => status(e.message, true));
     };
     $("profiles").append(button);
@@ -64,10 +66,18 @@ async function list(preferred) {
 }
 async function openProfile(name) {
   stopPreview();
+  const request = ++profileRequest;
   const result = await api("profile", {name});
+  if (request !== profileRequest) return;
   selected = name;
   revision = result.revision;
   providers = result.providers;
+  loadedProvider = result.settings.provider;
+  $("catalog-pass").value = "";
+  $("catalog-vault").hidden = !result.vault || !result.settings.key_ref;
+  $("catalog-model-label").hidden = true;
+  $("catalog-model").replaceChildren();
+  $("catalog-status").textContent = "";
   profile.elements.provider.replaceChildren();
   for (const provider of Object.keys(providers)) {
     const option = document.createElement("option");
@@ -82,7 +92,7 @@ async function openProfile(name) {
   $("title").textContent = name;
   $("confirm").hidden = result.vault;
   $("vault").hidden = true;
-  $("fallbacks").textContent = result.fallbacks + " fallback routes configured in TOML.";
+  renderFallback(result.fallback);
   $("tools-info").textContent = "MCP: " + (result.mcp.join(", ") || "None") + " · Skills: " + (result.skills.join(", ") || "None");
   for (const button of $("profiles").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.name === name));
   $("sections").hidden = false;
@@ -109,16 +119,27 @@ $("sections").onclick = event => {
   const view = event.target.dataset.panel;
   if (view) showPanel(view);
 };
-profile.addEventListener("input", () => { dirty = true; updateProviderNote(); });
+profile.addEventListener("input", event => {
+  if (event.target.closest("#fallback-edit")) { fallbackDirty = true; return; }
+  if (event.target.closest("#catalog")) return;
+  dirty = true;
+  updateProviderNote();
+});
 action(profile, async () => {
+  if (!profile.elements.model.value.trim()) {
+    showPanel("model");
+    profile.elements.model.focus();
+    throw Error("Enter a model ID.");
+  }
+  if (fallbackDirty) throw Error("Save fallback changes first, or switch profiles to discard them.");
+  const name = selected;
   const settings = Object.fromEntries(Array.from(profile.elements)
     .filter(el => el.name).map(el => [el.name, el.type === "checkbox" ? el.checked : el.value]));
-  const result = await api("save",{name:selected, revision, settings});
-  await openProfile(selected);
-  status(result.message);
+  const result = await api("save",{name, revision, settings});
+  if (selected === name) { await openProfile(name); status(result.message); }
 });
 action($("create"), async () => {
-  if (dirty && !confirm("Discard unsaved profile changes?")) return;
+  if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
   const name = $("create").elements.namedItem("name").value.trim();
   const result = await api("create",{name, revision});
   $("create").reset();
@@ -126,7 +147,7 @@ action($("create"), async () => {
   status(result.message);
 });
 action($("provider"), async () => {
-  if (dirty && !confirm("Discard unsaved profile changes?")) return;
+  if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
   const {name,protocol,base_url} = Object.fromEntries(new FormData($("provider")));
   const result = await api("provider", {name:name.trim(),revision,provider:{protocol,base_url}});
   $("provider").reset();
@@ -134,13 +155,132 @@ action($("provider"), async () => {
   status(result.message);
 });
 action($("secret"), async () => {
-  if (dirty) throw Error("Save profile changes first.");
+  if (dirty || fallbackDirty) throw Error("Save profile and fallback changes first.");
   const fields = Object.fromEntries(new FormData($("secret")));
   $("secret").reset();
   const result = await api("secret",{name:selected,revision,...fields});
   await openProfile(selected);
   status(result.message);
 });
+function fallbackLimits() {
+  $("fallback-add").disabled = $("fallback-rows").children.length >= 5;
+  $("fallback-retries").disabled = $("fallback-mode").value !== "retry";
+}
+function fallbackRow(route = {}) {
+  const row = document.createElement("fieldset");
+  row.dataset.fallbackRow = "true";
+  const title = document.createElement("legend");
+  title.textContent = "Fallback route";
+  row.append(title);
+  const provider = document.createElement("select");
+  for (const name of Object.keys(providers)) {
+    const item = document.createElement("option");
+    item.value = item.textContent = name;
+    provider.append(item);
+  }
+  provider.value = route.provider || profile.elements.provider.value;
+  const model = document.createElement("input");
+  model.value = route.model || "";
+  const key = document.createElement("input");
+  key.value = route.api_key_env || "";
+  key.autocomplete = "off";
+  const enabled = document.createElement("input");
+  enabled.type = "checkbox";
+  enabled.checked = route.enabled !== false;
+  for (const [caption, field, part] of [
+    ["Fallback provider", provider, "provider"],["Fallback model ID", model, "model"],
+    ["Fallback key reference", key, "api_key_env"],["Enable fallback", enabled, "enabled"]
+  ]) {
+    const label = document.createElement("label");
+    label.textContent = caption;
+    field.dataset.part = part;
+    label.append(field);
+    row.append(label);
+  }
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove fallback";
+  remove.onclick = () => { row.remove(); fallbackDirty = true; fallbackLimits(); };
+  row.append(remove);
+  $("fallback-rows").append(row);
+  fallbackLimits();
+}
+function renderFallback(fallback) {
+  $("fallback-rows").replaceChildren();
+  $("fallback-mode").value = fallback?.mode || "stop";
+  $("fallback-retries").value = fallback?.retries || 1;
+  for (const route of fallback?.models || []) fallbackRow(route);
+  $("fallback-status").textContent = "";
+  fallbackDirty = false;
+  fallbackLimits();
+}
+$("fallback-mode").onchange = fallbackLimits;
+$("fallback-add").onclick = () => { fallbackRow(); fallbackDirty = true; };
+$("fallback-save").onclick = async () => {
+  const button = $("fallback-save"), message = $("fallback-status");
+  const name = selected, loaded = revision;
+  const mode = $("fallback-mode").value;
+  const retries = mode === "retry" ? Number($("fallback-retries").value) : 0;
+  const models = Array.from($("fallback-rows").children, row =>
+    Object.fromEntries(Array.from(row.querySelectorAll("[data-part]"), field =>
+      [field.dataset.part, field.type === "checkbox" ? field.checked : field.value.trim() || null])));
+  if (models.some(route => !route.model || !route.provider) || (mode === "retry" && (retries < 1 || retries > 5 || !Number.isInteger(retries)))) {
+    message.textContent = "Each route needs a provider and model. Fixed retries must be between one and five.";
+    return;
+  }
+  button.disabled = true;
+  try {
+    const result = await api("fallback", {name, revision:loaded, fallback: models.length ? {mode,retries,models} : null});
+    if (selected === name && revision === loaded) {
+      // Adopt only the revision written by this exact transaction. If an
+      // outside editor saved later, the next write will still be rejected.
+      revision = result.revision;
+      fallbackDirty = false;
+      message.textContent = result.message;
+    }
+  } catch(error) {
+    if (selected === name) message.textContent = error.message;
+  } finally { button.disabled = false; }
+};
+$("load-models").onclick = async () => {
+  const name = selected, loaded = revision;
+  const button = $("load-models"), message = $("catalog-status");
+  const passphrase = $("catalog-pass").value;
+  $("catalog-pass").value = "";
+  if (profile.elements.provider.value !== loadedProvider) {
+    message.textContent = "Save the new provider and reference before loading models.";
+    return;
+  }
+  message.textContent = "";
+  button.disabled = true;
+  try {
+    const result = await api("models", {name, revision: loaded, passphrase});
+    if (name !== selected || loaded !== revision || profile.elements.provider.value !== loadedProvider) return;
+    const menu = $("catalog-model");
+    menu.replaceChildren();
+    const empty = document.createElement("option");
+    empty.textContent = "Select a model";
+    empty.value = "";
+    menu.append(empty);
+    for (const model of result.models) {
+      const option = document.createElement("option");
+      option.value = option.textContent = model;
+      menu.append(option);
+    }
+    $("catalog-model-label").hidden = false;
+    message.textContent = result.models.length + " models available.";
+  } catch(error) {
+    if (name === selected && loaded === revision) message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+$("catalog-model").onchange = event => {
+  if (!event.target.value || profile.elements.provider.value !== loadedProvider) return;
+  profile.elements.model.value = event.target.value;
+  dirty = true;
+  $("catalog-status").textContent = "Model selected. Save the profile to use it.";
+};
 async function poll(name) {
   if (name !== selected || panel !== "channels" || $("cancel").hidden) return;
   try {

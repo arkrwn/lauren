@@ -316,7 +316,7 @@ async fn main() -> Result<()> {
             ensure!(
                 cfg.profiles
                     .values()
-                    .any(|p| p.slack.is_some() || p.telegram.is_some() || p.whatsapp.is_some()),
+                    .any(lauren::config::Profile::has_gateway),
                 "no chat account configured; use lauren chat for terminal chat, or connect a platform in lauren portal"
             );
             cfg.unlock(&path, io::stdin().is_terminal())?;

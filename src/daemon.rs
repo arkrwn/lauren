@@ -474,6 +474,10 @@ pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
     let mut runtimes = Vec::new();
     let providers = Arc::new(cfg.providers);
     for (name, profile) in cfg.profiles {
+        // Draft and terminal-only profiles have no adapter to start.
+        if !profile.has_gateway() {
+            continue;
+        }
         let runtime = Runtime {
             name: name.clone(),
             providers: Arc::clone(&providers),
