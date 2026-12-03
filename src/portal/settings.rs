@@ -252,6 +252,26 @@ fn profile_summary(cfg: &Config) -> Value {
 }
 pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
     match route {
+        "/api/references" | "/api/references/save" => {
+            let (revision, cfg) = store::snapshot(path)?;
+            let n = name(&body)?;
+            ensure!(cfg.profiles.contains_key(n), "Unknown profile.");
+            if route.ends_with("/save") {
+                if field(&body, "revision")? != revision {
+                    return Err(store::Stale.into());
+                }
+                let id = crate::profile_state::put_owner_record(
+                    path,
+                    n,
+                    field(&body, "kind")?,
+                    body["key"].as_str(),
+                    field(&body, "text")?.trim(),
+                )?;
+                Ok(json!({"id":id,"message":"Saved to this profile's local references."}))
+            } else {
+                Ok(json!({"records":crate::profile_state::owner_records(path, n)?}))
+            }
+        }
         "/api/profiles" => {
             let (revision, cfg) = store::snapshot(path)?;
             Ok(json!({"revision":revision, "profiles":profile_summary(&cfg)}))
