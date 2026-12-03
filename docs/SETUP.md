@@ -79,6 +79,15 @@ in that tab. **Delete chat** removes only the selected conversation and its
 retained copy after confirmation. It does not erase profile memory or messages
 already delivered to a provider or channel.
 
+**Encrypted chat archive** separately saves a manual snapshot of up to six
+non-empty conversations, with up to twelve completed turns each. It requires a
+separate passphrase of at least 16 characters (no recovery). The browser saves
+only ciphertext, never the passphrase, and sends neither to Lauren's server.
+Restore uses the same browser origin, profile, model route and passphrase.
+It restores into the active tab, replacing existing chats only after
+confirmation. Restoration turns off unencrypted tab retention for that profile.
+Delete the archive separately if you no longer want that copy.
+
 ## Channels
 
 Set the channel's allowlist and enable it in **Channels**. Save the profile,
