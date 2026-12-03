@@ -1,8 +1,12 @@
+mod automatic_memory;
 mod chat;
 pub(crate) mod gateway;
 mod jobs;
+mod knowledge;
+mod knowledge_models;
 mod models;
 mod pairing;
+mod private_sql;
 mod schedule_store;
 mod settings;
 mod tls;
