@@ -59,7 +59,7 @@ contacting chat services. Stop the daemon before checking a WhatsApp snapshot.
 | Permissions | Profile roles and manager review for pins, word count, version lookup, and allowlisted MCP tools. Other integrations and terminal access are denied. |
 | Skills | Administrator-defined instructions carried only by the configured profile. |
 | Profile state | Explicit recall of short-lived and curated memory, versioned knowledge, backup and restore, and reviewed literal answers with promotion and rollback. |
-| Experimental | System One is an opt-in veto before a model turn. Opt-in [speech commands](docs/SPEECH.md) support transcription, synthesis, and one recorded turn. Continuous Live Talk is future work. |
+| Experimental | System One is an opt-in veto before a model turn. Opt-in [speech commands](docs/SPEECH.md) support transcription, synthesis, and one recorded turn. Turn-based Live Talk uses SoX for microphone capture and playback. |
 
 Slack and Telegram persist receipt IDs for 48 hours to suppress duplicate
 dispatch. If a process stops after claiming an event, it can leave the
