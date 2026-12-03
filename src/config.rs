@@ -73,6 +73,10 @@ pub struct Profile {
     pub telegram: Option<Telegram>,
     pub whatsapp: Option<WhatsApp>,
     pub history: Option<HistorySettings>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp: BTreeMap<String, McpServer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skills: BTreeMap<String, String>,
     #[serde(default)]
     pub hooks: Hooks,
     #[serde(default)]
@@ -83,6 +87,14 @@ pub struct Profile {
 pub struct HistorySettings {
     pub key_env: String,
     pub days: u8,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub endpoint: String,
+    pub token_env: Option<String>,
+    pub tools: Vec<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -105,6 +117,7 @@ pub enum ReviewedAction {
     Pin,
     ToolWordCount,
     SystemVersion,
+    McpTool,
 }
 
 impl Permissions {
@@ -188,6 +201,14 @@ pub fn endpoint(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
+fn capability_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn env_name(name: &str) -> bool {
     let mut chars = name.bytes();
     chars
@@ -235,6 +256,35 @@ impl Config {
                 !p.soul.trim().is_empty() && !p.model.trim().is_empty(),
                 "{name}: model and soul required"
             );
+            ensure!(
+                p.mcp.len() <= 8 && p.skills.len() <= 8,
+                "{name}: too many MCP servers or skills"
+            );
+            for (server, settings) in &p.mcp {
+                ensure!(
+                    capability_name(server),
+                    "{name}: invalid MCP server identifier"
+                );
+                endpoint(&settings.endpoint)?;
+                ensure!(
+                    settings.token_env.as_deref().is_none_or(env_name),
+                    "{name}: invalid MCP token reference"
+                );
+                ensure!(
+                    !settings.tools.is_empty()
+                        && settings.tools.len() <= 64
+                        && settings.tools.iter().all(|tool| capability_name(tool)),
+                    "{name}: invalid MCP tool allowlist"
+                );
+            }
+            for (skill, instructions) in &p.skills {
+                ensure!(
+                    capability_name(skill)
+                        && !instructions.trim().is_empty()
+                        && instructions.len() <= 4096,
+                    "{name}: invalid skill instructions"
+                );
+            }
             if let Some(history) = &p.history {
                 ensure!(
                     env_name(&history.key_env) && (1..=30).contains(&history.days),

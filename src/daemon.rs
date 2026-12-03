@@ -129,13 +129,67 @@ impl Runtime {
                 reply.chars().take(3000).collect()
             }));
         }
+        if text == "/skills" {
+            let skills = self.profile.skills.keys().cloned().collect::<Vec<_>>();
+            return Ok(Some(if skills.is_empty() {
+                "No profile skills configured.".into()
+            } else {
+                skills.join("\n")
+            }));
+        }
+        if text == "/mcp"
+            && self
+                .profile
+                .permissions
+                .allows(&scope.actor, lauren::config::ReviewedAction::McpTool)
+        {
+            let tools = self
+                .profile
+                .mcp
+                .iter()
+                .flat_map(|(server, settings)| {
+                    settings
+                        .tools
+                        .iter()
+                        .map(move |tool| format!("{server}/{tool}"))
+                })
+                .collect::<Vec<_>>();
+            return Ok(Some(if tools.is_empty() {
+                "No profile MCP tools configured.".into()
+            } else {
+                tools.join("\n").chars().take(2800).collect()
+            }));
+        }
         if crate::actions::recognizes(text) {
             let directory = self
                 .settings
                 .parent()
                 .context("missing settings directory")?;
-            return crate::actions::dispatch(directory, &self.name, text, &scope, &self.profile)
-                .map(Some);
+            let (reply, call) =
+                crate::actions::dispatch_turn(directory, &self.name, text, &scope, &self.profile)?;
+            if let Some(call) = call {
+                let result = crate::mcp::call(
+                    &self.http,
+                    &self.name,
+                    &call.server,
+                    &call.tool,
+                    call.arguments.clone(),
+                )
+                .await;
+                let (message, output) = match result {
+                    Ok(output) => (
+                        "MCP request completed. The requester can read it with /results.",
+                        output,
+                    ),
+                    Err(_) => (
+                        "MCP request failed or its outcome is unconfirmed.",
+                        "MCP request failed or its outcome is unconfirmed.".into(),
+                    ),
+                };
+                crate::actions::save_mcp_result(directory, &self.name, call, output)?;
+                return Ok(Some(message.into()));
+            }
+            return Ok(Some(reply));
         }
         use crate::profile_state::Lookup;
         if let Some((command, query)) = text.split_once(char::is_whitespace) {

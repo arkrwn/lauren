@@ -1,7 +1,8 @@
 //! Manager-reviewed actions. Model output never enters this dispatcher.
 use anyhow::{Context, Result, ensure};
-use lauren::config::{Profile, ReviewedAction};
+use lauren::config::{McpServer, Profile, ReviewedAction};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -29,14 +30,18 @@ struct Request {
     created: u64,
     #[serde(default)]
     private: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<Vec<u8>>,
 }
 
 impl Request {
-    fn parse(arguments: &str, scope: &Scope, now: u64) -> Option<Self> {
+    fn parse(arguments: &str, scope: &Scope, profile: &Profile, now: u64) -> Option<Self> {
         let (action, text) = if let Some(text) = arguments.strip_prefix("pin ") {
             (ReviewedAction::Pin, text.trim())
         } else if let Some(text) = arguments.strip_prefix("tool word-count ") {
             (ReviewedAction::ToolWordCount, text.trim())
+        } else if let Some(text) = arguments.strip_prefix("mcp ") {
+            (ReviewedAction::McpTool, text.trim())
         } else if arguments == "system version" {
             (ReviewedAction::SystemVersion, "")
         } else {
@@ -48,19 +53,33 @@ impl Request {
         {
             return None;
         }
+        let (text, binding) = if action == ReviewedAction::McpTool {
+            let (target, _, server, args) = mcp_request(profile, text)?;
+            (format!("{target} {args}"), Some(server_binding(server)?))
+        } else {
+            (text.into(), None)
+        };
         Some(Self {
             action,
             actor: scope.actor.clone(),
             conversation: scope.conversation.clone(),
-            text: text.into(),
+            text,
             created: now,
             private: scope.private,
+            binding,
         })
     }
 
     // A request may outlive a daemon restart and a change of role or allowlist.
     fn still_allowed(&self, profile: &Profile) -> bool {
         if !profile.permissions.allows(&self.actor, self.action) {
+            return false;
+        }
+        if self.action == ReviewedAction::McpTool
+            && !mcp_request(profile, &self.text).is_some_and(|(_, _, server, _)| {
+                self.binding.is_some() && server_binding(server) == self.binding
+            })
+        {
             return false;
         }
         match self.actor.split_once(':') {
@@ -91,8 +110,40 @@ impl Request {
             ReviewedAction::Pin => format!("pin {:?}", self.text),
             ReviewedAction::ToolWordCount => format!("tool word-count {:?}", self.text),
             ReviewedAction::SystemVersion => "system version".into(),
+            ReviewedAction::McpTool => format!("mcp {}", self.text),
         }
     }
+}
+
+fn server_binding(server: &McpServer) -> Option<Vec<u8>> {
+    let config = serde_json::to_vec(server).ok()?;
+    Some(
+        ring::digest::digest(&ring::digest::SHA256, &config)
+            .as_ref()
+            .to_vec(),
+    )
+}
+
+fn mcp_request<'a, 'b>(
+    profile: &'a Profile,
+    text: &'b str,
+) -> Option<(&'b str, &'b str, &'a McpServer, Value)> {
+    let (target, json) = text.split_once(' ')?;
+    let (server, tool) = target.split_once('/')?;
+    let server = profile.mcp.get(server)?;
+    if !server.tools.iter().any(|name| name == tool) {
+        return None;
+    }
+    let args: Value = serde_json::from_str(json).ok()?;
+    args.is_object().then_some((target, tool, server, args))
+}
+
+pub(crate) struct McpCall {
+    id: String,
+    scope: Scope,
+    pub server: McpServer,
+    pub tool: String,
+    pub arguments: Value,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -163,6 +214,7 @@ impl State {
         profile_name: &str,
         profile: &Profile,
         now: u64,
+        call: &mut Option<McpCall>,
     ) -> Result<String> {
         self.pending
             .retain(|_, pin| now.saturating_sub(pin.created) < PENDING_TTL && pin.created <= now);
@@ -177,7 +229,7 @@ impl State {
         };
         match cmd {
             "/request" => {
-                let Some(request) = Request::parse(arguments, scope, now)
+                let Some(request) = Request::parse(arguments, scope, profile, now)
                     .filter(|request| request.still_allowed(profile))
                 else {
                     return Ok("Denied by this profile's action policy.".into());
@@ -285,6 +337,22 @@ impl State {
                     ReviewedAction::ToolWordCount => {
                         format!("Word count: {}", request.text.split_whitespace().count())
                     }
+                    ReviewedAction::McpTool => {
+                        let (_, tool, server, arguments) = mcp_request(profile, &request.text)
+                            .context("MCP request is unavailable")?;
+                        *call = Some(McpCall {
+                            id: id.into(),
+                            scope: Scope {
+                                actor: request.actor,
+                                conversation: request.conversation,
+                                private: request.private,
+                            },
+                            server: server.clone(),
+                            tool: tool.into(),
+                            arguments,
+                        });
+                        return Ok("MCP request approved.".into());
+                    }
                     ReviewedAction::SystemVersion => {
                         format!("Lauren version {}", env!("CARGO_PKG_VERSION"))
                     }
@@ -325,6 +393,7 @@ pub fn recognizes(text: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 pub fn dispatch(
     directory: &Path,
     profile_name: &str,
@@ -332,8 +401,68 @@ pub fn dispatch(
     scope: &Scope,
     profile: &Profile,
 ) -> Result<String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    Ok(dispatch_turn(directory, profile_name, text, scope, profile)?.0)
+}
+
+pub(crate) fn dispatch_turn(
+    directory: &Path,
+    profile_name: &str,
+    text: &str,
+    scope: &Scope,
+    profile: &Profile,
+) -> Result<(String, Option<McpCall>)> {
     let policy = &profile.permissions;
+    let permitted = policy.reviews_enabled()
+        && match text.split_whitespace().next() {
+            Some("/request" | "/results") => true,
+            Some("/pins") => policy.allows(&scope.actor, ReviewedAction::Pin),
+            Some("/requests" | "/approve" | "/deny") => policy.managers.contains(&scope.actor),
+            _ => false,
+        };
+    if !permitted {
+        return Ok(("Denied by this profile's action policy.".into(), None));
+    }
+    update_state(directory, profile_name, |state| {
+        let mut call = None;
+        let reply = state.apply(
+            text,
+            scope,
+            profile_name,
+            profile,
+            crate::telegram_receipts::now()?,
+            &mut call,
+        )?;
+        Ok((reply, call))
+    })
+}
+
+pub(crate) fn save_mcp_result(
+    directory: &Path,
+    profile: &str,
+    call: McpCall,
+    output: String,
+) -> Result<()> {
+    update_state(directory, profile, |state| {
+        if state.results.len() >= 256 {
+            state.results.remove(0);
+        }
+        state.results.push(ActionResult {
+            id: call.id,
+            actor: call.scope.actor,
+            conversation: call.scope.conversation,
+            action: ReviewedAction::McpTool,
+            output,
+        });
+        Ok(())
+    })
+}
+
+fn update_state<T>(
+    directory: &Path,
+    profile_name: &str,
+    change: impl FnOnce(&mut State) -> Result<T>,
+) -> Result<T> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = directory.join(format!(".lauren-actions-{profile_name}.json"));
     let lock_path = path.with_extension("lock");
     let regular_private = |path: &Path| -> Result<bool> {
@@ -349,16 +478,6 @@ pub fn dispatch(
             Err(e) => Err(e.into()),
         }
     };
-    let permitted = policy.reviews_enabled()
-        && match text.split_whitespace().next() {
-            Some("/request" | "/results") => true,
-            Some("/pins") => policy.allows(&scope.actor, ReviewedAction::Pin),
-            Some("/requests" | "/approve" | "/deny") => policy.managers.contains(&scope.actor),
-            _ => false,
-        };
-    if !permitted {
-        return Ok("Denied by this profile's action policy.".into());
-    }
     regular_private(&lock_path)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -377,13 +496,7 @@ pub fn dispatch(
     } else {
         State::default()
     };
-    let result = state.apply(
-        text,
-        scope,
-        profile_name,
-        profile,
-        crate::telegram_receipts::now()?,
-    )?;
+    let result = change(&mut state)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(file.as_file_mut(), &state)?;
     ensure!(
@@ -424,6 +537,51 @@ allowed_users = [1, 2, 3]
             conversation: format!("telegram:{actor}"),
             private: true,
         }
+    }
+
+    #[test]
+    fn mcp_requires_durable_exact_approval_and_current_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dm("1");
+        let manager = dm("2");
+        let mut profile = profile(Permissions {
+            managers: vec![manager.actor.clone()],
+            user_actions: [ReviewedAction::McpTool].into(),
+            ..Permissions::default()
+        });
+        profile.mcp.insert(
+            "catalog".into(),
+            lauren::config::McpServer {
+                endpoint: "http://127.0.0.1:8000/mcp".into(),
+                token_env: None,
+                tools: vec!["search".into()],
+            },
+        );
+        let run = |profile: &Profile, actor: &Scope, command: &str| {
+            dispatch_turn(dir.path(), "fixture", command, actor, profile).unwrap()
+        };
+        let (request, call) = run(
+            &profile,
+            &user,
+            r#"/request mcp catalog/search {"q":"fixture"}"#,
+        );
+        assert!(call.is_none());
+        let id = request.split_whitespace().nth(2).unwrap();
+        let approval = format!("/approve {id}");
+        assert!(run(&profile, &user, &approval).1.is_none());
+        let mut changed = profile.clone();
+        changed
+            .mcp
+            .get_mut("catalog")
+            .unwrap()
+            .endpoint
+            .push_str("/other");
+        assert!(run(&changed, &manager, &approval).1.is_none());
+        let (_, call) = run(&profile, &manager, &approval);
+        let call = call.unwrap();
+        assert_eq!(call.tool, "search");
+        assert_eq!(call.arguments["q"], "fixture");
+        assert!(run(&profile, &manager, &approval).1.is_none());
     }
 
     #[test]
@@ -520,12 +678,26 @@ allowed_users = [1, 2, 3]
             ..Permissions::default()
         });
         let request = state
-            .apply("/request pin sample", &dm("1"), "a", &settings, 100)
+            .apply(
+                "/request pin sample",
+                &dm("1"),
+                "a",
+                &settings,
+                100,
+                &mut None,
+            )
             .unwrap();
         let id = request.split_whitespace().nth(2).unwrap();
         assert!(
             state
-                .apply(&format!("/approve {id}"), &manager, "a", &settings, 700)
+                .apply(
+                    &format!("/approve {id}"),
+                    &manager,
+                    "a",
+                    &settings,
+                    700,
+                    &mut None
+                )
                 .unwrap()
                 .starts_with("Denied")
         );
@@ -540,7 +712,14 @@ allowed_users = [1, 2, 3]
             assert!(recognizes(cmd));
             assert!(
                 state
-                    .apply(cmd, &manager, "a", &profile(Permissions::default()), 701)
+                    .apply(
+                        cmd,
+                        &manager,
+                        "a",
+                        &profile(Permissions::default()),
+                        701,
+                        &mut None
+                    )
                     .unwrap()
                     .starts_with("Denied")
             );
