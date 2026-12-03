@@ -6,7 +6,7 @@ needed to try a terminal conversation.
 ## First login
 
 1. Run `lauren setup`, then open the private URL it prints. The default port is
-   **35148** on **127.0.0.1**. The secret part after the hash grants local admin
+   **35148** at **https://127.0.0.1:35148**. The secret part after the hash grants local admin
    access for this portal process. Do not share the URL or forward the port.
 2. Select **personal**. Set a provider and model under **Model**. For a custom
    API use **Add a custom provider** and select OpenAI-compatible or
@@ -19,6 +19,37 @@ needed to try a terminal conversation.
 
 Run `lauren portal` later to manage settings, or close it with Ctrl+C. The
 portal never starts the messaging gateway and cannot execute agent tools.
+
+## HTTPS certificate
+
+Lauren only serves HTTPS on loopback. If you do not supply a PEM certificate
+and key, it creates and reuses a 90-day self-signed certificate for
+`127.0.0.1`. It lives in `portal-tls/` beside the config; the directory and
+private key are not accessible to other users. Do not commit that directory
+or share the private key. The printed URL still needs a private admin token.
+
+```shell
+lauren bootstrap
+lauren portal --init-cert
+lauren portal
+```
+
+The first two commands let you confirm the certificate location and SHA-256
+fingerprint without starting the listener. A normal browser warns about
+a self-signed certificate. For local testing, trust only the exact
+certificate after verifying its fingerprint, or use a certificate from
+your own local CA. Do not disable certificate verification globally.
+
+```shell
+lauren portal --cert ./local-cert.pem --key ./local-key.pem
+```
+
+The PEM certificate must include the loopback IP as a subject alternative
+name; the key must be a private regular file (mode `0600` or stricter).
+Supply any necessary certificate chain in the cert file. To rotate a
+generated certificate, stop the portal, move the old private
+`portal-tls/` directory aside, and run `lauren portal --init-cert` again.
+Reissue trust only for the replacement certificate.
 
 ## Channels
 

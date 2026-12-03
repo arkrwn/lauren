@@ -10,6 +10,7 @@ src/
   portal/                    Local HTTP, profile forms, QR display; no agent turns
     settings.rs              Profile/provider/vault operations exposed to the portal
     pairing.rs               Operator-controlled, expiring WhatsApp QR display
+    tls.rs                   HTTPS identity and loopback certificate setup
   settings_store/            Validated TOML transactions shared by CLI and portal
   config.rs, bootstrap.rs    Schema, persona files and private starter structure
   daemon.rs, local_chat.rs   Messaging and terminal turn entry points
@@ -24,7 +25,7 @@ starter/                     Default profile, persona files, skills and MCP exam
 tests/                       CLI, portal, native packages and channel simulations
 ```
 
-The portal only accepts its own loopback origin, requires a per-process admin
+The portal only serves HTTPS on loopback, accepts its own origin, requires a per-process admin
 credential, and validates updates under the same settings lock used by CLI
 writes. Save operations use an atomic replacement and reject stale revisions.
 Browser responses do not expose vault values. Do not proxy the portal publicly.
