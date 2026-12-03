@@ -88,6 +88,11 @@ It restores into the active tab, replacing existing chats only after
 confirmation. Restoration turns off unencrypted tab retention for that profile.
 Delete the archive separately if you no longer want that copy.
 
+In **Activity & handoffs**, the profile that started a task can use **Stop
+task** while it is running. Lauren stops waiting locally and discards any
+late result. A provider that already received the request may still finish
+or bill for it.
+
 ## Channels
 
 Set the channel's allowlist and enable it in **Channels**. Save the profile,

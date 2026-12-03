@@ -324,6 +324,7 @@ impl App {
                 | "/api/gateway"
                 | "/api/chat/jobs"
                 | "/api/chat/jobs/start"
+                | "/api/chat/jobs/cancel"
                 | "/api/chat/handoffs"
         ) {
             let result = if route == "/api/chat" {
@@ -344,6 +345,14 @@ impl App {
                             .and_then(|result| result)
                     }
                     "/api/chat/jobs/start" => self.jobs.start(self.path.clone(), body).await,
+                    "/api/chat/jobs/cancel" => {
+                        let path = self.path.clone();
+                        let ledger = self.jobs.clone();
+                        tokio::task::spawn_blocking(move || ledger.cancel(&path, body))
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result)
+                    }
                     "/api/chat/handoffs" => {
                         let path = self.path.clone();
                         tokio::task::spawn_blocking(move || jobs::handoffs(&path, body))

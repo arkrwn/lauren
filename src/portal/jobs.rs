@@ -3,11 +3,12 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use super::chat::{self, Turn};
@@ -50,6 +51,7 @@ struct Job {
 #[derive(Default)]
 struct State {
     items: VecDeque<Job>,
+    stops: BTreeMap<u64, oneshot::Sender<()>>,
     last: u64,
 }
 
@@ -70,6 +72,25 @@ impl Jobs {
             .filter(|job| job.source == name || job.target == name)
             .collect();
         Ok(json!({"jobs": jobs}))
+    }
+
+    pub fn cancel(&self, path: &Path, request: Value) -> Result<Value> {
+        let (name, _) = activity_profile(path, &request)?;
+        let id = request["id"].as_u64().context("Choose a task.")?;
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        let job = state
+            .items
+            .iter_mut()
+            .find(|job| job.id == id && job.source == name && job.state == "running")
+            .context("No running task owned by this profile.")?;
+        job.state = "cancelled";
+        if let Some(stop) = state.stops.remove(&id) {
+            let _ = stop.send(());
+        }
+        Ok(json!({"state":"cancelled"}))
     }
 
     pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
@@ -114,6 +135,7 @@ impl Jobs {
             Ok(())
         })
         .await??;
+        let (stop, stopped) = oneshot::channel();
         let id = {
             let mut state = self
                 .0
@@ -141,6 +163,7 @@ impl Jobs {
                 .checked_add(1)
                 .context("Activity ID limit reached.")?;
             let id = state.last;
+            state.stops.insert(id, stop);
             state.items.push_back(Job {
                 id,
                 mode,
@@ -156,10 +179,20 @@ impl Jobs {
         let ledger = Arc::clone(&self.0);
         let turn = Turn::isolated(input.name, input.revision, input.prompt, pass);
         tokio::spawn(async move {
-            let result = chat::answer(path, turn).await;
-            if let Ok(mut state) = ledger.lock()
-                && let Some(job) = state.items.iter_mut().find(|job| job.id == id)
-            {
+            let result = tokio::select! {
+                biased;
+                _ = stopped => return,
+                result = chat::answer(path, turn) => result,
+            };
+            if let Ok(mut state) = ledger.lock() {
+                state.stops.remove(&id);
+                let Some(job) = state
+                    .items
+                    .iter_mut()
+                    .find(|job| job.id == id && job.state == "running")
+                else {
+                    return;
+                };
                 match result {
                     Ok(reply) => {
                         job.state = "complete";
