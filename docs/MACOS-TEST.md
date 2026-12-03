@@ -1,31 +1,30 @@
 # macOS candidate test
 
-Use Terminal on the Mac where you plan to run Lauren. The source kit contains
-the unpublished candidate and its fixtures. Find the exact commit in
-`SOURCE_REVISION` at the root of the extracted kit.
+Use Terminal on the Mac where you plan to run Lauren. Check Apple Command Line
+Tools with `xcode-select -p`. If they are missing, run `xcode-select --install`
+and finish the installation. You also need Git, Python 3, and
+[Rustup](https://rustup.rs/). On Apple Silicon use a native Terminal and ARM64
+Rust. On Intel use x86-64 Rust.
 
 ## Build and verify the native package
 
-1. Check Apple Command Line Tools with `xcode-select -p`. If missing, run
-   `xcode-select --install` and finish the installation before continuing.
-   You also need Python 3 and [Rustup](https://rustup.rs/). On Apple Silicon,
-   use a native Terminal and ARM64 Rust. On Intel, use x86-64 Rust.
-2. In the directory containing the downloaded source archive and its checksum,
-   run the following.
+```sh
+git clone --branch v0.1.0-candidate --single-branch https://github.com/arkrwn/lauren.git
+cd lauren
+git rev-parse HEAD
+rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+export RUSTUP_TOOLCHAIN=1.95.0
+sh scripts/native-test-package.sh
+```
 
-   ```sh
-   shasum -a 256 -c lauren-macos-test-source.tar.gz.sha256
-   tar -xzf lauren-macos-test-source.tar.gz
-   cd lauren-macos-test
-   rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-   export RUSTUP_TOOLCHAIN=1.95.0
-   sh scripts/native-test-package.sh
-   ```
+If you downloaded the source kit, verify it with
+`shasum -a 256 -c lauren-macos-test-source.tar.gz.sha256`, extract it, and use
+`SOURCE_REVISION` for the commit. Then follow the Rustup and script commands above.
 
-   The script prints the paths of the package, checksum and extracted binary.
-   It verifies the archive and runs streaming, Ratatui, installer and startup
-   fixtures with synthetic data. The package includes the license and
-   attribution manifest. Each run creates a new directory under `target/`.
+The script prints the package, checksum, and extracted binary paths. It runs
+streaming, Ratatui, installer, and startup fixtures with synthetic data. The
+package includes the license and attribution manifest. Each run creates a
+new directory under `target/`.
 
 ## Run the full development gate
 

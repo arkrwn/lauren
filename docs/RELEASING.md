@@ -1,6 +1,6 @@
 # Development and release process
 
-1. Use main as the single shared source. Develop in a local worktree and test the exact revision before integrating. Do not push version branches as a release prerequisite.
+1. Use main as the release source. Test on the candidate branch and merge it after owner acceptance.
 2. Run the [local development gate](DEVELOPMENT.md) with synthetic data. Record the tested commit and platform. Confirm Linux and macOS separately; Linux fixtures do not prove macOS or live chat behavior.
 3. Use SemVer. The 0.0.x series is for iteration; v0.1.0 is the first complete candidate for owner acceptance. Do not treat the source version as a published release. Preserve existing tags and releases.
 4. Package on each intended native platform: build with `cargo build --release --locked`, then run `sh scripts/package.sh target/release/lauren <archive-name>`. Use the installer's platform and version naming conventions. Generate SHA-256 sums, test installer and archives, and include LICENSE and ATTRIBUTION.md.
@@ -8,7 +8,7 @@
 
 ## Native candidate on macOS
 
-Use the source kit to build the unpublished candidate on an Apple Silicon
+Use the candidate branch or source kit to build the unpublished candidate on an Apple Silicon
 or Intel Mac. The native package script runs the installer and archive
 fixtures and exercises the extracted binary. See the [macOS test guide](MACOS-TEST.md).
 
