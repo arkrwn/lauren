@@ -249,6 +249,25 @@ async function main() {
   await page.getByRole("button",{name:"Run task",exact:true}).click();
   await waitText(page.locator("#job-list"),"Result: Browser fixture chat reply");
   assert.equal(chatCalls,2);
+  await page.getByRole("button",{name:"Prepared",exact:true}).click({timeout:4000});
+  const draft = page.getByRole("article").filter({hasText:"Browser synthetic worker"});
+  await waitText(draft,"Browser fixture chat reply");
+  await draft.getByRole("button",{name:"Copy draft",exact:true}).click();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"Browser fixture chat reply");
+  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await waitText(page.locator("#prepared-status"),"No prepared drafts");
+  assert.equal(await draft.count(),0);
+  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await waitText(draft,"Browser fixture chat reply");
+
+  await draft.getByRole("button",{name:"Mark reviewed",exact:true}).click();
+  await waitText(draft,"Reviewed locally");
+  await draft.getByRole("button",{name:"Dismiss draft",exact:true}).click();
+  await waitText(draft,"Dismissed");
+  await draft.getByRole("button",{name:"Return to review",exact:true}).click();
+  await waitText(draft,"Needs review");
+  await page.getByRole("button",{name:"Tasks",exact:true}).click();
+
   await page.getByLabel("Task to share").fill("Browser stop running worker");
   await page.locator("#job-form").getByLabel("Vault passphrase").fill(fakePassphrase);
   await page.getByRole("button",{name:"Run task",exact:true}).click();

@@ -205,6 +205,12 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   local display can shift on a daylight-saving change. Cancel one pending
   occurrence or use **Cancel future repeats** for the entire remaining
   plan. Neither action reverses a provider request already underway.
+- **Prepared:** review completed worker, consultation, and scheduled-task
+  results as drafts under the initiating profile. Copy, mark as reviewed,
+  dismiss, or return a draft for review. These actions do not publish,
+  send, or approve a tool. Drafts and review state are kept only for the
+  current portal process. Consulted profiles see their activity in
+  Tasks, not the originating profile’s Prepared queue.
 - **Skills:** in **Tools & handoff**, save text instructions under a skill name.
   New skills are disabled. Enable only instructions you trust: active skills
   are included in model requests for that profile, not installed as code or

@@ -257,3 +257,13 @@ details,.empty-state{background:#201e21}
 #chat-lines .chat-markdown pre{max-width:100%;overflow:auto;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--field)}
 #chat-lines .chat-markdown :not(pre)>code{padding:.1em .3em;border-radius:.25rem;background:var(--field)}
 #chat-lines .chat-markdown a{color:var(--accent);text-underline-offset:.16em}
+
+
+#prepared-list{display:grid;gap:12px;margin-top:14px}
+.prepared-draft{min-width:0}
+.prepared-draft h3{margin:.2rem 0;overflow-wrap:anywhere}
+.prepared-state{display:inline-block;padding:.2rem .55rem;border:1px solid var(--line);border-radius:12px;color:var(--accent);font-size:.79rem}
+.prepared-text{overflow-wrap:anywhere;margin:.55rem 0;color:var(--text)}
+.prepared-text pre{padding:.7rem .85rem;overflow:auto;background:var(--field);border-radius:10px}
+.prepared-text a{color:var(--accent)}
+.prepared-actions{margin-top:.65rem}

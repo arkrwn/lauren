@@ -335,6 +335,8 @@ impl App {
                 | "/api/chat/jobs/plan"
                 | "/api/chat/jobs/cancel"
                 | "/api/chat/handoffs"
+                | "/api/chat/prepared"
+                | "/api/chat/prepared/review"
         ) {
             let result = if route == "/api/chat" {
                 match serde_json::from_value(body) {
@@ -357,6 +359,21 @@ impl App {
                     "/api/chat/jobs/schedule" => self.jobs.schedule(self.path.clone(), body).await,
                     "/api/chat/jobs/plan" => self.jobs.plan(self.path.clone(), body).await,
                     "/api/chat/jobs/cancel" => self.jobs.cancel(self.path.clone(), body).await,
+                    "/api/chat/prepared" | "/api/chat/prepared/review" => {
+                        let path = self.path.clone();
+                        let ledger = self.jobs.clone();
+                        let review = route.ends_with("/review");
+                        tokio::task::spawn_blocking(move || {
+                            if review {
+                                ledger.review(&path, body)
+                            } else {
+                                ledger.prepared(&path, body)
+                            }
+                        })
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result)
+                    }
                     "/api/chat/handoffs" => {
                         let path = self.path.clone();
                         tokio::task::spawn_blocking(move || jobs::handoffs(&path, body))
