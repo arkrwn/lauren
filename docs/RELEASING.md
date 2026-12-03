@@ -6,6 +6,12 @@
 4. Package on each intended native platform: build with `cargo build --release --locked`, then run `sh scripts/package.sh target/release/lauren <archive-name>`. Use the installer's platform and version naming conventions. Generate SHA-256 sums, test installer and archives, and include LICENSE and ATTRIBUTION.md.
 5. Publish only with explicit owner approval after the real-machine check. Publish one immutable release per version. Keep routine work, builds, tests, and releases off GitHub Actions; do not introduce or run workflows unless the owner asks for a specific run.
 
+## Native candidate on macOS
+
+Use the source kit to build the unpublished candidate on an Apple Silicon
+or Intel Mac. The native package script runs the installer and archive
+fixtures and exercises the extracted binary. See the [macOS test guide](MACOS-TEST.md).
+
 ## Local installation and rollback
 
 For an unpublished build, work from the exact tested commit. Build the binary
