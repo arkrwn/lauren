@@ -37,8 +37,18 @@ impl Pairing {
         };
         let mut active = self.0.lock().await;
         if route == "/api/pair" {
-            if active.as_ref().is_some_and(|a| !a.task.is_finished()) {
-                return error(Code::CONFLICT, "A pairing attempt is already running.");
+            if let Some(attempt) = active.as_ref().filter(|a| !a.task.is_finished()) {
+                return if attempt.profile == name {
+                    data(
+                        Code::OK,
+                        json!({"message":"Resuming the existing WhatsApp pairing."}),
+                    )
+                } else {
+                    error(
+                        Code::CONFLICT,
+                        "Another profile is already pairing WhatsApp.",
+                    )
+                };
             }
             let Ok((_, config)) = settings_store::snapshot(path) else {
                 return error(Code::BAD_REQUEST, "Save valid settings first.");
@@ -112,5 +122,38 @@ impl Pairing {
             }
         }
         data(Code::OK, json!({"done":false,"message":update.status()}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reopening_the_portal_can_resume_its_existing_pairing() {
+        let pairing = Pairing::default();
+        let (send, updates) = watch::channel(whatsapp::QrUpdate::default());
+        let (cancel, stop) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _keep_open = send;
+            let _ = stop.await;
+        });
+        *pairing.0.lock().await = Some(Attempt {
+            profile: "personal".into(),
+            cancel: Some(cancel),
+            updates,
+            result: Arc::new(Mutex::new(None)),
+            task,
+        });
+        let path = Path::new("/unused-settings");
+        let resumed = pairing
+            .handle("/api/pair", path, &json!({"name":"personal"}))
+            .await;
+        let other = pairing
+            .handle("/api/pair", path, &json!({"name":"work"}))
+            .await;
+        assert_eq!(resumed.status(), Code::OK);
+        assert_eq!(other.status(), Code::CONFLICT);
+        pairing.cancel().await;
     }
 }

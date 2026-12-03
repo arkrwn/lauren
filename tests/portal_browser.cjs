@@ -107,13 +107,59 @@ async function main() {
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#title"), "work");
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
+  // Exercise the real portal JS without contacting WhatsApp or using a real QR.
+  let reads = 0, cancels = 0, linked = false, failPoll = false;
+  await page.route(origin + "/api/pair", route => route.fulfill({
+    json: {message: "Waiting for WhatsApp to provide a QR code."}
+  }));
+  await page.route(origin + "/api/qr", async route => {
+    reads++;
+    if (failPoll) { failPoll = false; return route.abort("connectionreset"); }
+    if (cancels) return route.fulfill({json: {done:true, message:"WhatsApp QR pairing cancelled"}});
+    if (linked) return route.fulfill({json: {done:true, message:"WhatsApp linked."}});
+    await route.fulfill({
+      contentType:"image/svg+xml", headers:{"x-qr-seconds":"30"},
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>'
+    });
+  });
+  await page.route(origin + "/api/cancel", route => {
+    cancels++;
+    return route.fulfill({json: {message:"Stopping the pairing attempt."}});
+  });
+  await page.getByRole("button",{name:"Show linking QR"}).click();
+  await page.locator("#qr:visible").waitFor();
+  await page.getByRole("button",{name:"Model",exact:true}).click();
+  assert.equal(await page.locator("#qr").getAttribute("src"),null);
+  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await waitText(page.locator("#title"),"personal");
+  await page.getByRole("button",{name:"Channels",exact:true}).click();
+  assert.equal(await page.locator("#qr").getAttribute("src"),null);
+  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await waitText(page.locator("#title"),"work");
+  await page.locator("#qr:visible").waitFor({timeout:3000});
+  assert(reads >= 2 && cancels === 0);
+  failPoll = true;
+  await waitText(page.locator("#pair-info"),"Reconnecting to the local portal");
+  assert.equal(await page.locator("#qr").getAttribute("src"),null);
+  await page.locator("#qr:visible").waitFor({timeout:3000});
+  linked = true;
+  await waitText(page.locator("#pair-info"),"WhatsApp linked.");
+  assert.equal(await page.locator("#qr").getAttribute("src"),null);
+  assert.equal(await page.locator("#cancel").isVisible(),false);
+  linked = false;
+  await page.getByRole("button",{name:"Show linking QR"}).click();
+  await page.locator("#qr:visible").waitFor({timeout:3000});
+  await page.getByRole("button",{name:"Cancel pairing"}).click();
+  await waitText(page.locator("#pair-info"),"WhatsApp QR pairing cancelled");
+  assert.equal(cancels,1);
+  assert.equal(await page.locator("#qr").getAttribute("src"),null);
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
   assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase));
   assert.equal(models,1);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: fresh portal, two profiles, masked vault, model selection, saved Telegram settings and isolation passed.");
+  console.log("Chromium: fresh portal, two profiles, masked vault, model selection, saved Telegram settings, isolation and simulated WhatsApp pairing passed.");
 }
 main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();
