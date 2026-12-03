@@ -390,6 +390,7 @@ rules = "Ask before scheduling."
             slack: None,
             telegram: None,
             whatsapp: None,
+            history: None,
             hooks: Default::default(),
             permissions: Default::default(),
         };

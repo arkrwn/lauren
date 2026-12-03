@@ -72,11 +72,19 @@ pub struct Profile {
     pub slack: Option<Slack>,
     pub telegram: Option<Telegram>,
     pub whatsapp: Option<WhatsApp>,
+    pub history: Option<HistorySettings>,
     #[serde(default)]
     pub hooks: Hooks,
     #[serde(default)]
     pub permissions: Permissions,
 }
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistorySettings {
+    pub key_env: String,
+    pub days: u8,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
@@ -227,6 +235,12 @@ impl Config {
                 !p.soul.trim().is_empty() && !p.model.trim().is_empty(),
                 "{name}: model and soul required"
             );
+            if let Some(history) = &p.history {
+                ensure!(
+                    env_name(&history.key_env) && (1..=30).contains(&history.days),
+                    "{name}: invalid history configuration"
+                );
+            }
             if let Some(key) = &p.api_key_env {
                 ensure!(env_name(key), "{name}: invalid key reference");
             } else if !matches!(
