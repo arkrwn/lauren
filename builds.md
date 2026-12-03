@@ -15,11 +15,25 @@ Ship `v0.1.0` as the first complete candidate ready for Arie Kurniawan to test e
 - **Rust for production:** daemon, adapters, plugins and ported runtime behavior must stay Rust. Scripts may support builds or tests. Keep dependency and runtime overhead low. Configure providers and chat in Ratatui by default; TOML and the admin CLI remain available for automation, inspection and recovery.
 - **Selective reuse is allowed:** use the approved MIT-licensed Rust reference identified in [the attribution manifest](ATTRIBUTION.md). Compare implementation, tests, known defects and file-level terms before importing. Port focused modules; do not pull in either upstream runtime. The second reference is for behavior and tests unless a compatible Rust implementation can be reused. Regression-test known defects that apply here rather than copying them.
 - **Branding and attribution:** do not name either upstream in README, product docs, UI, branding, or ordinary comments. Preserve copyright, full license notices and pinned revision/path in root `ATTRIBUTION.md`, plus any headers legally required in copied files. Ship the manifest in every release archive. Lauren stays Apache-2.0; reused code keeps its applicable terms. No generated-by footer, AI author, or AI co-author trailer. Use the maintainer's configured Git identity for project commits; never erase third-party credit.
-- **Single branch:** main is the only long-lived branch and handoff source. Test changes in a local worktree before integrating. Do not create remote version branches or leave temporary remote branches behind. Keep semantic versioning from 0.0.1; 0.0.x iterations are unlimited. Preserve published tags/hashes and never rewrite history unless Arie explicitly approves the operation.
+- **Release branch:** main is the long-lived release source. Use the candidate branch for owner testing before merging. Keep semantic versioning from 0.0.1; 0.0.x iterations are unlimited. Preserve published tags/hashes and never rewrite history unless Arie explicitly approves the operation.
 - **Local validation:** run fmt, strict Clippy, locked tests, headless build, streaming/TUI, installer and package fixtures. Do not add, enable, dispatch, or require a GitHub Actions workflow unless Arie explicitly asks for that run in the future. Record the checked SHA, platform, actual results and gaps. Release and deploy only after Arie approves.
 - **Safe testing:** use local fixtures and synthetic credentials by default. Do not deploy, contact real bots, use real credentials, or broaden access without approval. Keep secrets out of settings files, PRs, logs, artifacts and model context. Separate test-bot account acceptance from mocked transport tests. Record exact SHA, test result and remaining limitations for every handoff.
 
-## 4. Linux candidate
+## v0.1.0 candidate on GitHub
+
+Clone the [candidate branch](https://github.com/arkrwn/lauren/tree/v0.1.0-candidate)
+for Mac testing. The Linux package build used
+`6d08c22a1dabb2db5b3d2fc09295edf2cf5dc14a`. Formatting, strict Clippy,
+49 locked Rust tests, debug and release builds, headless streaming, and
+installer and package fixtures passed. The extracted release binary passed
+streaming, System One, Ratatui, and synthetic daemon startup checks.
+
+The Linux x86-64 archive `lauren-v0.1.0-linux-x86_64.tar.gz` requires glibc 2.39 or newer.
+Its SHA-256 is `8d469ed3c5eb50aa619c76d5121d718ec9c9b22d36128b4b81074dfdabb97fe1`.
+Native macOS and dedicated-account acceptance remain pending. See the
+[Mac guide](docs/MACOS-TEST.md) and [release checklist](docs/RELEASING.md#v010-publication-checklist).
+
+## 4. Previous Linux candidate (0.0.6)
 
 | Item | Result |
 | --- | --- |
