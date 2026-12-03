@@ -328,3 +328,49 @@ pub(crate) fn fixture_note(config: &Path, profile: &str) -> Result<()> {
     )?;
     store.save(&data)
 }
+
+const TERMINAL_ACTOR: &str = "local-owner";
+const TERMINAL_CONVERSATION: &str = "terminal";
+
+pub(crate) fn terminal_remember(settings: &Path, profile: &str, text: &str) -> Result<u64> {
+    let scope = Scope::new(TERMINAL_ACTOR, TERMINAL_CONVERSATION)?;
+    let store = Store::open(settings, profile)?;
+    let now = storage::now()?;
+    let mut data = store.load(now)?;
+    let id = data.put(
+        scope,
+        Target::Memory(Kind::Curated),
+        "terminal".into(),
+        text.into(),
+        now,
+    )?;
+    store.save(&data)?;
+    Ok(id)
+}
+
+pub(crate) fn terminal_references(settings: &Path, profile: &str) -> Result<Vec<(String, String)>> {
+    let scope = Scope::new(TERMINAL_ACTOR, TERMINAL_CONVERSATION)?;
+    let Some(store) = Store::existing(settings, profile)? else {
+        return Ok(Vec::new());
+    };
+    let data = store.load(storage::now()?)?;
+    let mut references = Vec::new();
+    for memory in data.memories.into_iter().filter(|m| m.note.scope == scope) {
+        references.push((format!("memory #{}", memory.note.id), memory.note.text));
+    }
+    let mut seen = BTreeSet::new();
+    for article in data
+        .knowledge
+        .into_iter()
+        .rev()
+        .filter(|a| a.note.scope == scope)
+    {
+        if seen.insert(article.key) {
+            references.push((
+                format!("knowledge #{} v{}", article.note.id, article.version),
+                article.note.text,
+            ));
+        }
+    }
+    Ok(references)
+}

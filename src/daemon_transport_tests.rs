@@ -104,8 +104,8 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
         let review_name = name.clone();
         let runtime = Runtime {
             name: name.clone(),
+            providers: Arc::new(BTreeMap::from([(profile.provider.clone(), provider)])),
             profile,
-            provider,
             http: Client::builder().no_proxy().build().unwrap(),
             sessions: HashMap::new(),
             settings,

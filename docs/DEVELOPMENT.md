@@ -13,9 +13,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked
 python3 tests/stream_cli.py target/debug/lauren
-python3 tests/tui_cli.py target/debug/lauren
+python3 tests/fallback_cli.py target/debug/lauren
+python3 tests/portal_cli.py target/debug/lauren
+python3 tests/setup_navigation_cli.py target/debug/lauren
+python3 tests/quick_setup_cli.py target/debug/lauren
+python3 tests/local_chat_pty.py target/debug/lauren
 python3 tests/voice_cli.py target/debug/lauren
-cargo check --locked --no-default-features
+cargo check --locked
 sh tests/install.sh
 sh tests/package.sh target/debug/lauren
 ```

@@ -167,6 +167,27 @@ fn key(pass: &[u8], salt: &[u8]) -> Result<aead::LessSafeKey> {
     ))
 }
 
+pub fn prompt_hidden(prompt: &str) -> Result<Zeroizing<String>> {
+    // Disable echo before publishing the prompt, including for callers that
+    // type or paste as soon as the prompt becomes visible.
+    use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
+    struct Restore(File, Termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = tcsetattr(&self.0, OptionalActions::Now, &self.1);
+        }
+    }
+    let tty = File::open("/dev/tty").context("hidden input needs a controlling terminal")?;
+    let saved = tcgetattr(&tty)?;
+    let mut quiet = saved.clone();
+    quiet
+        .local_modes
+        .remove(LocalModes::ECHO | LocalModes::ECHONL);
+    tcsetattr(&tty, OptionalActions::Now, &quiet)?;
+    let _restore = Restore(tty, saved);
+    Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
+}
+
 pub fn passphrase(interactive: bool) -> Result<Zeroizing<String>> {
     if let Some(path) = std::env::var_os("LAUREN_VAULT_PASSWORD_FILE") {
         let f = File::open(path).context("cannot open vault passphrase file")?;
@@ -195,7 +216,5 @@ pub fn passphrase(interactive: bool) -> Result<Zeroizing<String>> {
         interactive,
         "set LAUREN_VAULT_PASSWORD_FILE to unlock on daemon startup"
     );
-    Ok(Zeroizing::new(rpassword::prompt_password(
-        "Vault passphrase: ",
-    )?))
+    prompt_hidden("Vault passphrase: ")
 }

@@ -20,7 +20,7 @@ lauren init
 lauren version
 ```
 
-Most users should follow the [interactive setup guide](SETUP.md) and skip manual TOML editing. For advanced manual setup, use `lauren edit`. Run all commands in this directory or
+Most users should follow the [local portal setup guide](SETUP.md) and skip manual TOML editing. For advanced manual setup, use `lauren edit`. Run all commands in this directory or
 pass a config path explicitly. Keep a separate TOML for experiments.
 
 ## 2. Choose the provider
@@ -184,7 +184,7 @@ a private scratch directory with two profiles, a provider that can count test
 requests, separate bot identities and synthetic messages. Record the OS,
 architecture, provider request count and exact revision.
 
-1. Run setup from empty settings. Fetch a model catalog, enter a manual ID,
+1. Run setup from an empty private home. Open the portal, add a provider and enter a model ID,
    save, reopen and rotate the test key. Confirm each profile still calls its
    own model and uses its own persona and rules. Verify `lauren check` and a
    streamed `lauren ask`.

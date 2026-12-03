@@ -1,0 +1,19 @@
+# Use the local portal or vault CLI for credentials. Never put a token in this file.
+
+[providers.openrouter]
+protocol = "openai_compatible"
+base_url = "https://openrouter.ai/api/v1"
+
+[profiles.personal]
+provider = "openrouter"
+model = "openrouter/free"
+api_key_env = "LAUREN_PERSONAL_API_KEY"
+soul_file = "profiles/personal/SOUL.md"
+rules_file = "profiles/personal/RULES.md"
+
+[profiles.personal.skill_files]
+concise_summary = "profiles/personal/skills/concise-summary.md"
+task_checklist = "profiles/personal/skills/task-checklist.md"
+
+# Optional MCP example: see profiles/personal/mcp.example.toml.
+# No channel adapters, MCP servers, or action grants are enabled by default.

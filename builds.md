@@ -12,11 +12,11 @@ Ship `v0.1.0` as the first complete candidate ready for Arie Kurniawan to test e
 
 ## 3. Development and GitHub rules
 
-- **Rust for production:** daemon, adapters, plugins and ported runtime behavior must stay Rust. Scripts may support builds or tests. Keep dependency and runtime overhead low. Configure providers and chat in Ratatui by default; TOML and the admin CLI remain available for automation, inspection and recovery.
+- **Rust for production:** daemon, adapters, plugins and ported runtime behavior must stay Rust. Scripts may support builds or tests. Keep dependency and runtime overhead low. Configure providers and chat in the local web portal or TOML; the CLI handles automation, inspection and recovery.
 - **Selective reuse is allowed:** use the approved MIT-licensed Rust reference identified in [the attribution manifest](ATTRIBUTION.md). Compare implementation, tests, known defects and file-level terms before importing. Port focused modules; do not pull in either upstream runtime. The second reference is for behavior and tests unless a compatible Rust implementation can be reused. Regression-test known defects that apply here rather than copying them.
 - **Branding and attribution:** do not name either upstream in README, product docs, UI, branding, or ordinary comments. Preserve copyright, full license notices and pinned revision/path in root `ATTRIBUTION.md`, plus any headers legally required in copied files. Ship the manifest in every release archive. Lauren stays Apache-2.0; reused code keeps its applicable terms. No generated-by footer, AI author, or AI co-author trailer. Use the maintainer's configured Git identity for project commits; never erase third-party credit.
 - **Release branch:** main is the long-lived release source. Use the candidate branch for owner testing before merging. Keep semantic versioning from 0.0.1; 0.0.x iterations are unlimited. Preserve published tags/hashes and never rewrite history unless Arie explicitly approves the operation.
-- **Local validation:** run fmt, strict Clippy, locked tests, headless build, streaming/TUI, installer and package fixtures. Do not add, enable, dispatch, or require a GitHub Actions workflow unless Arie explicitly asks for that run in the future. Record the checked SHA, platform, actual results and gaps. Release and deploy only after Arie approves.
+- **Local validation:** run fmt, strict Clippy, locked tests, portal and streaming fixtures, installer and package fixtures. Do not add, enable, dispatch, or require a GitHub Actions workflow unless Arie explicitly asks for that run in the future. Record the checked SHA, platform, actual results and gaps. Release and deploy only after Arie approves.
 - **Safe testing:** use local fixtures and synthetic credentials by default. Do not deploy, contact real bots, use real credentials, or broaden access without approval. Keep secrets out of settings files, PRs, logs, artifacts and model context. Separate test-bot account acceptance from mocked transport tests. Record exact SHA, test result and remaining limitations for every handoff.
 
 ## v0.1.0 candidate on GitHub
@@ -78,3 +78,5 @@ redacted observed results. Native macOS checks and packaging require a Mac.
 For a Mac, use the [macOS test guide](docs/MACOS-TEST.md) with the exact source
 kit. The native package workflow has been exercised on Linux. Darwin builds
 and fixtures remain pending on Apple hardware.
+
+The older checkpoints describe previously tested builds. The current settings surfaces are TOML, CLI and the local web portal. See [architecture](docs/ARCHITECTURE.md).

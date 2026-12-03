@@ -1,4 +1,7 @@
+mod qr;
 mod queue;
+
+pub use qr::{QrUpdate, pair_qr};
 
 use crate::daemon::{Route, Runtime};
 use anyhow::{Context, Result, bail, ensure};

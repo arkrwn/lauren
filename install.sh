@@ -62,6 +62,12 @@ if [ -d "$destination/lauren" ]; then
     printf >&2 'Install path already contains a lauren directory.\n'
     exit 1
 fi
+if "$staged" --help 2>&1 | grep -Eq '(^[[:space:]]*(lauren[[:space:]]+)?bootstrap([[:space:]]|$)|[|]bootstrap[|])'; then
+    if ! "$staged" bootstrap; then
+        printf >&2 'Lauren starter setup failed. Existing binary left unchanged.\n'
+        exit 1
+    fi
+fi
 mv -f "$staged" "$destination/lauren"
 staged=''
-printf 'Installed %s\nRun: "%s" setup\n' "$version" "$destination/lauren"
+printf 'Installed %s\nNext: "%s" setup\n' "$version" "$destination/lauren"

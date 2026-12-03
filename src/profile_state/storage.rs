@@ -118,7 +118,7 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn open(config: &Path, profile: &str) -> Result<Self> {
+    fn path(config: &Path, profile: &str) -> Result<PathBuf> {
         let config = config
             .canonicalize()
             .context("cannot locate profile settings")?;
@@ -129,10 +129,22 @@ impl Store {
                 .as_encoded_bytes(),
         );
         let directory = parent(&config)?.join(format!(".lauren-memory-{namespace}"));
-        private_directory(&directory)?;
-        let path = directory
+        Ok(directory
             .join(digest_name(profile.as_bytes()))
-            .with_extension("json");
+            .with_extension("json"))
+    }
+
+    pub(super) fn existing(config: &Path, profile: &str) -> Result<Option<Self>> {
+        let path = Self::path(config, profile)?;
+        if !private(parent(&path)?, true)? || !private(&path, false)? {
+            return Ok(None);
+        }
+        Self::open(config, profile).map(Some)
+    }
+
+    pub(super) fn open(config: &Path, profile: &str) -> Result<Self> {
+        let path = Self::path(config, profile)?;
+        private_directory(parent(&path)?)?;
         let lock_path = path.with_extension("lock");
         private(&lock_path, false)?;
         let mut opts = OpenOptions::new();

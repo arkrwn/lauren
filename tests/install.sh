@@ -8,6 +8,10 @@ FAKE_ASSETS=$root/assets
 FAKE_VERSION=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml)
 test -n "$FAKE_VERSION"
 export FAKE_ASSETS FAKE_VERSION
+HOME=$root/home
+LAUREN_HOME=$HOME/.lauren
+export HOME LAUREN_HOME
+mkdir -p "$HOME"
 cat > "$root/mock/uname" <<'SH'
 #!/bin/sh
 case "$1" in -s) echo "$FAKE_OS";; -m) echo "$FAKE_ARCH";; *) exit 1;; esac
@@ -26,7 +30,18 @@ cp "$FAKE_ASSETS/$source" "$dest"
 SH
 cat > "$root/payload/lauren" <<'SH'
 #!/bin/sh
-[ "$1" = "--version" ] && printf '%s\n' "lauren $FAKE_VERSION"
+set -eu
+case "$1" in
+    --version) printf '%s\n' "lauren $FAKE_VERSION" ;;
+    --help) printf 'Usage:\n  lauren setup\n'
+            if [ "${FAKE_LEGACY:-}" != 1 ]; then printf '  lauren bootstrap [DIR]\n'; fi ;;
+    bootstrap) [ "${FAKE_BOOTSTRAP_FAIL:-}" != 1 ] || exit 9
+               mkdir -p "$LAUREN_HOME"
+               if [ ! -e "$LAUREN_HOME/lauren.toml" ]; then
+                   printf 'fixture starter\n' > "$LAUREN_HOME/lauren.toml"
+               fi ;;
+    *) exit 2 ;;
+esac
 SH
 chmod +x "$root/mock/curl" "$root/mock/uname" "$root/payload/lauren"
 for os in linux macos; do
@@ -44,9 +59,24 @@ for os in linux macos; do
         test "$("$root/bin/lauren" --version)" = "lauren $FAKE_VERSION"
     done
 done
+test "$(cat "$LAUREN_HOME/lauren.toml")" = 'fixture starter'
+printf 'custom starter\n' > "$LAUREN_HOME/lauren.toml"
 # The default version should match the package manifest.
 PATH="$root/mock:$PATH" LAUREN_INSTALL_DIR="$root/bin" sh install.sh
 test "$("$root/bin/lauren" --version)" = "lauren $FAKE_VERSION"
+test "$(cat "$LAUREN_HOME/lauren.toml")" = 'custom starter'
+
+# An older artifact might report the same version without the new command.
+FAKE_LEGACY=1 PATH="$root/mock:$PATH" LAUREN_HOME="$root/legacy" \
+    LAUREN_INSTALL_DIR="$root/bin" sh install.sh
+test ! -e "$root/legacy"
+
+# A failed automatic scaffold must not replace the current installation.
+cp "$root/bin/lauren" "$root/previous"
+if FAKE_BOOTSTRAP_FAIL=1 PATH="$root/mock:$PATH" LAUREN_INSTALL_DIR="$root/bin" \
+    sh install.sh "v$FAKE_VERSION"; then exit 1; fi
+cmp "$root/previous" "$root/bin/lauren"
+
 printf 'bad\n' > "$root/assets/SHA256SUMS"
 if PATH="$root/mock:$PATH" LAUREN_INSTALL_DIR="$root/bin" sh install.sh "v$FAKE_VERSION"; then exit 1; fi
 test "$("$root/bin/lauren" --version)" = "lauren $FAKE_VERSION"

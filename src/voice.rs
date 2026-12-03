@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use lauren::{
     config::{Config, Profile, Provider, SpeechSettings, credential, endpoint},
-    provider::{answer, decision},
+    provider::{ModelTurn, decision},
 };
 use reqwest::{Client, RequestBuilder, Response, Url};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -150,7 +150,7 @@ async fn talk(
     backend: &Speech<'_>,
     profile: &str,
     settings: &Profile,
-    provider: &Provider,
+    providers: &std::collections::BTreeMap<String, Provider>,
     input: &Path,
     output: &Path,
 ) -> Result<()> {
@@ -170,14 +170,15 @@ async fn talk(
     {
         bail!("{message}");
     }
-    let reply = answer(
-        &backend.client,
-        profile,
-        provider,
-        settings,
-        &Vec::new(),
-        &text,
-    )
+    let reply = ModelTurn {
+        client: &backend.client,
+        profile_name: profile,
+        providers,
+        profile: settings,
+        history: &Vec::new(),
+        prompt: &text,
+    }
+    .answer(|| Ok(true))
     .await?;
     backend.speak(&reply, output).await
 }
@@ -197,7 +198,7 @@ async fn live(
     backend: &Speech<'_>,
     profile: &str,
     settings: &Profile,
-    provider: &Provider,
+    providers: &std::collections::BTreeMap<String, Provider>,
 ) -> Result<()> {
     ensure!(
         io::stdin().is_terminal(),
@@ -222,7 +223,7 @@ async fn live(
             .status()
             .context("cannot start SoX rec")?;
         ensure!(record.success(), "audio recording failed");
-        if let Err(error) = talk(backend, profile, settings, provider, &input, &output).await {
+        if let Err(error) = talk(backend, profile, settings, providers, &input, &output).await {
             eprintln!("Live Talk turn failed: {error}");
             continue;
         }
@@ -261,7 +262,7 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
     let path = args
         .next()
         .map(PathBuf::from)
-        .unwrap_or_else(|| "lauren.toml".into());
+        .unwrap_or_else(crate::bootstrap::default_settings);
     ensure!(args.next().is_none(), "unexpected speech command argument");
     let config = Config::load(&path)?;
     let settings = config.profiles.get(&profile).context("unknown profile")?;
@@ -287,7 +288,7 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             .timeout(Duration::from_secs(60))
             .build()?,
     };
-    let provider = &config.providers[&settings.provider];
+    let providers = &config.providers;
     match operation.as_str() {
         "transcribe" => println!(
             "{}",
@@ -309,13 +310,13 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
                 &backend,
                 &profile,
                 settings,
-                provider,
+                providers,
                 first.as_deref().context("input required")?,
                 output.as_deref().context("output required")?,
             )
             .await?
         }
-        "live" => live(&backend, &profile, settings, provider).await?,
+        "live" => live(&backend, &profile, settings, providers).await?,
         _ => unreachable!(),
     }
     Ok(())

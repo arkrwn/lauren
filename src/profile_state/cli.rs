@@ -43,7 +43,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let (profile, rest) = args.split_first().context(USAGE)?;
     let (path, rest) = match rest {
         [flag, path, rest @ ..] if flag == "--config" => (PathBuf::from(path), rest),
-        _ => (PathBuf::from("lauren.toml"), rest),
+        _ => (crate::bootstrap::default_settings(), rest),
     };
     let config = Config::load(&path)?;
     ensure!(config.profiles.contains_key(profile), "unknown profile");

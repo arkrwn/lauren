@@ -1,0 +1,9 @@
+# Inactive example. Lauren does not load this file.
+# Only copy the reviewed configuration into lauren.toml when you choose
+# to enable a trusted tool. Set the exact destination and tool allowlist.
+# Manager approval and a separate per-profile action grant are still required.
+#
+# [profiles.personal.mcp.catalog]
+# endpoint = "https://mcp.example.invalid/mcp"
+# token_env = "LAUREN_CATALOG_TOKEN"
+# tools = ["lookup"]

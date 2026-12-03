@@ -44,6 +44,7 @@ mod tests {
     }
 }
 
+pub mod builtin_tools;
 pub mod config;
 pub mod provider;
 

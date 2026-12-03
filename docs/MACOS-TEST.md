@@ -22,7 +22,7 @@ If you downloaded the source kit, verify it with
 `SOURCE_REVISION` for the commit. Then follow the Rustup and script commands above.
 
 The script prints the package, checksum, and extracted binary paths. It runs
-streaming, Ratatui, installer, and startup fixtures with synthetic data. The
+streaming, portal, installer, and startup fixtures with synthetic data. The
 package includes the license, attribution manifest, and dependency notices. Each run creates a
 new directory under `target/`.
 
@@ -35,8 +35,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 cargo build --locked
-cargo build --locked --release --no-default-features --target-dir target/headless
-python3 tests/stream_cli.py target/headless/release/lauren
+python3 tests/portal_cli.py target/release/lauren
 ```
 
 For dedicated-account testing, use the absolute path of the extracted binary
