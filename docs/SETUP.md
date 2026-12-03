@@ -163,6 +163,12 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   passphrase. Turn it off to clear the stored copy. A changed model route
   clears the old state. Use `/help`, `/model`, `/new`, `/activity`, or `/usage`;
   usage counts completed turns, not provider tokens or costs.
+- **Tasks:** open **Tasks** from Workspace or type `/activity` in Chat.
+  Start a text-only worker or consult a mutually allowed profile. Recent runs
+  are visible only to the initiating or receiving profile and clear when the
+  portal exits. Only the initiating profile can stop a running task. This
+  discards its result locally, not work the provider has already received.
+  Reviewed channel handoffs remain under **Chat → Handoffs**.
 - **Skills:** in **Tools & handoff**, save text instructions under a skill name.
   New skills are disabled. Enable only instructions you trust: active skills
   are included in model requests for that profile, not installed as code or

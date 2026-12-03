@@ -11,6 +11,7 @@ if (freshToken) history.replaceState(null, "", "/");
 const pages = {
   overview:["Workspace","Overview","Set up your profile, then test it before connecting a messaging platform."],
   chat:["Workspace","Chat","Talk to your selected profile locally."],
+  tasks:["Workspace","Tasks","Run a worker, consult another bot, or check the results for this profile."],
   memory:["Workspace","Memory & knowledge","Manage the local references this profile can use in chat."],
   model:["Configuration","Model","Choose a provider, a primary model, and optional fallbacks."],
   persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
@@ -29,7 +30,7 @@ const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
 const chats = new Map();
-let activityEpoch = 0, activityTimer = null, historyScope = "";
+let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
   $("status").textContent = text;
@@ -101,9 +102,12 @@ function showPanel(view) {
     window.laurenArchive?.clear();
     window.laurenVoice?.stop();
     $("chat-form").elements.passphrase.value = "";
+    handoffEpoch++;
+  }
+  if (view !== "tasks") {
     $("job-form").elements.passphrase.value = "";
-    clearTimeout(activityTimer);
-    activityEpoch++;
+    clearTimeout(taskTimer);
+    taskEpoch++;
   }
   if (view !== "gateway") $("gateway-form").elements.passphrase.value = "";
   if (view !== "vault") {
@@ -129,7 +133,8 @@ function showPanel(view) {
   if (view === "memory" && selected) refreshReferences();
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
-  if (view === "chat" && selected && !$("activity-panel").hidden) refreshActivity();
+  if (view === "tasks" && selected) refreshTasks();
+  if (view === "chat" && selected && !$("activity-panel").hidden) refreshHandoffs();
 }
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
@@ -1007,7 +1012,7 @@ $("chat-reset").onclick = resetChat;
 function handleCommand(command,name) {
   const thread = currentThread(name);
   if (command === "/new") { resetChat(); return; }
-  if (command === "/activity") { chatView(true); return; }
+  if (command === "/activity") { navigate("tasks"); return; }
   if (command === "/help") {
     $("chat-command-list").hidden = false;
     $("chat-command-list").open = true;
@@ -1087,30 +1092,23 @@ function chatView(showActivity) {
   $("activity-panel").hidden = !showActivity;
   $("conversation-tab").setAttribute("aria-pressed",String(!showActivity));
   $("activity-tab").setAttribute("aria-pressed",String(showActivity));
-  if (showActivity) refreshActivity();
-  else {
-    clearTimeout(activityTimer);
-    activityEpoch++;
-    $("job-form").elements.passphrase.value = "";
-  }
+  if (showActivity) refreshHandoffs();
+  else handoffEpoch++;
 }
 $("conversation-tab").onclick = () => chatView(false);
 $("activity-tab").onclick = () => chatView(true);
-async function refreshActivity() {
-  clearTimeout(activityTimer);
-  const epoch = ++activityEpoch, name = selected;
-  const isCurrent = () => epoch === activityEpoch && name === selected;
-  if ($("activity-panel").dataset.profile !== name) {
-    $("activity-panel").dataset.profile = name;
-    $("job-list").replaceChildren();
-    $("handoff-list").replaceChildren();
-    $("job-status").textContent = "";
-    $("handoff-status").textContent = "";
+async function refreshTasks() {
+  clearTimeout(taskTimer);
+  const epoch = ++taskEpoch, name = selected, list = $("job-list"), status = $("job-status");
+  const isCurrent = () => panel === "tasks" && epoch === taskEpoch && name === selected;
+  if (list.dataset.profile !== name) {
+    list.dataset.profile = name;
+    list.replaceChildren();
+    status.textContent = "";
   }
   try {
     const {jobs} = await api("chat/jobs",{name});
     if (!isCurrent()) return;
-    const list = $("job-list");
     list.replaceChildren();
     for (const job of jobs) {
       const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
@@ -1123,26 +1121,34 @@ async function refreshActivity() {
           stop.disabled = true;
           try {
             await api("chat/jobs/cancel",{name,id:job.id});
-            if (selected === name && panel === "chat" && !$("activity-panel").hidden) {
+            if (selected === name && panel === "tasks") {
               $("job-status").textContent = "Task #" + job.id + " stopped locally.";
-              await refreshActivity();
+              await refreshTasks();
             }
           } catch (error) {
-            if (selected === name) $("job-status").textContent = error.message;
+            if (selected === name && panel === "tasks") status.textContent = error.message;
           } finally { stop.disabled = false; }
         };
         row.append(stop);
       }
     }
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
-    if (jobs.some(j=>j.state === "running")) activityTimer = setTimeout(refreshActivity,1100);
+    if (jobs.some(j=>j.state === "running")) taskTimer = setTimeout(refreshTasks,1100);
   } catch(error) {
     if (isCurrent()) $("job-status").textContent = error.message;
+  }
+}
+async function refreshHandoffs() {
+  const epoch = ++handoffEpoch, name = selected, list = $("handoff-list");
+  const isCurrent = () => panel === "chat" && !$("activity-panel").hidden && epoch === handoffEpoch && name === selected;
+  if (list.dataset.profile !== name) {
+    list.dataset.profile = name;
+    list.replaceChildren();
+    $("handoff-status").textContent = "";
   }
   try {
     const {handoffs} = await api("chat/handoffs",{name});
     if (!isCurrent()) return;
-    const list = $("handoff-list");
     list.replaceChildren();
     $("handoff-status").textContent = handoffs.length ? "" : "No outstanding reviewed handoffs.";
     for (const item of handoffs) appendRecord(list,"#" + item.id + " · " + item.source + " → " + item.target,item.state);
@@ -1150,7 +1156,7 @@ async function refreshActivity() {
     if (isCurrent()) $("handoff-status").textContent = error.message;
   }
 }
-$("activity-refresh").onclick = refreshActivity;
+$("activity-refresh").onclick = refreshTasks;
 $("job-form").elements.mode.onchange = event => { $("job-target").hidden = event.target.value !== "consult"; };
 action($("job-form"), async () => {
   const form = $("job-form");
@@ -1167,7 +1173,7 @@ action($("job-form"), async () => {
     if (selected !== source) return;
     form.elements.prompt.value = "";
     $("job-status").textContent = "Task #" + result.id + " started.";
-    if (panel === "chat" && !$("activity-panel").hidden) await refreshActivity();
+    if (panel === "tasks") await refreshTasks();
   } catch(error) { if (selected === source) $("job-status").textContent = error.message; }
 });
 async function refreshReferences(page = referencePage) {
