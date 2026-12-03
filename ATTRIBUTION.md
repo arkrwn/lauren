@@ -5,12 +5,16 @@ keeps its applicable license terms. When adapting code, record its source
 path and pinned revision here, include the required notice text, and preserve
 required headers in the affected files.
 
+[Dependency license notices](DEPENDENCY-LICENSES.txt) cover the locked Cargo
+dependency graph for the macOS and glibc Linux release targets.
+
 ## Attribution index
 
 | Component | Use in Lauren | Source and revision | License |
 | --- | --- | --- | --- |
 | Reconnect backoff | Adapted code in `src/reconnect.rs` | [Moltis, `crates/slack/src/socket_reconnect.rs` at `8a12400d`](https://github.com/moltis-org/moltis/blob/8a12400d/crates/slack/src/socket_reconnect.rs) | [MIT](#reconnect-backoff) |
 | WhatsApp client and workspace crates | Linked-device transport, SQLite backend, and inbound durability hook | [Version 0.8.0 at `f326af669b36263a23ecbf682ab64580098b1faa`](https://github.com/oxidezap/whatsapp-rust/tree/f326af669b36263a23ecbf682ab64580098b1faa) | [MIT](#whatsapp-linked-device-dependencies) |
+| SQLite | Bundled database engine | [SQLite 3.54.1 amalgamation](https://www.sqlite.org/src/info/555e07ef33f69a0957d24d8e555b702464a1) in `libsqlite3-sys` 0.40.0 | [Public domain](https://sqlite.org/copyright.html) |
 | Curve arithmetic | Included in the linked crypto component | Linked-device dependency stack above | [BSD-3-Clause](#curve-arithmetic) |
 
 ## Full license notices

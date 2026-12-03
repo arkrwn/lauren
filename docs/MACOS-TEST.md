@@ -23,7 +23,7 @@ If you downloaded the source kit, verify it with
 
 The script prints the package, checksum, and extracted binary paths. It runs
 streaming, Ratatui, installer, and startup fixtures with synthetic data. The
-package includes the license and attribution manifest. Each run creates a
+package includes the license, attribution manifest, and dependency notices. Each run creates a
 new directory under `target/`.
 
 ## Run the full development gate

@@ -1,0 +1,18 @@
+Lauren dependency license notices
+
+Generated from Cargo.lock with cargo-about 0.9.3.
+Targets: macOS and Linux (glibc), ARM64 and x86-64.
+See ATTRIBUTION.md for separately documented upstream code and notices.
+
+{{#each licenses}}
+-------------------------------------------------------------------------------
+{{name}} ({{id}})
+
+Applies to:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}
