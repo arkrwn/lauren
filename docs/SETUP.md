@@ -75,7 +75,10 @@ Set the channel's allowlist and enable it in **Channels**. Save the profile,
 then add any token in **Vault**. Slack uses app and bot tokens; Telegram uses a
 bot token. For WhatsApp, save the linked handset and at least one different
 allowed contact, then use **Show linking QR** with the phone's Linked Devices
-screen. If another gateway is using the same handset, stop it first.
+screen. The QR is displayed only on the profile that started pairing. If you
+reload the browser while the portal is still running, return to that profile
+and select **Show linking QR** again to resume. If another gateway is using
+the same handset, stop it first.
 For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
 enable Socket Mode, generate an app token with `connections:write`, then install
 the app to the test workspace to get a bot token. Invite it into each allowed

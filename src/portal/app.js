@@ -8,7 +8,7 @@ if (/^[a-f0-9]{64}$/.test(fragment)) {
 const token = sessionStorage.getItem("laurenPortal");
 let selected = "", revision = "", panel = "model", providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
-let profileRequest = 0, loadedProvider = "", fallbackDirty = false;
+let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
@@ -23,12 +23,14 @@ async function api(route, body = {}, signal) {
     return {img: await response.blob(), seconds: response.headers.get("x-qr-seconds")};
   }
   const data = await response.json();
-  if (!response.ok) throw Error(data.error || "Settings request failed.");
+  if (!response.ok) {
+    const error = Error(data.error || "Settings request failed.");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 function stopPreview() {
-  clearTimeout(timer);
-  timer = null;
   if (qrUrl) URL.revokeObjectURL(qrUrl);
   qrUrl = "";
   $("qr").removeAttribute("src");
@@ -42,6 +44,7 @@ function showPanel(view) {
   for (const button of $("sections").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.panel === view));
   $("save").hidden = view === "vault";
   $("provider-section").hidden = view !== "model";
+  renderPairing();
 }
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
@@ -97,8 +100,6 @@ async function openProfile(name) {
   for (const button of $("profiles").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.name === name));
   $("sections").hidden = false;
   profile.hidden = false;
-  $("pair-info").textContent = "";
-  $("cancel").hidden = true;
   dirty = false;
   updateProviderNote();
   showPanel(panel);
@@ -281,40 +282,88 @@ $("catalog-model").onchange = event => {
   dirty = true;
   $("catalog-status").textContent = "Model selected. Save the profile to use it.";
 };
-async function poll(name) {
-  if (name !== selected || panel !== "channels" || $("cancel").hidden) return;
+function pairingVisible(attempt) {
+  return attempt && selected === attempt.name && panel === "channels";
+}
+function renderPairing() {
+  const visible = pairingVisible(pairing);
+  $("pair-info").textContent = visible ? pairing.message : "";
+  $("pair").disabled = Boolean(pairing && !pairing.done);
+  $("cancel").hidden = !visible || pairing.starting || pairing.done;
+  $("cancel").disabled = Boolean(visible && pairing.cancelling);
+  if (!visible || pairing.done || pairing.cancelling) stopPreview();
+}
+async function poll(attempt) {
+  if (attempt !== pairing || attempt.done) return;
   try {
-    const result = await api("qr",{name});
-    if (name !== selected || panel !== "channels" || $("cancel").hidden) return;
-    stopPreview();
+    const result = await api("qr", {name:attempt.name}, AbortSignal.timeout(5000));
+    if (attempt !== pairing || attempt.done) return;
+    attempt.failures = 0;
+    const visible = pairingVisible(attempt);
+    if (visible) stopPreview();
     if (result.img) {
-      qrUrl = URL.createObjectURL(result.img);
-      $("qr").src = qrUrl;
-      $("qr").hidden = false;
-      $("pair-info").textContent = "Open Linked devices in WhatsApp and scan. Valid for " + result.seconds + " seconds.";
-    } else {
-      $("pair-info").textContent = result.message;
-      if (result.done) { $("cancel").hidden = true; return; }
+      if (!attempt.cancelling) {
+        attempt.message = "Open Linked devices in WhatsApp and scan. Valid for " + result.seconds + " seconds.";
+        if (visible) {
+          qrUrl = URL.createObjectURL(result.img);
+          $("qr").src = qrUrl;
+          $("qr").hidden = false;
+        }
+      }
+    } else if (result.done || !attempt.cancelling) {
+      attempt.message = result.message;
+      attempt.done = result.done;
     }
-    timer = setTimeout(() => poll(name), 850);
-  } catch(error) { stopPreview(); $("pair-info").textContent = error.message; }
+  } catch (error) {
+    if (attempt !== pairing || attempt.done) return;
+    if (pairingVisible(attempt)) stopPreview();
+    const retryable = !error.status || error.status >= 500;
+    attempt.failures = (attempt.failures || 0) + 1;
+    attempt.done = !retryable || attempt.failures > 3;
+    attempt.message = attempt.done
+      ? (retryable ? "Lost connection to the local portal. Reopen it and select Show linking QR to resume." : error.message)
+      : "Reconnecting to the local portal…";
+  }
+  renderPairing();
+  if (!attempt.done) timer = setTimeout(() => poll(attempt), 850);
 }
 $("pair").onclick = async () => {
+  if (pairing && !pairing.done) return;
+  if (dirty || fallbackDirty) {
+    $("pair-info").textContent = "Save profile changes before linking WhatsApp.";
+    return;
+  }
+  clearTimeout(timer);
+  const attempt = {name:selected, starting:true, message:"Starting WhatsApp pairing…"};
+  pairing = attempt;
+  renderPairing();
   try {
-    if (dirty) throw Error("Save WhatsApp settings first.");
-    const name = selected;
-    const result = await api("pair",{name});
-    $("pair-info").textContent = result.message;
-    $("cancel").hidden = false;
-    poll(name);
-  } catch(error) { $("pair-info").textContent = error.message; }
+    const result = await api("pair", {name:attempt.name}, AbortSignal.timeout(5000));
+    attempt.message = result.message;
+  } catch (error) {
+    attempt.message = error.message;
+    attempt.done = true;
+  }
+  attempt.starting = false;
+  renderPairing();
+  if (!attempt.done) poll(attempt);
 };
 $("cancel").onclick = async () => {
-  const name = selected;
-  stopPreview();
-  $("cancel").hidden = true;
-  try { $("pair-info").textContent = (await api("cancel",{name})).message; }
-  catch(error) { $("pair-info").textContent = error.message; }
+  const attempt = pairing;
+  if (!pairingVisible(attempt) || attempt.starting || attempt.done || attempt.cancelling) return;
+  attempt.cancelling = true;
+  attempt.message = "Stopping the pairing attempt.";
+  renderPairing();
+  try {
+    const result = await api("cancel", {name:attempt.name}, AbortSignal.timeout(5000));
+    if (attempt === pairing && !attempt.done) attempt.message = result.message;
+  } catch (error) {
+    if (attempt === pairing && !attempt.done) {
+      attempt.cancelling = false;
+      attempt.message = error.message;
+    }
+  }
+  if (attempt === pairing) renderPairing();
 };
 if (token) list().catch(e => status(e.message, true));
 else status("Open the private URL printed by lauren portal. If it expired, restart the portal.", true);
