@@ -919,7 +919,7 @@ function renderChat() {
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
   for (const [prompt,reply] of thread.turns) {
     appendRecord(lines,"You",prompt);
-    appendRecord(lines,"Lauren",reply);
+    appendRecord(lines,"Lauren",reply,true);
   }
   if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
   if (thread.partial) {
@@ -952,7 +952,7 @@ $("conversation").onchange = event => {
   $("chat-form").reset();
   renderChat();
 };
-function appendRecord(list, title, value) {
+function appendRecord(list, title, value, canCopy = false) {
   const row = document.createElement("li");
   const label = document.createElement("strong");
   const body = document.createElement("p");
@@ -960,6 +960,26 @@ function appendRecord(list, title, value) {
   label.textContent = title;
   body.textContent = value;
   row.append(label, body);
+  if (canCopy) {
+    const actions = document.createElement("div");
+    const copy = document.createElement("button");
+    const feedback = document.createElement("span");
+    actions.className = "message-actions";
+    copy.type = "button";
+    copy.className = "quiet";
+    copy.textContent = "Copy reply";
+    feedback.setAttribute("role","status");
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        feedback.textContent = "Copied";
+      } catch {
+        feedback.textContent = "Clipboard unavailable; select the reply to copy it.";
+      }
+    };
+    actions.append(copy,feedback);
+    row.append(actions);
+  }
   list.append(row);
   return row;
 }
@@ -1062,10 +1082,18 @@ $("conversation-tab").onclick = () => chatView(false);
 $("activity-tab").onclick = () => chatView(true);
 async function refreshActivity() {
   clearTimeout(activityTimer);
-  const epoch = ++activityEpoch;
+  const epoch = ++activityEpoch, name = selected;
+  const isCurrent = () => epoch === activityEpoch && name === selected;
+  if ($("activity-panel").dataset.profile !== name) {
+    $("activity-panel").dataset.profile = name;
+    $("job-list").replaceChildren();
+    $("handoff-list").replaceChildren();
+    $("job-status").textContent = "";
+    $("handoff-status").textContent = "";
+  }
   try {
-    const {jobs} = await api("chat/jobs");
-    if (epoch !== activityEpoch) return;
+    const {jobs} = await api("chat/jobs",{name});
+    if (!isCurrent()) return;
     const list = $("job-list");
     list.replaceChildren();
     for (const job of jobs) {
@@ -1075,17 +1103,17 @@ async function refreshActivity() {
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
     if (jobs.some(j=>j.state === "running")) activityTimer = setTimeout(refreshActivity,1100);
   } catch(error) {
-    if (epoch === activityEpoch) $("job-status").textContent = error.message;
+    if (isCurrent()) $("job-status").textContent = error.message;
   }
   try {
-    const {handoffs} = await api("chat/handoffs");
-    if (epoch !== activityEpoch) return;
+    const {handoffs} = await api("chat/handoffs",{name});
+    if (!isCurrent()) return;
     const list = $("handoff-list");
     list.replaceChildren();
     $("handoff-status").textContent = handoffs.length ? "" : "No outstanding reviewed handoffs.";
     for (const item of handoffs) appendRecord(list,"#" + item.id + " · " + item.source + " → " + item.target,item.state);
   } catch(error) {
-    if (epoch === activityEpoch) $("handoff-status").textContent = error.message;
+    if (isCurrent()) $("handoff-status").textContent = error.message;
   }
 }
 $("activity-refresh").onclick = refreshActivity;
@@ -1102,10 +1130,11 @@ action($("job-form"), async () => {
   form.elements.passphrase.value = "";
   try {
     const result = await api("chat/jobs/start",body);
+    if (selected !== source) return;
     form.elements.prompt.value = "";
     $("job-status").textContent = "Task #" + result.id + " started.";
     if (panel === "chat" && !$("activity-panel").hidden) await refreshActivity();
-  } catch(error) { $("job-status").textContent = error.message; }
+  } catch(error) { if (selected === source) $("job-status").textContent = error.message; }
 });
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;

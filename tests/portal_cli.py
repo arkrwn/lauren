@@ -193,15 +193,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("Bearer local-model-key","dashboard-rate-limit"),
                 ("Bearer local-backup-key","dashboard-backup"),
             ]
-            assert call("chat/jobs")["jobs"] == []
+            assert call("chat/jobs", {"name":"personal"})["jobs"] == []
             worker = call("chat/jobs/start", profile_payload(mode="worker", prompt="Isolated worker notes",passphrase=passphrase))
             for _ in range(50):
-                state = next(j for j in call("chat/jobs")["jobs"] if j["id"] == worker["id"])
+                state = next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == worker["id"])
                 if state["state"] != "running":
                     break
                 time.sleep(.1)
             assert state["state"] == "complete" and state["reply"] == "Fixture dashboard reply"
             assert state["target"] == "personal" and "passphrase" not in state
+            assert call("chat/jobs", {"name":"work"})["jobs"] == [], "a private worker must not appear in another profile"
             count = len(requests)
             call("chat/jobs/start", profile_payload(mode="consult", source="work", prompt="Ask another bot",passphrase=passphrase), want=400)
             assert len(requests) == count
@@ -213,12 +214,15 @@ with tempfile.TemporaryDirectory() as tmp:
             call("save", profile_payload(settings=vals))
             consult = call("chat/jobs/start", profile_payload(mode="consult",source="work",prompt="Ask another bot",passphrase=passphrase))
             for _ in range(50):
-                state = next(j for j in call("chat/jobs")["jobs"] if j["id"] == consult["id"])
+                state = next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == consult["id"])
                 if state["state"] != "running":
                     break
                 time.sleep(.1)
             assert state["state"] == "complete" and state["source"] == "work" and state["target"] == "personal"
-            assert call("chat/handoffs")["handoffs"] == []
+            assert [job["id"] for job in call("chat/jobs", {"name":"work"})["jobs"]] == [consult["id"]]
+            call("chat/jobs", {"name":"unknown"}, want=400)
+            assert call("chat/handoffs", {"name":"personal"})["handoffs"] == []
+            call("chat/handoffs", want=400)
             locked = call("credentials",profile_payload())
             assert locked["locked"] and all(row["status"] == "locked" for row in locked["entries"])
             checked = call("credentials",profile_payload(passphrase=passphrase))
