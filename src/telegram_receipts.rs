@@ -65,23 +65,7 @@ impl<K: ReceiptKey> Receipts<K> {
         let lock = options.open(&lock_path)?;
         lock.try_lock()
             .context("channel receipt state is already locked or unavailable")?;
-        let ids: BTreeMap<K, u64> = if check_regular(&path)? {
-            let mut bytes = Vec::new();
-            File::open(&path)?
-                .take(MAX_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 <= MAX_FILE_BYTES,
-                "channel receipt state too large"
-            );
-            serde_json::from_slice(&bytes).context("invalid channel receipt state")?
-        } else {
-            BTreeMap::new()
-        };
-        ensure!(
-            ids.len() <= MAX_RECEIPTS && ids.keys().all(ReceiptKey::valid),
-            "invalid channel receipt state"
-        );
+        let ids = read_ids(&path)?;
         Ok(Self {
             path,
             ids,
@@ -126,6 +110,31 @@ impl<K: ReceiptKey> Receipts<K> {
         File::open(directory)?.sync_all()?;
         Ok(())
     }
+}
+
+pub fn inspect<K: ReceiptKey>(path: &Path) -> Result<()> {
+    read_ids::<K>(path).map(|_| ())
+}
+
+fn read_ids<K: ReceiptKey>(path: &Path) -> Result<BTreeMap<K, u64>> {
+    let ids: BTreeMap<K, u64> = if check_regular(path)? {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_FILE_BYTES,
+            "channel receipt state too large"
+        );
+        serde_json::from_slice(&bytes).context("invalid channel receipt state")?
+    } else {
+        BTreeMap::new()
+    };
+    ensure!(
+        ids.len() <= MAX_RECEIPTS && ids.keys().all(ReceiptKey::valid),
+        "invalid channel receipt state"
+    );
+    Ok(ids)
 }
 
 fn check_regular(path: &Path) -> Result<bool> {
