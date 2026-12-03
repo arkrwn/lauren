@@ -1,7 +1,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +85,20 @@ pub struct Profile {
     pub hooks: Hooks,
     #[serde(default)]
     pub permissions: Permissions,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_files: BTreeMap<String, PathBuf>,
+    #[serde(skip)]
+    pub loaded_skills: BTreeMap<String, String>,
 }
+impl Profile {
+    pub fn skill_instructions(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.skills
+            .iter()
+            .chain(&self.loaded_skills)
+            .map(|(name, instructions)| (name.as_str(), instructions.as_str()))
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySettings {
@@ -230,11 +247,53 @@ pub fn secret(name: &str) -> Result<String> {
 impl Config {
     pub fn load(path: &std::path::Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path).context("cannot read settings")?;
-        let cfg: Self = toml::from_str(&raw)
+        let mut cfg: Self = toml::from_str(&raw)
             .map_err(|e| anyhow::anyhow!("invalid settings TOML at byte range {:?}", e.span()))?;
         cfg.validate()?;
+        cfg.load_skill_files(path)?;
         Ok(cfg)
     }
+    pub fn load_skill_files(&mut self, settings: &Path) -> Result<()> {
+        if self
+            .profiles
+            .values()
+            .all(|profile| profile.skill_files.is_empty())
+        {
+            return Ok(());
+        }
+        let root = settings
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()
+            .context("skill directory unavailable")?;
+        for profile in self.profiles.values_mut() {
+            profile.loaded_skills.clear();
+            for (name, file) in &profile.skill_files {
+                let path = root
+                    .join(file)
+                    .canonicalize()
+                    .context("configured skill unavailable")?;
+                ensure!(
+                    path.starts_with(&root) && path.is_file(),
+                    "skill file must stay within the settings directory"
+                );
+                let mut contents = String::new();
+                std::fs::File::open(&path)
+                    .context("cannot open skill file")?
+                    .take(4097)
+                    .read_to_string(&mut contents)
+                    .context("cannot read skill file")?;
+                ensure!(
+                    !contents.trim().is_empty() && contents.len() <= 4096,
+                    "skill file must contain 1–4096 bytes"
+                );
+                profile.loaded_skills.insert(name.clone(), contents);
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.profiles.is_empty(),
@@ -262,7 +321,7 @@ impl Config {
                 "{name}: model and soul required"
             );
             ensure!(
-                p.mcp.len() <= 8 && p.skills.len() <= 8,
+                p.mcp.len() <= 8 && p.skills.len() + p.skill_files.len() <= 8,
                 "{name}: too many MCP servers or skills"
             );
             for (server, settings) in &p.mcp {
@@ -280,6 +339,17 @@ impl Config {
                         && settings.tools.len() <= 64
                         && settings.tools.iter().all(|tool| capability_name(tool)),
                     "{name}: invalid MCP tool allowlist"
+                );
+            }
+            for (name, file) in &p.skill_files {
+                ensure!(
+                    capability_name(name)
+                        && !p.skills.contains_key(name)
+                        && file.extension().is_some_and(|suffix| suffix == "md")
+                        && file
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_))),
+                    "{name}: invalid skill file configuration"
                 );
             }
             for (skill, instructions) in &p.skills {

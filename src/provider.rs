@@ -66,7 +66,7 @@ fn request_parts(
         std::borrow::Cow::Owned(format!("{}\n\nRules:\n{}", profile.soul, profile.rules))
     };
     let mut instructions = instructions;
-    for (name, skill) in &profile.skills {
+    for (name, skill) in profile.skill_instructions() {
         use std::fmt::Write;
         write!(instructions.to_mut(), "\n\nSkill {name}:\n{skill}")?;
     }
@@ -437,6 +437,8 @@ calendar = "Use local time."
             history: None,
             mcp: Default::default(),
             skills: Default::default(),
+            skill_files: Default::default(),
+            loaded_skills: Default::default(),
             hooks: Default::default(),
             permissions: Default::default(),
         };

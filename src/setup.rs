@@ -258,6 +258,8 @@ impl Form {
             history: None,
             mcp: Default::default(),
             skills: Default::default(),
+            skill_files: Default::default(),
+            loaded_skills: Default::default(),
             hooks: Default::default(),
             permissions: Default::default(),
         });
@@ -426,6 +428,7 @@ impl Form {
     }
     fn save(&mut self, path: &Path) -> Result<()> {
         let (mut cfg, pending) = self.draft()?;
+        cfg.load_skill_files(path)?;
         let parent = directory(path);
         let mut lock_opts = fs::OpenOptions::new();
         lock_opts

@@ -150,6 +150,18 @@ pub(crate) fn backup(settings: &Path, destination: &Path) -> Result<PathBuf> {
     );
 
     let mut files = vec![name.clone()];
+    for skill in config
+        .profiles
+        .values()
+        .flat_map(|profile| profile.skill_files.values())
+    {
+        let selected = root.join(skill).canonicalize()?;
+        ensure!(
+            unlock.as_ref() != Some(&selected),
+            "skill path is the vault unlock file"
+        );
+        files.push(skill.clone());
+    }
     if let Some(vault) = config.vault {
         ensure!(
             relative(&vault.path),

@@ -130,7 +130,11 @@ impl Runtime {
             }));
         }
         if text == "/skills" {
-            let skills = self.profile.skills.keys().cloned().collect::<Vec<_>>();
+            let skills = self
+                .profile
+                .skill_instructions()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
             return Ok(Some(if skills.is_empty() {
                 "No profile skills configured.".into()
             } else {
