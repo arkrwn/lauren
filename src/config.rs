@@ -77,6 +77,7 @@ pub struct Profile {
     pub telegram: Option<Telegram>,
     pub whatsapp: Option<WhatsApp>,
     pub history: Option<HistorySettings>,
+    pub speech: Option<SpeechSettings>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, McpServer>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -112,6 +113,16 @@ pub struct McpServer {
     pub endpoint: String,
     pub token_env: Option<String>,
     pub tools: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechSettings {
+    pub base_url: String,
+    pub api_key_env: Option<String>,
+    pub stt_model: String,
+    pub tts_model: String,
+    pub voice: String,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -358,6 +369,20 @@ impl Config {
                         && !instructions.trim().is_empty()
                         && instructions.len() <= 4096,
                     "{name}: invalid skill instructions"
+                );
+            }
+            if let Some(speech) = &p.speech {
+                let url = endpoint(&speech.base_url)?;
+                ensure!(
+                    speech.api_key_env.as_deref().map_or_else(
+                        || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+                        env_name,
+                    ) && [&speech.stt_model, &speech.tts_model, &speech.voice]
+                        .iter()
+                        .all(|field| !field.trim().is_empty()
+                            && field.len() <= 128
+                            && !field.chars().any(char::is_control)),
+                    "{name}: invalid speech settings"
                 );
             }
             if let Some(history) = &p.history {

@@ -10,6 +10,7 @@ mod reconnect;
 mod setup;
 mod telegram_poll;
 mod telegram_receipts;
+mod voice;
 mod whatsapp;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -198,6 +199,9 @@ async fn main() -> Result<()> {
     if command == "state" {
         return profile_state::run(args);
     }
+    if command == "voice" {
+        return voice::run(args).await;
+    }
     if command == "ask" {
         return ask(args).await;
     }
@@ -285,7 +289,7 @@ async fn main() -> Result<()> {
         "version" | "--version" => println!("lauren {}", env!("CARGO_PKG_VERSION")),
         "help" | "--help" => {
             println!(
-                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|vault|state|backup|restore|whatsapp-pair|version> [settings.toml]"
+                "lauren <init|check|doctor|profiles|edit|tui|setup|run|ask|voice|vault|state|backup|restore|whatsapp-pair|version> [settings.toml]"
             )
         }
         _ => bail!("unknown command; run lauren help"),
