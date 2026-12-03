@@ -12,7 +12,7 @@ use std::{
 };
 
 const USAGE: &str = "lauren state PROFILE [--config FILE] COMMAND [arguments]. See docs/PROFILE-STATE.md for scope and input formats.";
-const COMMANDS: &str = "Commands: put work|daily|curated ACTOR CONVERSATION SOURCE, knowledge-put KEY ACTOR CONVERSATION SOURCE, find memory|knowledge|learned ACTOR CONVERSATION QUERY, approve-example|test-case ACTOR CONVERSATION SOURCE, retire RECORD_ID, propose EXAMPLE_ID, evaluate|promote|rollback PROPOSAL_ID, inspect ID, prune, backup|restore FILE";
+const COMMANDS: &str = "Commands: put work|daily|curated ACTOR CONVERSATION SOURCE, knowledge-put KEY ACTOR CONVERSATION SOURCE, find memory|knowledge|learned ACTOR CONVERSATION QUERY, approve-example|test-case ACTOR CONVERSATION SOURCE, retire RECORD_ID, propose EXAMPLE_ID, evaluate|promote|rollback PROPOSAL_ID, inspect ID, forget ID, prune, backup|restore FILE";
 
 fn stdin_text(limit: usize) -> Result<String> {
     let mut contents = String::new();
@@ -132,6 +132,16 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 now,
             )?;
             id.to_string()
+        }
+        ["forget", raw] => {
+            let id = id(raw)?;
+            let index = data
+                .memories
+                .iter()
+                .position(|memory| memory.note.id == id)
+                .context("unknown memory record")?;
+            data.memories.remove(index);
+            format!("Forgot {raw}")
         }
         ["retire", raw] => {
             data.learning.retire(id(raw)?)?;

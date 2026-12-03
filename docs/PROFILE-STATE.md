@@ -34,7 +34,8 @@ lauren state personal find knowledge telegram:17 telegram:17 clock
 | --- | --- |
 | `put work` | Retain for one hour after creation. |
 | `put daily` | Retain for 24 hours after creation. |
-| `put curated` | Keep until the operator removes or replaces the profile snapshot. |
+| `put curated` | Keep until the operator forgets the note or replaces the profile snapshot. |
+| `forget ID` | Delete one work, daily or curated memory from this profile. |
 | `knowledge-put KEY` | Create a persistent revision of a knowledge entry for this actor and conversation. |
 | `find memory\|knowledge ACTOR CONVERSATION QUERY` | Return the newest matching records as a JSON string, or `null`. |
 | `inspect ID` | Print one full local record including its provenance or its referenced example and evaluation. |
@@ -49,7 +50,9 @@ prompts start without these records in model context.
 
 Expiration uses Unix wall time. Reads, writes, backups and restores check
 retention. An idle profile can retain expired bytes until the next access or
-`prune`. Existing backup files retain their original contents. Keep settings,
+`prune`. Forgetting a note removes it from subsequent backups. Restoring an
+earlier backup can restore that note if its retention period still permits it.
+Existing backup files retain their original contents. Keep settings,
 snapshots and backups in directories controlled by the service account.
 
 ## Review and evaluate a learned answer
@@ -82,9 +85,12 @@ conflicts on the candidate question. Promotion requires a fresh, explicitly
 recorded evaluation, an increase in passing cases, and zero regressions or
 target conflicts. Approved examples, new tests, retirements, promotions and
 rollbacks invalidate pending evaluations. `retire RECORD_ID` withdraws a
-mistaken example or obsolete test while preserving its provenance. To retract
-an active answer, roll back promotions in reverse order. A restored earlier
-promotion takes effect immediately. Only the local operator can change the
+mistaken example or obsolete test while preserving its provenance. Retiring an
+example immediately withdraws its answer from lookup and evaluation, including
+any copies of the promotion still on the rollback stack. Roll back promotions
+in reverse order. The most recent promotion for the question with a current
+approval supplies the answer. Restoring a backup also restores its approval
+state, so use a backup taken after withdrawal to retain the withdrawal. Only the local operator can change the
 active answers. The result type is literal chat text and has no executable
 actions, permission fields, provider settings or deployment hooks.
 
