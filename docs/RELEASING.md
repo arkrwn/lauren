@@ -12,6 +12,26 @@ Use the candidate branch or source kit to build the unpublished candidate on an 
 or Intel Mac. The native package script runs the installer and archive
 fixtures and exercises the extracted binary. See the [macOS test guide](MACOS-TEST.md).
 
+## v0.1.0 publication checklist
+
+- Record the owner’s Slack, Telegram, and WhatsApp acceptance results on the
+  candidate. After acceptance, merge the branch and record the exact release
+  commit on main.
+- Run the local gate at that commit. Use the native package script for each
+  OS and architecture you will advertise. Record the Mac model or architecture,
+  macOS version, and the Linux distribution and glibc requirement.
+- Collect archives named `lauren-v0.1.0-OS-ARCH.tar.gz`, where OS is `macos`
+  or `linux` and ARCH is `aarch64` or `x86_64`. Assemble one
+  `SHA256SUMS` file with one entry per archive filename. Verify the combined
+  file against the exact archives being uploaded.
+- Confirm the extracted executables report `lauren 0.1.0`, each archive
+  contains `LICENSE` and `ATTRIBUTION.md`, and the binaries pass the
+  streaming and terminal fixtures. Record the verified platforms and known
+  limitations in the release notes.
+- After owner approval, tag the tested main commit and attach those archives
+  and `SHA256SUMS` to the public release. Verify the published installer on
+  each advertised platform.
+
 ## Local installation and rollback
 
 For an unpublished build, work from the exact tested commit. Build the binary
