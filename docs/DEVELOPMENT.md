@@ -1,49 +1,52 @@
-# Development
+# Development and release
 
-Run from a clone of the repository with stable Rust (1.95 or newer), Cargo, Python 3 and Git.
-On macOS, install Xcode Command Line Tools. On Linux, install a C compiler and
-linker for the TLS dependency. Use only fixtures and synthetic credentials for the local test gate.
+Use GitHub `main` as the maintained source. For changes, keep a small local
+commit series and verify the exact source before pushing. Do not create or
+run GitHub Actions unless the owner explicitly requests a run. Do not publish
+a tag, GitHub release, or deploy solely because a change was merged.
+
+## Local gate
+
+Use Rust 1.95 or newer and a native C toolchain. Packaging also needs Python 3.
+On macOS install Apple Command Line Tools; verify Apple Silicon and Linux
+separately. Test with synthetic fixtures, not production tokens.
 
 ```sh
-git clone https://github.com/arkrwn/lauren.git
-cd lauren
-rustup component add rustfmt clippy
-cargo fmt --all -- --check
+cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo test --locked
 cargo build --locked
-python3 tests/stream_cli.py target/debug/lauren
-python3 tests/fallback_cli.py target/debug/lauren
 python3 tests/portal_cli.py target/debug/lauren
-python3 tests/setup_navigation_cli.py target/debug/lauren
-python3 tests/quick_setup_cli.py target/debug/lauren
-python3 tests/local_chat_pty.py target/debug/lauren
-python3 tests/voice_cli.py target/debug/lauren
-cargo check --locked
-sh tests/install.sh
-sh tests/package.sh target/debug/lauren
+sh scripts/native-test-package.sh
 ```
 
-- `src/config.rs`: strict TOML and profile-scoped credential resolution.
-- `src/provider.rs`, `src/stream.rs`: provider dialects and SSE decoding.
-- `src/daemon.rs`: channel transport, authorization, and session handling.
-- `src/whatsapp/`: handset pairing and durable pending replies.
-- `src/actions.rs`, `src/profile_state/`: scoped approvals, memory, knowledge, and reviewed answers.
-- `src/delivery.rs`: streaming completion and ambiguous-delivery rules.
-- `src/vault.rs`: encrypted credential storage, update locking, and atomic writes.
-- `tests/`: local fixtures for protocol, CLI, installer, and response routing.
+The native packaging script checks installer success and rejection cases,
+byte-reproducible archives and checksums, streaming, fallbacks, local HTTPS,
+credential masking, synthetic speech, and a fresh install-to-chat journey with a
+gateway restart. Record the tested SHA, OS/architecture, failures, and
+anything not run. A passing fixture is not live platform acceptance.
 
-Write tests against simulated messages and loopback providers; do not paste
-production transcripts or use real provider/bot tokens in fixtures.
-Exercise error paths: truncated SSE, rejected request, unconfirmed send, actor
-not on the allowlist, and failed vault unlock.
+## Owner acceptance
 
-When adding or updating copied or adapted code, update
-[ATTRIBUTION.md](../ATTRIBUTION.md) in the same change with its source URL, path,
-pinned revision, copyright, and required license text. Preserve any required
-headers in the source files. Review notice requirements when changing bundled
-dependencies.
+1. Start with an empty private profile; use setup to open HTTPS, pick a model,
+   set a synthetic secret, chat, switch models, and restart the gateway.
+   Verify a second profile can't get the first profile's data.
+2. With dedicated accounts, verify Slack root-thread replies and Telegram
+   direct replies. Check denials, reconnect and no duplicate dispatch.
+3. On a dedicated WhatsApp handset, verify QR, reconnect and a manual answer
+   within the five-minute hold, including while the gateway is stopped.
+   Confirm **zero provider calls**, not only absence of a duplicate reply.
+   Check that a bot echo does not reset the active follow-up window.
+4. Exercise vault key rotation, backup and restore, and direct-chat
+   approval boundaries. Re-run on each advertised native platform.
 
-See [releasing](RELEASING.md) for local packaging and manual publishing.
-GitHub Actions are not part of routine development. Do not add or run a
-workflow unless the maintainer explicitly requests it.
+## Packaging and publication
+
+Use SemVer; 0.0.x is iteration and v0.1.0 is the first full acceptance target.
+The source version is not a released version. For each target build an archive
+named `lauren-vVERSION-OS-ARCH.tar.gz` and record SHA-256 in `SHA256SUMS`.
+Keep the binary, license and attribution files in each archive. Verify the
+archive and installer on each published architecture. Refresh
+[dependency notices](../DEPENDENCY-LICENSES.txt) when the locked graph changes.
+Publish one immutable release per version only after owner approval; preserve
+existing release tags. See [build handoff](../builds.md) for open checks.

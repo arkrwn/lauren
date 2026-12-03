@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "lauren state PROFILE [--config FILE] COMMAND [arguments]. See docs/PROFILE-STATE.md for scope and input formats.";
+const USAGE: &str = "lauren state PROFILE [--config FILE] COMMAND [arguments]. See docs/ARCHITECTURE.md#state-and-approvals for scope and input formats.";
 const COMMANDS: &str = "Commands: put work|daily|curated ACTOR CONVERSATION SOURCE, knowledge-put KEY ACTOR CONVERSATION SOURCE, find memory|knowledge|learned ACTOR CONVERSATION QUERY, approve-example|test-case ACTOR CONVERSATION SOURCE, retire RECORD_ID, propose EXAMPLE_ID, evaluate|promote|rollback PROPOSAL_ID, inspect ID, forget ID, prune, backup|restore FILE";
 
 fn stdin_text(limit: usize) -> Result<String> {
