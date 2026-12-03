@@ -332,6 +332,7 @@ impl App {
                 | "/api/chat/jobs"
                 | "/api/chat/jobs/start"
                 | "/api/chat/jobs/schedule"
+                | "/api/chat/jobs/plan"
                 | "/api/chat/jobs/cancel"
                 | "/api/chat/handoffs"
         ) {
@@ -354,14 +355,8 @@ impl App {
                     }
                     "/api/chat/jobs/start" => self.jobs.start(self.path.clone(), body).await,
                     "/api/chat/jobs/schedule" => self.jobs.schedule(self.path.clone(), body).await,
-                    "/api/chat/jobs/cancel" => {
-                        let path = self.path.clone();
-                        let ledger = self.jobs.clone();
-                        tokio::task::spawn_blocking(move || ledger.cancel(&path, body))
-                            .await
-                            .map_err(anyhow::Error::from)
-                            .and_then(|result| result)
-                    }
+                    "/api/chat/jobs/plan" => self.jobs.plan(self.path.clone(), body).await,
+                    "/api/chat/jobs/cancel" => self.jobs.cancel(self.path.clone(), body).await,
                     "/api/chat/handoffs" => {
                         let path = self.path.clone();
                         tokio::task::spawn_blocking(move || jobs::handoffs(&path, body))

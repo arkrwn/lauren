@@ -196,6 +196,9 @@ async function openProfile(name) {
     $("schedule-form").reset();
     $("schedule-create").open = false;
     $("schedule-status").textContent = "";
+    $("recurring-form").reset();
+    $("recurring-create").open = false;
+    $("recurring-status").textContent = "";
     $("job-target").hidden = true;
   }
   selected = name;
@@ -1172,7 +1175,10 @@ async function refreshTasks() {
     if (!isCurrent()) return;
     $("schedule-durable-row").hidden = !durable_available;
     $("schedule-form").elements.durable.disabled = !durable_available;
+    $("recurring-create").hidden = !durable_available;
     list.replaceChildren();
+    const rank = job => job.state === "running" ? 0 : job.state === "scheduled" ? 1 : 2;
+    jobs.sort((a,b)=>rank(a)-rank(b) || (rank(a) === 1 ? a.run_at-b.run_at : b.id-a.id));
     for (const job of jobs) {
       const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
       const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() + (job.durable && job.state === "scheduled" ? " · Survives portal restart" : "") : "";
@@ -1194,6 +1200,24 @@ async function refreshTasks() {
           } finally { stop.disabled = false; }
         };
         row.append(stop);
+        if (job.series && job.state === "scheduled") {
+          const cancelPlan = document.createElement("button");
+          cancelPlan.type = "button";
+          cancelPlan.textContent = "Cancel future repeats";
+          cancelPlan.onclick = async () => {
+            cancelPlan.disabled = true;
+            try {
+              const result = await api("chat/jobs/cancel",{name,id:job.id,series:true});
+              if (selected === name && panel === "tasks") {
+                status.textContent = "Cancelled " + result.cancelled + " pending runs.";
+                await refreshTasks();
+              }
+            } catch (error) {
+              if (selected === name && panel === "tasks") status.textContent = error.message;
+            } finally { cancelPlan.disabled = false; }
+          };
+          row.append(cancelPlan);
+        }
       }
     }
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
@@ -1254,6 +1278,26 @@ action($("schedule-form"), async () => {
     if (name !== selected || panel !== "tasks") return;
     form.reset();
     feedback.textContent = "Task #" + result.id + " scheduled.";
+    await refreshTasks();
+  } catch (error) {
+    if (name === selected && panel === "tasks") feedback.textContent = error.message;
+  }
+});
+action($("recurring-form"), async () => {
+  const form = $("recurring-form"), name = selected, feedback = $("recurring-status");
+  const runAt = Math.floor(new Date(form.elements.run_at.value).getTime() / 1000);
+  const prompt = form.elements.prompt.value.trim();
+  if (dirty || fallbackDirty) { feedback.textContent = "Save or discard profile changes first."; return; }
+  if (!form.elements.confirmed.checked || !prompt || !Number.isFinite(runAt)) {
+    feedback.textContent = "Enter a task and first run, then confirm the plan.";
+    return;
+  }
+  try {
+    const {ids} = await api("chat/jobs/plan",{name,revision,prompt,run_at:runAt,
+      interval:form.elements.interval.value,count:Number(form.elements.count.value)});
+    if (name !== selected || panel !== "tasks") return;
+    form.reset();
+    feedback.textContent = ids.length + " runs scheduled.";
     await refreshTasks();
   } catch (error) {
     if (name === selected && panel === "tasks") feedback.textContent = error.message;

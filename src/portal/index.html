@@ -202,6 +202,19 @@
         </form>
         <p role="status" id="schedule-status"></p>
       </details>
+      <details class="surface" id="recurring-create" hidden>
+        <summary>Schedule recurring plan</summary>
+        <p class="note" id="recurring-note">Choose two to four encrypted runs. Daily means every 24 hours and weekly means every seven days, so the local display can shift when clocks change. Missed runs are not retried.</p>
+        <form id="recurring-form" aria-describedby="recurring-note">
+          <label>Recurring task <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
+          <label>First run <input name="run_at" type="datetime-local" required></label>
+          <label>Repeat every <select name="interval"><option value="daily">Day</option><option value="weekly">Week</option></select></label>
+          <label>Number of runs <select name="count"><option>2</option><option>3</option><option>4</option></select></label>
+          <label class="flag"><input name="confirmed" type="checkbox" required> Let this profile run the task at the selected times</label>
+          <button class="primary">Schedule plan</button>
+        </form>
+        <p role="status" id="recurring-status"></p>
+      </details>
       <div class="section-bar"><h2>Recent tasks</h2><button type="button" id="activity-refresh">Refresh tasks</button></div>
       <p role="status" id="job-status"></p>
       <ul id="job-list" class="record-list"></ul>

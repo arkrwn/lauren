@@ -199,7 +199,12 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   queue is separate from chat and credentials, and only one portal may
   run it per configuration. A pending task is consumed before dispatch;
   if the portal stops mid-run or restarts after the scheduled time,
-  that task is not replayed. This does not add recurring schedules.
+  that task is not replayed. **Schedule recurring plan** uses the same
+  encrypted queue for two to four runs. Choose a first run at least a
+  minute ahead. Intervals are fixed at 24 hours or seven days, so the
+  local display can shift on a daylight-saving change. Cancel one pending
+  occurrence or use **Cancel future repeats** for the entire remaining
+  plan. Neither action reverses a provider request already underway.
 - **Skills:** in **Tools & handoff**, save text instructions under a skill name.
   New skills are disabled. Enable only instructions you trust: active skills
   are included in model requests for that profile, not installed as code or

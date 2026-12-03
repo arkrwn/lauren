@@ -270,6 +270,22 @@ async function main() {
   await waitText(scheduled,"Survives portal restart");
   await scheduled.getByRole("button",{name:"Cancel schedule",exact:true}).click();
   await waitText(scheduled,"cancelled");
+  await page.getByText("Schedule recurring plan",{exact:true}).click({timeout:4000});
+  const planForm = page.locator("#recurring-form");
+  await planForm.getByLabel("Recurring task").fill("Browser synthetic recurring plan");
+  await planForm.getByLabel("First run").fill(localDate);
+  await planForm.getByLabel("Repeat every").selectOption("daily");
+  await planForm.getByRole("checkbox").check();
+  await planForm.getByRole("button",{name:"Schedule plan",exact:true}).click();
+  await waitText(page.locator("#recurring-status"),"2 runs scheduled");
+  const planRows = page.locator("#job-list li").filter({hasText:"Browser synthetic recurring plan"});
+  await planRows.nth(1).waitFor();
+  assert.equal(await planRows.count(),2);
+  await planRows.first().getByRole("button",{name:"Cancel future repeats",exact:true}).click();
+  await waitText(page.locator("#job-status"),"Cancelled 2 pending runs");
+  await planRows.filter({hasText:"cancelled"}).nth(1).waitFor();
+  assert.equal(await planRows.filter({hasText:"cancelled"}).count(),2);
+
 
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#job-list"),"No jobs yet");
