@@ -174,7 +174,10 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   unencrypted copy in browser session storage. It stores no keys or vault
   passphrase. Turn it off to clear the stored copy. A changed model route
   clears the old state. Use `/help`, `/model`, `/new`, `/activity`, or `/usage`;
-  usage counts completed turns, not provider tokens or costs.
+  usage shows completed turns and any input/output token counts returned
+  by the model for completed browser chat replies in the current tab.
+  No token counts are inferred; failed or aborted requests, missing
+  reports, and other channels are not included. This is not a bill.
 - **Tasks:** open **Tasks** from Workspace or type `/activity` in Chat.
   Start a text-only worker or consult a mutually allowed profile. Recent runs
   are visible only to the initiating or receiving profile and clear when the

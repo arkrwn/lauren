@@ -41,15 +41,22 @@ impl Turn {
     }
 }
 
+pub(super) struct RunReply {
+    text: String,
+    pub usage: Option<lauren::stream::Usage>,
+}
+
 pub async fn answer(path: PathBuf, turn: Turn) -> Result<String> {
-    run(path, turn, None::<fn(&str) -> Result<()>>).await
+    run(path, turn, None::<fn(&str) -> Result<()>>)
+        .await
+        .map(|reply| reply.text)
 }
 
 pub async fn run(
     path: PathBuf,
     mut turn: Turn,
     emit: Option<impl FnMut(&str) -> Result<()>>,
-) -> Result<String> {
+) -> Result<RunReply> {
     ensure!(store::name_valid(&turn.name), "Choose a saved profile.");
     ensure!(
         !turn.prompt.trim().is_empty() && turn.prompt.len() <= 8192,
@@ -145,10 +152,11 @@ pub async fn run(
     };
     tokio::time::timeout(Duration::from_secs(50), async {
         if let Some(delta) = emit {
-            model.stream_with_credentials(|| Ok(true), delta, resolve, true).await?;
-            Ok(String::new())
+            let usage = model.stream_with_usage(|| Ok(true), delta, resolve, true).await?;
+            Ok::<_, anyhow::Error>(RunReply {text: String::new(), usage: usage.available()})
         } else {
-            model.answer_with_credentials(|| Ok(true), resolve).await
+            let text = model.answer_with_credentials(|| Ok(true), resolve).await?;
+            Ok(RunReply {text, usage: None})
         }
     }).await
         .context("The model turn timed out.")?
