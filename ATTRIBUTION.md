@@ -1,5 +1,12 @@
 # Third-party attribution
 
+Lauren's own code is licensed under [Apache-2.0](LICENSE). Third-party code
+keeps its applicable license terms. When adapting code, record its source
+path and pinned revision here, include the required notice text, and preserve
+required headers in the affected files.
+
+## Reconnect backoff
+
 The reconnect backoff in `src/reconnect.rs` is adapted from [Moltis, `crates/slack/src/socket_reconnect.rs`, revision `8a12400d`](https://github.com/moltis-org/moltis/blob/8a12400d/crates/slack/src/socket_reconnect.rs). The original code is distributed under the following terms.
 
 MIT License
@@ -49,6 +56,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The transport uses the client’s inbound durability hook to persist queued
+messages and manual replies before acknowledgement.
 
 The linked crypto component includes curve arithmetic under the following BSD terms.
 

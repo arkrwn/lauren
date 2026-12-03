@@ -33,6 +33,12 @@ production transcripts or use real provider/bot tokens in fixtures.
 Exercise error paths: truncated SSE, rejected request, unconfirmed send, actor
 not on the allowlist, and failed vault unlock.
 
+When adding or updating copied or adapted code, update
+[ATTRIBUTION.md](../ATTRIBUTION.md) in the same change with its source URL, path,
+pinned revision, copyright, and required license text. Preserve any required
+headers in the source files. Review notice requirements when changing bundled
+dependencies.
+
 See [releasing](RELEASING.md) for local packaging and manual publishing.
 GitHub Actions are not part of routine development. Do not add or run a
 workflow unless the maintainer explicitly requests it.
