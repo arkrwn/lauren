@@ -20,6 +20,7 @@ const MAX_ACTIVE: usize = 2;
 const MAX_RECORDS: usize = 24;
 const MAX_SCHEDULED: usize = 8;
 const MAX_DELAY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MAX_PLAN_DELAY: Duration = Duration::from_secs(28 * 24 * 60 * 60);
 const UNATTENDED_UNLOCK: &str = "LAUREN_VAULT_PASSWORD_FILE";
 
 #[derive(Deserialize)]
@@ -35,7 +36,7 @@ struct Start {
     passphrase: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Schedule {
     name: String,
@@ -44,6 +45,49 @@ pub(super) struct Schedule {
     run_at: u64,
     #[serde(default)]
     durable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    series: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Interval {
+    Daily,
+    Weekly,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    name: String,
+    revision: String,
+    prompt: String,
+    run_at: u64,
+    interval: Interval,
+    count: u8,
+}
+impl Plan {
+    fn times(&self, now: u64) -> Result<Vec<u64>> {
+        ensure!((2..=4).contains(&self.count), "Choose two to four runs.");
+        let ahead = self
+            .run_at
+            .checked_sub(now)
+            .context("Choose a future start.")?;
+        ensure!(
+            (60..=MAX_DELAY.as_secs()).contains(&ahead),
+            "Choose a first run between one minute and seven days from now."
+        );
+        let seconds = match self.interval {
+            Interval::Daily => 86_400,
+            Interval::Weekly => 604_800,
+        };
+        (0..self.count)
+            .map(|n| {
+                self.run_at
+                    .checked_add(u64::from(n) * seconds)
+                    .context("Invalid schedule time.")
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -65,6 +109,8 @@ struct Job {
     run_at: Option<u64>,
     #[serde(skip)]
     durable_record: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series: Option<String>,
     durable: bool,
     reply: Option<String>,
     error: Option<String>,
@@ -78,7 +124,11 @@ struct State {
 }
 
 #[derive(Clone, Default)]
-pub struct Jobs(Arc<Mutex<State>>, Option<Arc<ScheduleStore>>);
+pub struct Jobs(
+    Arc<Mutex<State>>,
+    Option<Arc<ScheduleStore>>,
+    Arc<tokio::sync::Mutex<()>>,
+);
 
 impl Jobs {
     pub(super) async fn open(path: &Path) -> Result<Self> {
@@ -93,7 +143,7 @@ impl Jobs {
             Ok((disk.map(Arc::new), entries))
         })
         .await??;
-        let jobs = Self(Arc::default(), disk);
+        let jobs = Self(Arc::default(), disk, Arc::default());
         for (id, entry) in entries {
             if jobs
                 .queue_schedule(path.to_owned(), entry, Some(id.clone()))
@@ -125,13 +175,61 @@ impl Jobs {
         Ok(json!({"jobs": jobs,"durable_available":self.1.is_some()}))
     }
 
-    pub fn cancel(&self, path: &Path, request: Value) -> Result<Value> {
+    pub async fn cancel(&self, path: PathBuf, request: Value) -> Result<Value> {
+        let _guard = self.2.lock().await;
+        let jobs = self.clone();
+        tokio::task::spawn_blocking(move || jobs.cancel_blocking(&path, request)).await?
+    }
+
+    fn cancel_blocking(&self, path: &Path, request: Value) -> Result<Value> {
         let (name, _) = activity_profile(path, &request)?;
         let id = request["id"].as_u64().context("Choose a task.")?;
         let mut state = self
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        if request["series"].as_bool() == Some(true) {
+            let group = state
+                .items
+                .iter()
+                .find(|job| job.id == id && job.source == name)
+                .and_then(|job| job.series.clone())
+                .context("No recurring plan owned by this profile.")?;
+            let ids: Vec<_> = state
+                .items
+                .iter()
+                .filter(|job| {
+                    job.source == name
+                        && job.state == "scheduled"
+                        && job.series.as_ref() == Some(&group)
+                })
+                .map(|job| job.id)
+                .collect();
+            ensure!(!ids.is_empty(), "No pending runs for this plan.");
+            let records: Vec<_> = state
+                .items
+                .iter()
+                .filter(|job| ids.contains(&job.id))
+                .map(|job| {
+                    job.durable_record
+                        .clone()
+                        .context("Missing durable occurrence")
+                })
+                .collect::<Result<_>>()?;
+            self.1
+                .as_ref()
+                .context("schedule storage is unavailable")?
+                .take_batch(&records)?;
+            for job in state.items.iter_mut().filter(|job| ids.contains(&job.id)) {
+                job.state = "cancelled";
+            }
+            for id in &ids {
+                if let Some(stop) = state.stops.remove(id) {
+                    let _ = stop.send(());
+                }
+            }
+            return Ok(json!({"state":"cancelled","cancelled":ids.len()}));
+        }
         let job = state
             .items
             .iter_mut()
@@ -157,13 +255,97 @@ impl Jobs {
     pub async fn start(&self, path: PathBuf, request: Value) -> Result<Value> {
         let input: Start =
             serde_json::from_value(request).context("Invalid worker or consultation request.")?;
-        self.enqueue(path, input, None, None).await
+        self.enqueue(path, input, None, None, None).await
     }
 
     pub async fn schedule(&self, path: PathBuf, request: Value) -> Result<Value> {
         let input: Schedule =
             serde_json::from_value(request).context("Invalid schedule request.")?;
+        ensure!(input.series.is_none(), "Use the recurring plan action.");
+        let _guard = self.2.lock().await;
         self.queue_schedule(path, input, None).await
+    }
+
+    pub async fn plan(&self, path: PathBuf, request: Value) -> Result<Value> {
+        let input: Plan =
+            serde_json::from_value(request).context("Invalid recurring plan request.")?;
+        let disk = Arc::clone(
+            self.1
+                .as_ref()
+                .context("Enable encrypted schedules before setting a recurring plan.")?,
+        );
+        let _guard = self.2.lock().await;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let times = input.times(now)?;
+        ensure!(
+            !input.prompt.trim().is_empty() && input.prompt.len() <= 2048,
+            "Enter a task of up to 2 KiB."
+        );
+        let (revision, config) = store::snapshot(&path)?;
+        if revision != input.revision {
+            return Err(store::Stale.into());
+        }
+        let profile = config
+            .profiles
+            .get(&input.name)
+            .context("Unknown target profile.")?;
+        ensure!(
+            !profile.hooks.system_one.as_ref().is_some_and(|h| h.enabled),
+            "Disable the external decision hook before scheduling this profile."
+        );
+        let current = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?
+            .items
+            .iter()
+            .filter(|job| job.state == "scheduled")
+            .count();
+        ensure!(
+            current + times.len() <= MAX_SCHEDULED,
+            "Not enough pending task slots for this plan."
+        );
+        let group = super::token(&ring::rand::SystemRandom::new())?;
+        let entries: Vec<_> = times
+            .into_iter()
+            .map(|run_at| Schedule {
+                name: input.name.clone(),
+                revision: input.revision.clone(),
+                prompt: input.prompt.clone(),
+                run_at,
+                durable: true,
+                series: Some(group.clone()),
+            })
+            .collect();
+        let save = entries.clone();
+        let writer = Arc::clone(&disk);
+        let keys = tokio::task::spawn_blocking(move || writer.put_batch(&save)).await??;
+        let mut ids = Vec::with_capacity(entries.len());
+        for (entry, key) in entries.into_iter().zip(&keys) {
+            match self
+                .queue_schedule(path.clone(), entry, Some(key.clone()))
+                .await
+            {
+                Ok(result) => ids.push(result["id"].as_u64().context("Missing task identifier")?),
+                Err(error) => {
+                    tokio::task::spawn_blocking(move || disk.take_batch(&keys)).await??;
+                    let mut state = self
+                        .0
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+                    for job in state.items.iter_mut().filter(|job| ids.contains(&job.id)) {
+                        job.state = "cancelled";
+                    }
+                    for id in &ids {
+                        if let Some(stop) = state.stops.remove(id) {
+                            let _ = stop.send(());
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(json!({"ids":ids}))
     }
 
     async fn queue_schedule(
@@ -183,7 +365,13 @@ impl Jobs {
             .duration_since(SystemTime::now())
             .context("Choose a future time.")?;
         ensure!(
-            !delay.is_zero() && delay <= MAX_DELAY,
+            !delay.is_zero()
+                && delay
+                    <= if input.series.is_some() {
+                        MAX_PLAN_DELAY
+                    } else {
+                        MAX_DELAY
+                    },
             "Choose a future time within seven days."
         );
         let due = tokio::time::Instant::now() + delay;
@@ -204,6 +392,7 @@ impl Jobs {
             },
             Some((input.run_at, due)),
             persist,
+            input.series,
         )
         .await
     }
@@ -214,6 +403,7 @@ impl Jobs {
         input: Start,
         schedule: Option<(u64, tokio::time::Instant)>,
         persist: Option<(Option<String>, Zeroizing<String>)>,
+        series: Option<String>,
     ) -> Result<Value> {
         let pass = Zeroizing::new(input.passphrase);
         ensure!(
@@ -336,6 +526,7 @@ impl Jobs {
                 run_at: schedule.map(|(at, _)| at),
                 durable: durable_record.is_some(),
                 durable_record,
+                series,
                 reply: None,
                 error: None,
             });
@@ -417,4 +608,31 @@ pub fn handoffs(path: &Path, request: Value) -> Result<Value> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let store = handoff::Store::open(parent)?;
     Ok(json!({"handoffs":store.statuses(&cfg, name, now)}))
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn plans_are_bounded_and_use_fixed_intervals() {
+        let mut input = Plan {
+            name: "personal".into(),
+            revision: String::new(),
+            prompt: "fixture".into(),
+            run_at: 10060,
+            interval: Interval::Weekly,
+            count: 4,
+        };
+        assert_eq!(
+            input.times(10000).unwrap(),
+            vec![10060, 614860, 1219660, 1824460]
+        );
+        assert!(input.times(10001).is_err());
+        input.count = 5;
+        assert!(input.times(10000).is_err());
+        input.count = 2;
+        input.interval = Interval::Daily;
+        assert_eq!(input.times(10000).unwrap(), vec![10060, 96460]);
+    }
 }

@@ -389,3 +389,40 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         child.terminate()
         child.wait(timeout=12)
+
+    recurring_prompt = "Fixture private recurring plan"
+    child, origin, key = open_qa_portal()
+    try:
+        first = int(time.time()) + 120
+        params = profile_payload(prompt=recurring_prompt, run_at=first, interval="daily", count=3)
+        call("chat/jobs/plan", dict(params,count=12), want=400)
+        call("chat/jobs/plan", dict(params,interval="minute"), want=400)
+        plan = call("chat/jobs/plan", params)
+        assert len(plan["ids"]) == 3
+        rows = call("chat/jobs", {"name":"personal"})["jobs"]
+        assert sorted(j["run_at"] for j in rows) == [first, first+86400, first+172800]
+        assert all(j["series"] for j in rows)
+        assert call("chat/jobs", {"name":"work"})["jobs"] == []
+    finally:
+        child.terminate()
+        child.wait(timeout=12)
+
+    child, origin, key = open_qa_portal()
+    try:
+        recovered = call("chat/jobs", {"name":"personal"})["jobs"]
+        assert len(recovered) == 3
+        event_id = recovered[0]["id"]
+        call("chat/jobs/cancel", {"name":"work","id":event_id,"series":True}, want=400)
+        assert call("chat/jobs/cancel", {"name":"personal","id":event_id,"series":True})["cancelled"] == 3
+        assert all(j["state"] == "cancelled" for j in call("chat/jobs", {"name":"personal"})["jobs"])
+        assert not any(recurring_prompt in str(req[2]) for req in requests)
+    finally:
+        child.terminate()
+        child.wait(timeout=12)
+
+    child, origin, key = open_qa_portal()
+    try:
+        assert not call("chat/jobs", {"name":"personal"})["jobs"]
+    finally:
+        child.terminate()
+        child.wait(timeout=12)

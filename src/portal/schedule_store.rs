@@ -99,35 +99,60 @@ impl ScheduleStore {
     }
 
     pub(super) fn put(&self, value: &Schedule) -> Result<String> {
+        self.put_batch(std::slice::from_ref(value))?
+            .pop()
+            .context("schedule was not stored")
+    }
+
+    pub(super) fn put_batch(&self, entries: &[Schedule]) -> Result<Vec<String>> {
         private_file(&self.path)?;
-        let id = super::token(&SystemRandom::new())?;
-        let raw = Zeroizing::new(serde_json::to_string(value)?);
+        let random = SystemRandom::new();
+        let pending = entries
+            .iter()
+            .map(|value| {
+                Ok((
+                    super::token(&random)?,
+                    Zeroizing::new(serde_json::to_string(value)?),
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         Vault::update(&self.path, self.password.as_bytes(), |vault| {
             let mut ids = record_ids(vault)?;
-            ensure!(ids.len() < LIMIT, "encrypted schedule storage is full");
-            vault.set(NAMESPACE, &id, &raw)?;
-            ids.push(id.clone());
+            ensure!(
+                ids.len() + pending.len() <= LIMIT,
+                "encrypted schedule storage is full"
+            );
+            for (id, raw) in &pending {
+                vault.set(NAMESPACE, id, raw)?;
+                ids.push(id.clone());
+            }
             vault.set(NAMESPACE, INDEX, &serde_json::to_string(&ids)?)
         })
         .context("could not save the encrypted schedule")?;
-        Ok(id)
+        Ok(pending.into_iter().map(|(id, _)| id).collect())
     }
 
     /// A pending record is consumed before any provider request. If the
     /// process dies after this transaction, restarting cannot replay it.
     pub(super) fn take(&self, id: &str) -> Result<()> {
+        self.take_batch(&[id.to_owned()])
+    }
+
+    pub(super) fn take_batch(&self, selected: &[String]) -> Result<()> {
         ensure!(
             private_file(&self.path)?,
             "encrypted schedule storage missing"
         );
         Vault::update(&self.path, self.password.as_bytes(), |vault| {
             let mut ids = record_ids(vault)?;
-            let index = ids
-                .iter()
-                .position(|item| item == id)
-                .context("schedule is not pending")?;
-            ensure!(vault.remove(NAMESPACE, id), "schedule entry missing");
-            ids.remove(index);
+            for id in selected {
+                let index = ids
+                    .iter()
+                    .position(|item| item == id)
+                    .context("schedule is not pending")?;
+                ensure!(vault.remove(NAMESPACE, id), "schedule entry missing");
+                ids.remove(index);
+            }
             vault.set(NAMESPACE, INDEX, &serde_json::to_string(&ids)?)
         })
         .context("could not claim or cancel the encrypted schedule")
