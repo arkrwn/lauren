@@ -928,7 +928,7 @@ function renderChat() {
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
   for (const [prompt,reply] of thread.turns) {
     appendRecord(lines,"You",prompt);
-    appendRecord(lines,"Lauren",reply,true);
+    appendRecord(lines,"Lauren",reply,true,true);
   }
   if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
   if (thread.partial) {
@@ -976,13 +976,16 @@ $("conversation").onchange = event => {
   $("chat-form").reset();
   renderChat();
 };
-function appendRecord(list, title, value, canCopy = false) {
+function appendRecord(list, title, value, canCopy = false, formatted = false) {
   const row = document.createElement("li");
   const label = document.createElement("strong");
-  const body = document.createElement("p");
+  const body = document.createElement(formatted ? "div" : "p");
   row.dataset.role = title;
   label.textContent = title;
-  body.textContent = value;
+  if (formatted) {
+    body.className = "chat-markdown";
+    window.renderChatMarkdown(body,value);
+  } else body.textContent = value;
   row.append(label, body);
   if (canCopy) {
     const actions = document.createElement("div");

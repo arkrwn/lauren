@@ -250,6 +250,11 @@ impl App {
                     "text/javascript; charset=utf-8",
                     include_str!("voice-worklet.js"),
                 ),
+                "/chat-markdown.js" => respond(
+                    StatusCode::OK,
+                    "application/javascript; charset=utf-8",
+                    include_str!("chat-markdown.js"),
+                ),
                 "/chat-archive.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",

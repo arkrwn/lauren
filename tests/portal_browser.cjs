@@ -64,7 +64,12 @@ const server = http.createServer((req, res) => {
         res.write(delta("First fragment"));
         setTimeout(() => {
           finishedStreaming = true;
-          res.end(delta(" and the rest")+"data: [DONE]\n\n");
+          const formatted = [" and the rest","","## Fixture heading","",
+            "- **Typed detail**","- An inline "+String.fromCharCode(96)+"example"+String.fromCharCode(96),"",
+            String.fromCharCode(96).repeat(3)+"text","multi-line example",
+            String.fromCharCode(96).repeat(3),"","<b data-fixture>literal HTML</b>",
+            "[Reference](https://example.test/reference)"].join("\n");
+          res.end(delta(formatted)+"data: [DONE]\n\n");
         }, 1800);
         return;
       }
@@ -410,6 +415,16 @@ async function main() {
   assert.equal(finishedStreaming,false,"first delta must be visible before end of response");
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
   assert(finishedStreaming);
+  const formatted = page.locator('#chat-lines li[data-role="Lauren"]').last();
+  await formatted.getByRole("heading",{name:"Fixture heading",exact:true}).waitFor({timeout:4000});
+  assert.equal(await formatted.locator("ul li").count(),2);
+  assert.equal(await formatted.locator("pre code").innerText(),"multi-line example");
+  assert.equal(await formatted.locator("p [data-fixture]").count(),0);
+  await waitText(formatted,"<b data-fixture>literal HTML</b>");
+  const reference = formatted.getByRole("link",{name:"Reference"});
+  assert.equal(await reference.getAttribute("href"),"https://example.test/reference");
+  assert.equal(await reference.getAttribute("rel"),"noopener noreferrer");
+
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check({timeout:3000});
   await page.reload();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");

@@ -244,3 +244,15 @@ details,.empty-state{background:#201e21}
 
 .archive-backup{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .archive-backup input[type="file"]{width:100%;min-width:0;margin-bottom:8px}
+
+
+#chat-lines .chat-markdown{font-size:.93rem;min-width:0;overflow-wrap:anywhere}
+#chat-lines .chat-markdown p{margin:.5rem 0;line-height:1.6}
+#chat-lines .chat-markdown strong{font:inherit;font-weight:700}
+#chat-lines .chat-markdown h3,#chat-lines .chat-markdown h4,#chat-lines .chat-markdown h5,#chat-lines .chat-markdown h6{margin:.9rem 0 .4rem;font-size:1.02rem;line-height:1.35}
+#chat-lines .chat-markdown ul,#chat-lines .chat-markdown ol{margin:.5rem 0;padding-inline-start:1.35rem}
+#chat-lines .chat-markdown li{padding:.18rem 0;background:none}
+#chat-lines .chat-markdown blockquote{margin:.65rem 0;padding-left:.8rem;border-left:2px solid var(--line);color:var(--muted);white-space:pre-wrap}
+#chat-lines .chat-markdown pre{max-width:100%;overflow:auto;padding:.7rem .85rem;border:1px solid var(--line);border-radius:10px;background:var(--field)}
+#chat-lines .chat-markdown :not(pre)>code{padding:.1em .3em;border-radius:.25rem;background:var(--field)}
+#chat-lines .chat-markdown a{color:var(--accent);text-underline-offset:.16em}
