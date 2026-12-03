@@ -424,6 +424,23 @@ async function main() {
   const reference = formatted.getByRole("link",{name:"Reference"});
   assert.equal(await reference.getAttribute("href"),"https://example.test/reference");
   assert.equal(await reference.getAttribute("rel"),"noopener noreferrer");
+  const beforeEdit = chatCalls, originalThread = await page.locator("#conversation").inputValue();
+  const latestPrompt = page.locator('#chat-lines li[data-role="You"]').last();
+  await latestPrompt.getByRole("button",{name:"Edit in new chat",exact:true}).click({timeout:4000});
+  assert.notEqual(await page.locator("#conversation").inputValue(),originalThread);
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Browser streaming proof");
+  assert.equal(chatCalls,beforeEdit,"Opening an edit must not send a model request");
+  await page.getByLabel("Message",{exact:true}).fill("Fixture edited prompt");
+  await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
+  assert.equal(chatCalls,beforeEdit+1);
+  assert(!(await page.locator("#chat-lines").innerText()).includes("Browser streaming proof"));
+  page.once("dialog", dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Delete chat",exact:true}).click();
+  assert.equal(await page.locator("#conversation").inputValue(),originalThread);
+  await waitText(page.locator("#chat-lines"),"First fragment and the rest");
+
 
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check({timeout:3000});
   await page.reload();

@@ -926,8 +926,9 @@ function renderChat() {
   picker.value = thread.id;
   lines.replaceChildren();
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
-  for (const [prompt,reply] of thread.turns) {
-    appendRecord(lines,"You",prompt);
+  for (const [index,[prompt,reply]] of thread.turns.entries()) {
+    const row = appendRecord(lines,"You",prompt);
+    if (!thread.pending) addEditAction(row,selected,thread,index);
     appendRecord(lines,"Lauren",reply,true,true);
   }
   if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
@@ -941,6 +942,37 @@ function renderChat() {
   $("chat-delete").disabled = thread.pending;
   $("chat-stop").hidden = !thread.abort;
   window.laurenArchive?.sync();
+}
+function addEditAction(row,name,source,index) {
+  const actions = document.createElement("div"), edit = document.createElement("button");
+  actions.className = "message-actions";
+  edit.type = "button";
+  edit.className = "quiet";
+  edit.textContent = "Edit in new chat";
+  edit.onclick = () => {
+    if (selected !== name || currentThread(name) !== source || source.pending) return;
+    const session = botChat(name), form = $("chat-form");
+    if (session.threads.length >= 12) {
+      $("chat-status").textContent = "Close a conversation before creating another. The original chat is unchanged.";
+      return;
+    }
+    if (form.elements.prompt.value.trim() && !confirm("Replace the draft in the composer? The original conversation will stay unchanged.")) return;
+    window.laurenVoice?.stop();
+    const branch = newThread(), prompt = source.turns[index][0];
+    branch.title = "Edit · " + Array.from(prompt).slice(0,42).join("");
+    branch.turns = source.turns.slice(0,index);
+    branch.count = branch.turns.length;
+    session.threads.unshift(branch);
+    session.current = branch.id;
+    form.reset();
+    form.elements.prompt.value = prompt;
+    saveHistory(name);
+    renderChat();
+    form.elements.prompt.focus();
+    $("chat-status").textContent = "Review the message, then send it when ready. The original chat is unchanged.";
+  };
+  actions.append(edit);
+  row.append(actions);
 }
 function resetChat() {
   window.laurenVoice?.stop();
