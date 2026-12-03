@@ -241,3 +241,6 @@ details,.empty-state{background:#201e21}
 .chat-thread-actions{gap:5px;flex-wrap:wrap}
 .chat-thread-actions button{padding:.4rem .55rem;font-size:.8rem}
 #chat-delete{color:var(--danger)}
+
+.archive-backup{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.archive-backup input[type="file"]{width:100%;min-width:0;margin-bottom:8px}
