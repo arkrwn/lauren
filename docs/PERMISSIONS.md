@@ -42,7 +42,8 @@ backup media.
 | Pin | Request with the legacy `reviewed_pins` switch or a `pin` role grant | Same, and can review other eligible requests |
 | Tool | `tool_word_count` grants a request to count words in one line | Same with a manager role grant, and can review other eligible requests |
 | System | `system_version` grants a request to read the Lauren version | Same with a manager role grant, and can review other eligible requests |
-| MCP, external integrations, terminal and other system operations | Denied | Denied |
+| MCP | `mcp_tool` grants requests for profile-allowlisted tools | Same with a manager role grant, and can review eligible requests |
+| Other external integrations, terminal and other system operations | Denied | Denied |
 
 Set `user_actions` and `manager_actions` under profile permissions. Both lists
 default to empty. For example, `user_actions = ["tool_word_count"]` lets an
@@ -75,3 +76,38 @@ archive allows 1–30 days since the last save per conversation and keeps up to
 read and removed on the next archive write. Back up the private history
 database and its key separately. Restore it to the same settings path with
 the original key. Keep backups private.
+
+## Profile MCP tools and skills
+
+Declare each Streamable HTTP MCP server and the exact tool names a profile may
+use. Choose a trusted server. MCP endpoints accept HTTPS or loopback HTTP.
+A configured bearer token is resolved through the profile credential store.
+
+```toml
+[profiles.personal.mcp.catalog]
+endpoint = "https://tools.example.com/mcp"
+token_env = "LAUREN_CATALOG_TOKEN"
+tools = ["search"]
+
+[profiles.personal.permissions]
+managers = ["telegram:123456"]
+user_actions = ["mcp_tool"]
+
+[profiles.personal.skills]
+research = "Summarize source material and include dates when present."
+```
+
+An authorized requester can list tools with `/mcp` and send
+`/request mcp catalog/search {"q":"fixture"}`. A different authorized
+manager reviews the target and exact JSON arguments with `/requests` and uses
+`/approve ID`. Changing the approved server configuration invalidates the
+pending request. Lauren durably consumes the approval before the HTTP call.
+The requester reads bounded text output with `/results` in the original chat.
+Failed or interrupted remote calls require a new reviewed request. Check the
+server first if the previous result was unconfirmed.
+
+The MCP client supports Streamable HTTP initialization, optional session IDs,
+and JSON or SSE tool responses. Configure tool names explicitly. The model and
+tool output cannot invoke another tool. Skills are trusted profile
+instructions sent to that profile's provider and listed with `/skills`.
+Skills have no execution or permission-granting behavior.

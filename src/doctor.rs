@@ -35,6 +35,11 @@ pub(crate) fn run(path: &Path) -> Result<()> {
                 credential(name, &hook.token_env).map(|_| ()),
             );
         }
+        for server in profile.mcp.values() {
+            if let Some(token) = &server.token_env {
+                check("MCP credential", credential(name, token).map(|_| ()));
+            }
+        }
         if let Some(slack) = &profile.slack {
             check(
                 "Slack credentials",

@@ -65,6 +65,11 @@ fn request_parts(
     } else {
         std::borrow::Cow::Owned(format!("{}\n\nRules:\n{}", profile.soul, profile.rules))
     };
+    let mut instructions = instructions;
+    for (name, skill) in &profile.skills {
+        use std::fmt::Write;
+        write!(instructions.to_mut(), "\n\nSkill {name}:\n{skill}")?;
+    }
     let (suffix, system) = match provider.protocol {
         Protocol::OpenaiCompatible => {
             messages.push(json!({"role":"system","content":instructions}));
@@ -341,6 +346,8 @@ mod tests {
 model = "test"
 soul = "Be concise."
 rules = "Ask before scheduling."
+[skills]
+calendar = "Use local time."
 "#,
         )
         .expect("profile accepts rules separately from its persona");
@@ -362,6 +369,7 @@ rules = "Ask before scheduling."
             };
             let system = system.as_str().unwrap();
             assert!(system.contains("Be concise.") && system.contains("Ask before scheduling."));
+            assert!(system.contains("Skill calendar:\nUse local time."));
             assert!(!system.contains(prompt) && !system.contains("Earlier"));
             assert_eq!(
                 chat,
@@ -391,6 +399,8 @@ rules = "Ask before scheduling."
             telegram: None,
             whatsapp: None,
             history: None,
+            mcp: Default::default(),
+            skills: Default::default(),
             hooks: Default::default(),
             permissions: Default::default(),
         };

@@ -56,7 +56,8 @@ contacting chat services. Stop the daemon before checking a WhatsApp snapshot.
 | Telegram | Allowlisted private messages, direct replies, and optional streaming drafts. |
 | WhatsApp | Linked-device pairing, allowlisted direct chats, and a five-minute reply timer. A manual handset reply cancels the pending turn when Lauren receives it. Use a [dedicated test handset](docs/WHATSAPP.md). |
 | Sessions | Use `/new` to start a clean session and `/history` to request the previous session in the same authorized conversation. Session history lives in memory. |
-| Permissions | Profile roles and manager review for pins, word count, and the Lauren version. MCP, external integrations, terminal access, and other system actions are denied. |
+| Permissions | Profile roles and manager review for pins, word count, version lookup, and allowlisted MCP tools. Other integrations and terminal access are denied. |
+| Skills | Administrator-defined instructions carried only by the configured profile. |
 | Profile state | Explicit recall of short-lived and curated memory, versioned knowledge, backup and restore, and reviewed literal answers with promotion and rollback. |
 | Experimental | System One is an opt-in veto before a model turn. Live Talk and speech recognition or synthesis are future work. |
 
