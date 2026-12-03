@@ -483,7 +483,8 @@ mod tests {
         let mut provider = config.providers.remove(&profile.provider).unwrap();
         provider.base_url = format!("http://{}", listener.local_addr()?);
         let mut runtime = Runtime::for_test(provider, profile);
-        let allowed = || restarted.queue.current(&turn);
+        let handler = Handler(Arc::new(Mutex::new(restarted)));
+        let allowed = || handler.lock()?.queue.current(&turn);
         let route = Route::WhatsApp {
             chat: "15550101111@s.whatsapp.net",
             still_allowed: &allowed,
