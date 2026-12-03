@@ -49,6 +49,7 @@ sh scripts/package.sh "$binary" "$out/$archive"
 test "$("$out/extracted/lauren" --version)" = "$version"
 python3 tests/stream_cli.py "$out/extracted/lauren"
 python3 tests/tui_cli.py "$out/extracted/lauren"
+python3 tests/voice_cli.py "$out/extracted/lauren"
 
 printf '%s\n' "$version ($host)"
 printf 'Package: %s/%s\nChecksum: %s/SHA256SUMS\nBinary: %s/extracted/lauren\n' "$out" "$archive" "$out" "$out"

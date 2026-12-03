@@ -14,6 +14,7 @@ cargo test --locked --all-targets
 cargo build --locked
 python3 tests/stream_cli.py target/debug/lauren
 python3 tests/tui_cli.py target/debug/lauren
+python3 tests/voice_cli.py target/debug/lauren
 cargo check --locked --no-default-features
 sh tests/install.sh
 sh tests/package.sh target/debug/lauren

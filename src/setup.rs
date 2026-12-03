@@ -256,6 +256,7 @@ impl Form {
             telegram: None,
             whatsapp: None,
             history: None,
+            speech: None,
             mcp: Default::default(),
             skills: Default::default(),
             skill_files: Default::default(),
@@ -589,6 +590,11 @@ fn refs(p: &Profile) -> impl Iterator<Item = &str> {
             p.mcp
                 .values()
                 .filter_map(|server| server.token_env.as_deref()),
+        )
+        .chain(
+            p.speech
+                .iter()
+                .filter_map(|speech| speech.api_key_env.as_deref()),
         )
         .chain(p.telegram.iter().map(|t| t.token_env.as_str()))
         .chain(

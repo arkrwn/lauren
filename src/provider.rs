@@ -435,6 +435,7 @@ calendar = "Use local time."
             telegram: None,
             whatsapp: None,
             history: None,
+            speech: None,
             mcp: Default::default(),
             skills: Default::default(),
             skill_files: Default::default(),
