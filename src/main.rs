@@ -1,6 +1,7 @@
 mod actions;
 mod daemon;
 mod doctor;
+mod history;
 mod profile_state;
 mod reconnect;
 #[cfg(feature = "tui")]

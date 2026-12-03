@@ -54,3 +54,24 @@ Approval rechecks the original transport allowlist and requester's role grant.
 Audit entries include the decision, reviewer, requester, profile, conversation
 and arguments. Keep action inputs and audit files private. Model output and
 hook responses have no path to the action dispatcher.
+
+## Optional history across restart
+
+Each profile can opt in to an encrypted local archive. Generate a separate
+32-byte random key encoded as 64 hex digits and store it in the profile vault
+with `lauren vault set PROFILE LAUREN_HISTORY_KEY`. In environment credential
+mode, supply it through the profile's environment reference instead.
+
+```toml
+[profiles.personal.history]
+key_env = "LAUREN_HISTORY_KEY"
+days = 7
+```
+
+Use `/history` in the same authorized chat to read the saved session after a
+restart. A fresh session still sends no archived turns to the model. The
+archive allows 1–30 days since the last save per conversation and keeps up to
+128 actor/conversation records per profile. Expired records are ignored on
+read and removed on the next archive write. Back up the private history
+database and its key separately. Restore it to the same settings path with
+the original key. Keep backups private.

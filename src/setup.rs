@@ -255,6 +255,7 @@ impl Form {
             slack: None,
             telegram: None,
             whatsapp: None,
+            history: None,
             hooks: Default::default(),
             permissions: Default::default(),
         });
@@ -578,6 +579,7 @@ fn refs(p: &Profile) -> impl Iterator<Item = &str> {
     p.api_key_env
         .iter()
         .map(String::as_str)
+        .chain(p.history.iter().map(|history| history.key_env.as_str()))
         .chain(p.telegram.iter().map(|t| t.token_env.as_str()))
         .chain(
             p.slack

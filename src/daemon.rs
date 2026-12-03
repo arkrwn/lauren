@@ -24,8 +24,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
-#[derive(Clone, Default)]
-struct Session {
+#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Session {
     current: History,
     previous: History,
 }
@@ -79,6 +79,13 @@ impl Runtime {
                 && !chat.current.is_empty()
             {
                 chat.previous = std::mem::take(&mut chat.current);
+                if let Some(retention) = &self.profile.history {
+                    crate::history::open_for(&self.settings, &self.name, retention)?.save(
+                        &session,
+                        chat,
+                        crate::telegram_receipts::now()?,
+                    )?;
+                }
             }
             return Ok(Some("Started a new session.".into()));
         }
@@ -92,11 +99,25 @@ impl Runtime {
             return Ok(None);
         }
         if text == "/history" {
-            let previous = self
-                .sessions
-                .get(&session)
-                .map(|chat| chat.previous.as_slice())
-                .unwrap_or_default();
+            let archived;
+            let previous = if let Some(chat) = self.sessions.get(&session) {
+                chat.previous.as_slice()
+            } else if let Some(retention) = &self.profile.history {
+                let archive = crate::history::open_for(&self.settings, &self.name, retention)?;
+                archived = archive.load(&session, crate::telegram_receipts::now()?)?;
+                archived
+                    .as_ref()
+                    .map(|chat| {
+                        if chat.current.is_empty() {
+                            chat.previous.as_slice()
+                        } else {
+                            chat.current.as_slice()
+                        }
+                    })
+                    .unwrap_or_default()
+            } else {
+                &[]
+            };
             let reply = previous
                 .iter()
                 .map(|(user, assistant)| format!("You: {user}\nLauren: {assistant}"))
@@ -150,6 +171,30 @@ impl Runtime {
         }
         if !route.still_allowed()? {
             return Ok(None);
+        }
+        if self.sessions.len() >= 32
+            && !self.sessions.contains_key(&session)
+            && let Some(old) = self.sessions.keys().next().cloned()
+        {
+            self.sessions.remove(&old);
+        }
+        if !self.sessions.contains_key(&session)
+            && let Some(retention) = &self.profile.history
+        {
+            let archive = crate::history::open_for(&self.settings, &self.name, retention)?;
+            if let Some(saved) = archive.load(&session, crate::telegram_receipts::now()?)? {
+                self.sessions.insert(
+                    session.clone(),
+                    Session {
+                        previous: if saved.current.is_empty() {
+                            saved.previous
+                        } else {
+                            saved.current
+                        },
+                        current: Vec::new(),
+                    },
+                );
+            }
         }
         let empty = Vec::new();
         let history = self
@@ -213,19 +258,21 @@ impl Runtime {
         if !route.still_allowed()? {
             return Ok(None);
         }
-        if self.sessions.len() >= 32
-            && !self.sessions.contains_key(&session)
-            && let Some(old) = self.sessions.keys().next().cloned()
-        {
-            self.sessions.remove(&old);
-        }
-        let history = &mut self.sessions.entry(session).or_default().current;
+        let entry = self.sessions.entry(session.clone()).or_default();
+        let history = &mut entry.current;
         history.push((
             text.chars().take(2000).collect(),
             safe.chars().take(2000).collect(),
         ));
         if history.len() > 4 {
             history.remove(0);
+        }
+        if let Some(retention) = &self.profile.history
+            && crate::history::open_for(&self.settings, &self.name, retention)
+                .and_then(|archive| archive.save(&session, entry, crate::telegram_receipts::now()?))
+                .is_err()
+        {
+            eprintln!("{}: saved history update failed", self.name);
         }
         if self.profile.hooks.audit_completed_turns {
             eprintln!("{}: model turn completed", self.name);
@@ -1088,6 +1135,36 @@ mod chat_acceptance {
                 Duration::from_secs(seconds)
             );
         }
+    }
+
+    #[test]
+    fn encrypted_archive_is_scoped_and_expires() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("history.sqlite");
+        let archive = crate::history::Archive::open(&db, &"aa".repeat(32), 7)?;
+        let scope = ("telegram:17".into(), "telegram:17".into());
+        let other = ("telegram:17".into(), "telegram:18".into());
+        let session = Session {
+            current: vec![("private question".into(), "private answer".into())],
+            previous: vec![],
+        };
+        archive.save(&scope, &session, 1_000)?;
+        drop(archive);
+        assert!(
+            !std::fs::read(&db)?
+                .windows(14)
+                .any(|w| w == b"private answer")
+        );
+        let reopened = crate::history::Archive::open(&db, &"aa".repeat(32), 7)?;
+        assert_eq!(
+            reopened.load(&scope, 1_001)?.unwrap().current,
+            session.current
+        );
+        assert!(reopened.load(&other, 1_001)?.is_none());
+        assert!(reopened.load(&scope, 1_000 + 7 * 86400)?.is_none());
+        let wrong_key = crate::history::Archive::open(&db, &"bb".repeat(32), 7)?;
+        assert!(wrong_key.load(&scope, 1_001).is_err());
+        Ok(())
     }
 
     #[tokio::test]
