@@ -65,6 +65,7 @@ message unanswered. Keep receipt files with the private daemon state.
 - [Development guide](docs/DEVELOPMENT.md) for local fixtures and build checks
 - [Permissions](docs/PERMISSIONS.md) and [profile state](docs/PROFILE-STATE.md)
 - [Build evidence](builds.md) and [v0.1.0 readiness](docs/V0.1.0-READINESS.md)
+- [Release handoff](docs/RELEASE-HANDOFF.md) for the tested revision and remaining checks
 - [Release process](docs/RELEASING.md) for native packaging, checksums, and rollback
 
 The candidate is available for testing. A public `v0.1.0` release requires
