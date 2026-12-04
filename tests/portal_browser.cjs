@@ -426,15 +426,48 @@ async function main() {
   await page.getByText("Fallback models",{exact:true}).click();
   assert.equal(await page.getByLabel("Fallback model ID",{exact:true}).inputValue(),"fixture-first");
   await page.getByRole("button",{name:"Channels",exact:true}).click();
+  await page.locator("#telegram-access summary").click();
   await page.getByLabel("Enable Telegram",{exact:true}).check();
   await page.getByLabel("Bot token reference",{exact:true}).first().fill("LAUREN_FIXTURE_BOT");
-  await page.locator('[data-platform=telegram] summary').click();
   await page.getByLabel("Allowed user IDs",{exact:true}).first().fill("1717");
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#title"), "work");
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
+  let telegramStage = 0, managed = false;
+  await page.route(origin + "/api/profile", async route => {
+    const reply = await route.fetch();
+    const value = await reply.json();
+    if (route.request().postDataJSON().name === "work") {
+      value.telegram_manager = true;
+      if (managed) value.telegram_link = {username:"lauren_fixturebot",owner_user:42};
+    }
+    return route.fulfill({response:reply,json:value});
+  });
+  await page.route(origin + "/api/telegram/connect", route => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.name,"work");
+    if (body.action === "begin") return route.fulfill({json:{stage:"start",url:"https://t.me/manager_bot?start=fixture"}});
+    if (body.action === "poll" && telegramStage++ === 0) return route.fulfill({json:{stage:"create",url:"https://t.me/newbot/manager_bot/lauren_12345678901234567890bot?name=Lauren"}});
+    if (body.action === "poll") return route.fulfill({json:{stage:"ready",username:"lauren_fixturebot"}});
+    assert.equal(body.action,"save");
+    managed = true;
+    return route.fulfill({json:{stage:"linked",username:"lauren_fixturebot"}});
+  });
+  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await waitText(page.locator("#title"),"personal");
+  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await waitText(page.locator("#title"),"work");
+  await page.getByRole("button",{name:"Connect Telegram",exact:true}).click();
+  await page.getByRole("link",{name:"Open Telegram and tap Start"}).waitFor();
+  await page.getByRole("link",{name:"Create bot in Telegram"}).waitFor();
+  await waitText(page.locator("#telegram-connect-info"),"Telegram connected.");
+  assert(await page.getByRole("button",{name:"Allow only my Telegram account"}).isVisible());
+  assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
+  assert.equal(await page.locator('[name=telegram_users]').first().inputValue(),"");
+  await page.unroute(origin + "/api/telegram/connect");
+  await page.unroute(origin + "/api/profile");
   await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isVisible(),false);
   assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),false);
@@ -784,7 +817,7 @@ async function main() {
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated WhatsApp, encrypted local archive, and virtual-mic Live Mode passed.");
+  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, encrypted local archive, and virtual-mic Live Mode passed.");
 }
 main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();

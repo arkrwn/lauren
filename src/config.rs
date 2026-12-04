@@ -99,6 +99,8 @@ pub struct Profile {
     pub stream_replies: bool,
     pub slack: Option<Slack>,
     pub telegram: Option<Telegram>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_link: Option<TelegramLink>,
     pub whatsapp: Option<WhatsApp>,
     pub history: Option<HistorySettings>,
     pub speech: Option<SpeechSettings>,
@@ -305,6 +307,14 @@ pub struct Slack {
     pub allowed_users: Vec<String>,
     #[serde(default)]
     pub allowed_channels: Vec<String>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramLink {
+    pub username: String,
+    pub bot_id: i64,
+    pub owner_user: i64,
+    pub token_env: String,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -656,6 +666,23 @@ impl Config {
                             .iter()
                             .all(|id| id != &w.account && phone_number(id)),
                     "{name}: add 1 to 256 WhatsApp contact numbers you want to allow, excluding the linked account"
+                );
+            }
+            if let Some(link) = &p.telegram_link {
+                ensure!(
+                    self.vault.is_some()
+                        && link.bot_id > 0
+                        && link.owner_user > 0
+                        && link.token_env == format!("LAUREN_TELEGRAM_LINK_{}", link.bot_id)
+                        && (5..=32).contains(&link.username.len())
+                        && link
+                            .username
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        && p.telegram
+                            .as_ref()
+                            .is_none_or(|t| t.token_env == link.token_env),
+                    "{name}: invalid linked Telegram bot settings"
                 );
             }
             if let Some(t) = &p.telegram {
