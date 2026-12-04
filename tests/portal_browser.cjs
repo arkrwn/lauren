@@ -490,11 +490,19 @@ async function main() {
   assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Browser streaming proof");
   assert.equal(chatCalls,beforeEdit,"Opening an edit must not send a model request");
   await page.getByLabel("Message",{exact:true}).fill("Fixture edited prompt");
-  await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
+  // The successful first turn unlocked the provider for this tab. Nobody
+  // should have to re-enter a vault password to send the next message.
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
   assert.equal(chatCalls,beforeEdit+1);
   assert(!(await page.locator("#chat-lines").innerText()).includes("Browser streaming proof"));
+  await page.getByRole("button",{name:"Lock provider key",exact:true}).click();
+  await page.getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-status"),"Draft kept. Unlock the provider key once");
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
+  assert.equal(chatCalls,beforeEdit+1,"a vault rejection must not contact the provider");
+  assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-browser-passphrase")),false);
   page.once("dialog", dialog=>dialog.accept());
   await page.getByRole("button",{name:"Delete chat",exact:true}).click();
   assert.equal(await page.locator("#conversation").inputValue(),originalThread);

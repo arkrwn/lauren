@@ -32,6 +32,8 @@ const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
 const chats = new Map();
+// Tab memory only: do not serialize vault unlocks with chat drafts or archives.
+const chatUnlocks = new Map();
 let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
@@ -214,7 +216,7 @@ async function openProfile(name) {
   selected = name;
   activeVault = result.vault;
   providerKeyMissing = result.provider_key_missing;
-  $("chat-unlock").hidden = !activeVault;
+  refreshChatUnlock();
   $("gateway-unlock").hidden = !activeVault;
   $("job-unlock").hidden = !activeVault;
   $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
@@ -567,7 +569,8 @@ setup.onsubmit = async event => {
     await openProfile(configured.name);
     wizard.close();
     navigate("chat");
-    if (secret && activeVault) $("chat-form").elements.passphrase.value = passphrase;
+    if (secret && activeVault) chatUnlocks.set(configured.name, passphrase);
+    refreshChatUnlock();
     $("chat-form").elements.prompt.focus();
   } catch (error) {
     $("setup-status").textContent = error.status === 409 ? "Settings changed. Close setup, refresh and try again." : error.message;
@@ -959,11 +962,23 @@ function renderBots() {
     }
   }
 }
+function refreshChatUnlock() {
+  const unlocked = activeVault && chatUnlocks.has(selected);
+  $("chat-unlock").hidden = !activeVault || unlocked;
+  $("chat-lock").hidden = !unlocked;
+}
+$("chat-lock").onclick = () => {
+  if (botChat(selected).threads.some(chat => chat.pending)) return;
+  chatUnlocks.delete(selected);
+  $("chat-form").elements.passphrase.value = "";
+  refreshChatUnlock();
+  $("chat-status").textContent = "Provider key locked in this tab.";
+};
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const picker = $("conversation"), lines = $("chat-lines");
   $("keep-chat").checked = Boolean(session.keep);
-  const button = $("chat-form").querySelector("button");
+  const button = $("chat-send");
   picker.replaceChildren();
   for (const candidate of session.threads) {
     const option = document.createElement("option");
@@ -987,6 +1002,8 @@ function renderChat() {
   lines.scrollTop = lines.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
   button.disabled = thread.pending;
+  $("chat-lock").disabled = session.threads.some(chat => chat.pending);
+  refreshChatUnlock();
   $("chat-delete").disabled = thread.pending;
   $("chat-stop").hidden = !thread.abort;
   window.laurenArchive?.sync();
@@ -1162,9 +1179,11 @@ $("chat-form").onsubmit = async event => {
     handleCommand(prompt,name);
     return;
   }
+  const vaultActive = activeVault;
+  const passphrase = vaultActive ? form.elements.passphrase.value || chatUnlocks.get(name) || "" : "";
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
-    use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase:form.elements.passphrase.value};
+    use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
   form.elements.passphrase.value = "";
   form.elements.prompt.value = "";
   thread.pending = true;
@@ -1173,6 +1192,7 @@ $("chat-form").onsubmit = async event => {
   thread.error = "";
   if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
   renderChat();
+  let promptForUnlock = false;
   try {
     const reply = await streamChat(body,value => {
       thread.partial = value;
@@ -1181,18 +1201,26 @@ $("chat-form").onsubmit = async event => {
       if (line) line.textContent = value;
       else renderChat();
     },thread.abort.signal,usage=>recordUsage(thread,usage));
+    if (passphrase) chatUnlocks.set(name, passphrase);
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);
   } catch(error) {
-    thread.error = thread.abort.signal.aborted ? "Reply stopped." : error.message;
+    promptForUnlock = vaultActive && ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked."].includes(error.message);
+    if (promptForUnlock) chatUnlocks.delete(name);
+    thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
+      : promptForUnlock ? "Draft kept. Unlock the provider key once for this tab, then send again."
+      : "No complete reply. Your draft was kept. " + error.message;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = prompt;
   } finally {
     thread.pending = false;
     delete thread.abort;
     delete thread.pendingPrompt;
     delete thread.partial;
-    if (name === selected && currentThread(name) === thread) renderChat();
+    if (name === selected && currentThread(name) === thread) {
+      renderChat();
+      if (promptForUnlock) form.elements.passphrase.focus();
+    }
   }
 };
 function chatView(showActivity) {
