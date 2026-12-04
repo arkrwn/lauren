@@ -5,9 +5,10 @@ use ring::{
 };
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
     num::NonZeroU32,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
 };
 use zeroize::{Zeroize, Zeroizing};
@@ -104,7 +105,11 @@ impl Vault {
     }
 
     pub fn read(path: &Path, pass: &[u8]) -> Result<Self> {
-        let file = File::open(path).context("cannot open vault")?;
+        let file = open_private(path, rustix::fs::OFlags::RDONLY).context("cannot open vault")?;
+        Self::read_file(file, pass)
+    }
+
+    fn read_file(file: File, pass: &[u8]) -> Result<Self> {
         let mut bytes = Vec::new();
         file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
         Self::open(&bytes, pass)
@@ -121,35 +126,73 @@ impl Vault {
             .unwrap_or(Path::new("."));
         let lock_name = path.with_extension("vault.lock");
         ensure!(lock_name != path, "invalid vault path");
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let lock = options.open(lock_name).context("cannot open vault lock")?;
+        // Atomic replacement is only safe in a directory other users cannot
+        // modify. The directory may be readable (e.g. an operator's home).
+        let parent_meta = fs::metadata(parent).context("cannot inspect vault directory")?;
+        ensure!(
+            parent_meta.is_dir()
+                && parent_meta.uid() == rustix::process::geteuid().as_raw()
+                && parent_meta.mode() & 0o022 == 0,
+            "vault directory must be owned by the current user and not writable by group/other"
+        );
+        use rustix::fs::OFlags;
+        let lock = open_private(&lock_name, OFlags::RDWR | OFlags::CREATE)
+            .context("cannot open vault lock")?;
         lock.lock().context("cannot lock vault")?;
-        let mut vault = match fs::symlink_metadata(path) {
-            Ok(info) => {
-                ensure!(
-                    info.file_type().is_file(),
-                    "vault path is not a regular file"
-                );
-                Self::read(path, pass)?
+
+        let (mut vault, original) = match open_private(path, OFlags::RDONLY) {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                let original = (meta.dev(), meta.ino());
+                (Self::read_file(file, pass)?, Some(original))
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(err) => return Err(err.into()),
+            Err(err)
+                if err.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+            {
+                (Self::default(), None)
+            }
+            Err(err) => return Err(err.context("cannot open vault")),
         };
+
         change(&mut vault)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
         temp.write_all(&vault.seal(pass)?)?;
         temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|e| e.error)?;
-        #[cfg(unix)]
+        if let Some(original) = original {
+            let current = open_private(path, OFlags::RDONLY)?.metadata()?;
+            ensure!(
+                (current.dev(), current.ino()) == original,
+                "vault changed while updating; retry with the current file"
+            );
+            temp.persist(path).map_err(|e| e.error)?;
+        } else {
+            temp.persist_noclobber(path).map_err(|e| e.error)?;
+        }
         File::open(parent)?.sync_all()?;
         Ok(())
     }
+}
+
+fn open_private(path: &Path, access: rustix::fs::OFlags) -> Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    // Do not wait on a FIFO or follow a link before checking the opened
+    // descriptor. The same policy applies to the secret and the writer lock.
+    let file = File::from(open(
+        path,
+        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let info = file.metadata()?;
+    ensure!(
+        info.is_file()
+            && info.uid() == rustix::process::geteuid().as_raw()
+            && info.nlink() == 1
+            && info.mode() & 0o077 == 0,
+        "vault file must be an owner-only, single-link regular file"
+    );
+    Ok(file)
 }
 
 fn key(pass: &[u8], salt: &[u8]) -> Result<aead::LessSafeKey> {
@@ -190,20 +233,8 @@ pub fn prompt_hidden(prompt: &str) -> Result<Zeroizing<String>> {
 
 pub fn passphrase(interactive: bool) -> Result<Zeroizing<String>> {
     if let Some(path) = std::env::var_os("LAUREN_VAULT_PASSWORD_FILE") {
-        let f = File::open(path).context("cannot open vault passphrase file")?;
-        let info = f.metadata()?;
-        ensure!(
-            info.is_file(),
-            "vault passphrase file must be a regular file"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            ensure!(
-                info.permissions().mode() & 0o077 == 0,
-                "vault passphrase file must not be accessible to group/other"
-            );
-        }
+        let f = open_private(Path::new(&path), rustix::fs::OFlags::RDONLY)
+            .context("cannot open private vault passphrase file")?;
         let mut pass = Zeroizing::new(String::new());
         f.take(4097).read_to_string(&mut pass)?;
         ensure!(pass.len() <= 4096, "vault passphrase is too long");
@@ -217,4 +248,44 @@ pub fn passphrase(interactive: bool) -> Result<Zeroizing<String>> {
         "set LAUREN_VAULT_PASSWORD_FILE to unlock on daemon startup"
     );
     prompt_hidden("Vault passphrase: ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_rejects_unsafe_files_without_altering_them() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("secrets.vault");
+        let pass = b"synthetic test passphrase";
+        Vault::update(&path, pass, |v| v.set("personal", "FIXTURE", "sample"))?;
+        let initial = fs::read(&path)?;
+        assert_eq!(fs::metadata(&path)?.mode() & 0o777, 0o600);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+        assert!(Vault::read(&path, pass).is_err());
+        assert!(Vault::update(&path, pass, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&path)?, initial);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&path, &alias)?;
+        assert!(Vault::read(&alias, pass).is_err());
+        fs::remove_file(&alias)?;
+        fs::hard_link(&path, &alias)?;
+        assert!(Vault::read(&path, pass).is_err());
+        fs::remove_file(&alias)?;
+
+        let lock = path.with_extension("vault.lock");
+        fs::remove_file(&lock)?;
+        fs::create_dir(&lock)?;
+        assert!(Vault::update(&path, pass, |_| Ok(())).is_err());
+        fs::remove_dir(&lock)?;
+        Vault::update(&path, pass, |v| v.set("personal", "SECOND", "updated"))?;
+        let vault = Vault::read(&path, pass)?;
+        assert_eq!(vault.get("personal", "FIXTURE"), Some("sample"));
+        assert_eq!(vault.get("personal", "SECOND"), Some("updated"));
+        Ok(())
+    }
 }

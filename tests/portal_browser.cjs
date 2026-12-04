@@ -94,6 +94,27 @@ let proc, browser;
 async function waitText(locator, value) {
   await locator.filter({hasText:value}).waitFor({timeout:10000});
 }
+const settingsRoutes = {
+  Model:"profile", Persona:"profile", Vault:"profile", Apps:"connections",
+  Channels:"connections", Gateway:"connections", Webhook:"connections", Voice:"connections",
+  "Memory & knowledge":"data", "Tools & handoff":"data", Appearance:"appearance"
+};
+async function settingsPage(page,name) {
+  const group = settingsRoutes[name];
+  const nav = page.locator("#settings-nav");
+  if (!await nav.isVisible()) {
+    const menu = page.locator("#mobile-menu");
+    if (await menu.isVisible() && await menu.getAttribute("aria-expanded") !== "true") await menu.click();
+    await page.locator("#sections").getByRole("button",{name:"Settings",exact:true}).click();
+  }
+  const tab = nav.locator('[data-settings-group="' + group + '"]');
+  if (await tab.getAttribute("aria-pressed") !== "true") await tab.click();
+  if (group !== "appearance") {
+    const child = nav.locator('[data-settings-pages="' + group + '"]').getByRole("button",{name,exact:true});
+    if (await child.getAttribute("aria-current") !== "page") await child.click();
+  }
+  await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+}
 async function main() {
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
   // A release install seeds the starter before the user runs setup.
@@ -161,14 +182,14 @@ async function main() {
   });
   assert(shell.aligned,"brand and breadcrumb share a vertical center");
   assert.deepEqual(shell.lines,["0px","0px","0px","0px"],"shell uses surface tones rather than divider lines");
-  const lightToggle = page.getByRole("button",{name:"Light mode",exact:true});
+  const lightToggle = page.getByRole("button",{name:"Switch to light mode",exact:true});
   await lightToggle.click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
   assert.equal(await page.locator("html").evaluate(el=>getComputedStyle(el).colorScheme),"light");
   await page.reload();
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light","theme preference survives reload");
-  const modeButton = page.getByRole("button",{name:"Dark mode",exact:true});
+  const modeButton = page.getByRole("button",{name:"Switch to dark mode",exact:true});
   const modeBox = await modeButton.boundingBox();
   assert(modeBox.x < 48 && modeBox.y+modeBox.height > 895,"theme toggle anchored at lower left");
   if (process.env.LAUREN_TEST_SCREENSHOTS)
@@ -187,12 +208,17 @@ async function main() {
   await waitText(page.locator("#title"), "work");
   await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
   await waitText(page.locator("#title"), "personal");
-  await page.getByRole("button",{name:"Model",exact:true}).click();
+  await settingsPage(page,"Model");
   assert.equal(new URL(page.url()).hash,"#model");
   await page.goBack();
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
   await page.goForward();
   await page.getByRole("heading",{level:1,name:"Model"}).waitFor();
+  if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await settingsPage(page,"Appearance");
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"settings-appearance-desktop.png"),fullPage:true});
+    await settingsPage(page,"Model");
+  }
   await page.getByText("Add a custom provider").click();
   const add = page.locator("#provider");
   await add.getByLabel("Provider name").fill("fixture");
@@ -206,13 +232,13 @@ async function main() {
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
   await waitText(page.locator("#change-state"),"No unsaved changes");
-  await page.getByRole("button",{name:"Vault",exact:true}).click();
+  await settingsPage(page,"Vault");
   await page.locator("#secret").getByLabel("Value",{exact:true}).fill(fakeKey);
   await page.locator("#secret").getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
   await page.getByLabel("Confirm new passphrase",{exact:true}).fill(fakePassphrase);
   await page.getByRole("button",{name:"Save secret",exact:true}).click();
   await waitText(page.locator("#status"),"Secret saved");
-  await page.getByRole("button",{name:"Model",exact:true}).click();
+  await settingsPage(page,"Model");
   await page.getByText("Find models on this provider").click();
   await page.locator("#catalog-pass").fill(fakePassphrase);
   await page.getByRole("button",{name:"Load models",exact:true}).click();
@@ -223,14 +249,14 @@ async function main() {
   await page.reload();
   await waitText(page.locator("#title"),"personal");
   assert.equal(await page.locator("#profile").getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
-  await page.getByRole("button",{name:"Memory & knowledge",exact:true}).click();
-  await page.getByRole("button",{name:"Apps",exact:true}).click();
+  await settingsPage(page,"Memory & knowledge");
+  await settingsPage(page,"Apps");
   await waitText(page.locator("#apps-summary"),"6 apps and tools.");
   await page.getByLabel("Filter apps").fill("Slack");
   assert.equal(await page.locator("#app-inventory li").count(),1);
   await page.getByRole("button",{name:"Open Slack settings"}).click();
   assert.equal(await page.locator("[data-channel=slack]").getAttribute("aria-pressed"),"true");
-  await page.getByRole("button",{name:"Memory & knowledge",exact:true}).click();
+  await settingsPage(page,"Memory & knowledge");
   const memoryToggle = page.getByRole("checkbox",{name:"Recall and learn from local chat"});
   assert.equal(await memoryToggle.isChecked(),false);
   await memoryToggle.check();
@@ -401,16 +427,16 @@ async function main() {
   await page.getByRole("button",{name:"Chat",exact:true}).click();
   await page.getByRole("button",{name:"New chat",exact:true}).click();
   assert.equal(await page.locator("#chat-lines li").count(),0);
-  await page.getByRole("button",{name:"Gateway",exact:true}).click();
+  await settingsPage(page,"Gateway");
   await waitText(page.locator("#gateway-status"),"No gateway managed");
-  await page.getByRole("button",{name:"Model",exact:true}).click();
+  await settingsPage(page,"Model");
   await page.getByText("Fallback models",{exact:true}).click();
   await page.getByRole("button",{name:"Add fallback model",exact:true}).click();
   await page.getByLabel("Fallback model ID",{exact:true}).fill("fixture-first");
   await page.getByLabel("Fallback key reference").fill("LAUREN_FIXTURE_BACKUP");
   await page.getByRole("button",{name:"Save fallback",exact:true}).click();
   await waitText(page.locator("#fallback-status"),"Fallback saved");
-  await page.getByRole("button",{name:"Vault",exact:true}).click();
+  await settingsPage(page,"Vault");
   await page.locator("#secret").getByLabel("Credential").selectOption("fallback-1");
   await page.locator("#secret").getByLabel("Value",{exact:true}).fill("fixture-backup-secret");
   await page.locator("#secret").getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
@@ -420,12 +446,22 @@ async function main() {
   await page.getByRole("button",{name:"Check credential status",exact:true}).click();
   await waitText(page.locator("#credential-rows tr").filter({hasText:"LAUREN_FIXTURE_BACKUP"}),"Saved in vault");
   assert(!(await page.locator("#credential-rows").innerText()).includes("fixture-backup-secret"));
-  await page.getByRole("button",{name:"Model",exact:true}).click();
+  await settingsPage(page,"Model");
   await page.reload();
   await waitText(page.locator("#title"),"personal");
   await page.getByText("Fallback models",{exact:true}).click();
   assert.equal(await page.getByLabel("Fallback model ID",{exact:true}).inputValue(),"fixture-first");
-  await page.getByRole("button",{name:"Channels",exact:true}).click();
+  await settingsPage(page,"Webhook");
+  await waitText(page.locator("#webhook-state"),"Stopped");
+  await page.getByRole("button",{name:"Create signing key",exact:true}).click();
+  await waitText(page.locator("#webhook-key-state"),"Ready");
+  await page.getByLabel("Local port",{exact:true}).fill("0");
+  await page.getByRole("button",{name:"Start webhook",exact:true}).click();
+  await waitText(page.locator("#webhook-state"),"Running locally");
+  assert.match(await page.locator("#webhook-url").textContent(),/^http:\/\/127\.0\.0\.1:\d+\/v1\/agent\/message$/);
+  await page.getByRole("button",{name:"Stop webhook",exact:true}).click();
+  await waitText(page.locator("#webhook-state"),"Stopped");
+  await settingsPage(page,"Channels");
   await page.locator("#telegram-access summary").click();
   await page.getByLabel("Enable Telegram",{exact:true}).check();
   await page.getByLabel("Bot token reference",{exact:true}).first().fill("LAUREN_FIXTURE_BOT");
@@ -494,11 +530,11 @@ async function main() {
   });
   await page.getByRole("button",{name:"Show linking QR"}).click();
   await page.locator("#qr:visible").waitFor();
-  await page.getByRole("button",{name:"Model",exact:true}).click();
+  await settingsPage(page,"Model");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
   await waitText(page.locator("#title"),"personal");
-  await page.getByRole("button",{name:"Channels",exact:true}).click();
+  await settingsPage(page,"Channels");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
   await waitText(page.locator("#title"),"work");
@@ -526,12 +562,45 @@ async function main() {
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   await page.setViewportSize({width:360,height:800});
   const mobileNav = async name => {
-    await page.locator("#mobile-menu").click();
-    await page.locator("#sections").getByRole("button",{name,exact:true}).click();
+    if (settingsRoutes[name]) await settingsPage(page,name);
+    else {
+      await page.locator("#mobile-menu").click();
+      await page.locator("#sections").getByRole("button",{name,exact:true}).click();
+    }
     await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
     assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
   };
-  for (const name of ["Overview","Chat","Tasks","Prepared","Memory & knowledge","Model","Persona","Vault","Apps","Channels","Gateway","Voice","Tools & handoff"]) {
+  assert.equal(await page.locator("#sections [data-panel]").count(),5,"Only Settings appears in the main menu");
+  await mobileNav("Appearance");
+  const appearanceForm = page.locator("#appearance-form");
+  await appearanceForm.waitFor();
+  for (const [preset, px] of [["small","13px"],["normal","15px"],["medium","17px"],["large","19px"],["x-large","22px"]]) {
+    await appearanceForm.locator("#appearance-size").selectOption(preset);
+    await appearanceForm.getByRole("button",{name:"Save appearance"}).click();
+    assert.equal(await page.locator("html").evaluate(el=>getComputedStyle(el).fontSize),px);
+  }
+  await appearanceForm.locator("#appearance-font").selectOption("custom");
+  await appearanceForm.getByLabel("Installed font name").fill("Georgia");
+  await appearanceForm.locator("#appearance-size").selectOption("x-large");
+  await appearanceForm.locator("#appearance-theme").selectOption("light");
+  await appearanceForm.getByRole("button",{name:"Save appearance"}).click();
+  const rootText = () => page.locator("html").evaluate(el=>[getComputedStyle(el).fontFamily,getComputedStyle(el).fontSize]);
+  assert.match((await rootText())[0],/Georgia/);
+  assert.equal((await rootText())[1],"22px");
+  const categoryBoxes = await page.locator(".settings-tabs button").evaluateAll(xs=>xs.map(x=>Math.round(x.getBoundingClientRect().width)));
+  assert(Math.max(...categoryBoxes)-Math.min(...categoryBoxes)<=1,"Settings tabs are balanced at 360px");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),"X-Large appearance overflows");
+  await page.reload();
+  await appearanceForm.getByRole("button",{name:"Save appearance"}).waitFor();
+  assert.equal((await rootText())[1],"22px");
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+  assert.equal(await appearanceForm.getByLabel("Installed font name").inputValue(),"Georgia");
+  if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"settings-appearance-mobile.png"),fullPage:true});
+  }
+  await appearanceForm.getByRole("button",{name:"Reset appearance"}).click();
+  assert.equal((await rootText())[1],"15px");
+  for (const name of ["Overview","Chat","Tasks","Prepared","Memory & knowledge","Model","Persona","Vault","Apps","Channels","Gateway","Webhook","Voice","Tools & handoff","Appearance"]) {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
     assert(await page.locator("#theme-toggle").isVisible());
@@ -817,7 +886,7 @@ async function main() {
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, encrypted local archive, and virtual-mic Live Mode passed.");
+  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, Webhook Settings, encrypted local archive, and virtual-mic Live Mode passed.");
 }
 main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();

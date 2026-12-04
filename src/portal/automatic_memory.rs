@@ -1,4 +1,7 @@
 //! Best-effort local recall, selective retention and duplicate consolidation.
+//! Expiration immediately excludes rows from recall. Physical cleanup happens
+//! on an authenticated owner visit or an eligible retention write, not in a
+//! background worker. An untouched database can still contain expired records.
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use serde_json::{Value, json};
@@ -12,6 +15,11 @@ const MAX_RECALL: usize = 4;
 const NAMESPACE: &str = "memory-v1";
 const FACT_TTL: i64 = 90 * 86400;
 const ASSUMPTION_TTL: i64 = 14 * 86400;
+// Old SQLite rowids could reuse a deleted high rowid. Its historical maximum
+// cannot be reconstructed. Reserve a distant ID range for post-upgrade IDs,
+// while keeping prior live IDs and the browser's exact-integer representation.
+const ID_FLOOR: i64 = 1 << 52;
+const ID_MAX: i64 = (1 << 53) - 1;
 
 fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -32,6 +40,59 @@ fn initialize(db: &Connection) -> Result<()> {
             UNIQUE(kind,canonical)
         );",
     )?;
+    initialize_entry_ids(db)
+}
+
+fn initialize_entry_ids(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS entry_ids (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            high_water INTEGER NOT NULL CHECK(high_water>0)
+        );",
+    )?;
+    db.execute(
+        "INSERT OR IGNORE INTO entry_ids (id,high_water)
+         VALUES(1,max(?1,coalesce((SELECT max(id) FROM entries),0)))",
+        [ID_FLOOR],
+    )?;
+    Ok(())
+}
+
+fn prune_expired(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM entries WHERE expires<=unixepoch()", [])?;
+    Ok(())
+}
+
+fn save_observation(
+    db: &Connection,
+    kind: &str,
+    canonical: &str,
+    body: &str,
+    ttl: i64,
+) -> Result<()> {
+    // All callers hold an immediate transaction. Duplicates preserve their
+    // original record identity and don't advance the allocator.
+    if db.execute(
+        "UPDATE entries SET body=?3,observed=unixepoch(),expires=unixepoch()+?4,
+         observations=min(1000,observations+1) WHERE kind=?1 AND canonical=?2",
+        params![kind, canonical, body, ttl],
+    )? == 0
+    {
+        let id: i64 = db
+            .query_row(
+                "UPDATE entry_ids SET high_water=high_water+1 WHERE id=1 AND high_water<?1
+                 RETURNING high_water",
+                [ID_MAX],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("Automatic memory record ID space exhausted.")?;
+        db.execute(
+            "INSERT INTO entries(id,kind,canonical,body,observed,expires,observations)
+             VALUES(?1,?2,?3,?4,unixepoch(),unixepoch()+?5,1)",
+            params![id, kind, canonical, body, ttl],
+        )?;
+    }
     Ok(())
 }
 
@@ -209,6 +270,8 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
     if state(&tx)? != (true, epoch) {
         return Ok(());
     }
+    initialize_entry_ids(&tx)?;
+    prune_expired(&tx)?;
     let (kind, canonical) = match candidate {
         Candidate::Remember { kind, canonical } => (kind, canonical),
         Candidate::Retract(prior) => {
@@ -223,14 +286,7 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
     } else {
         ASSUMPTION_TTL
     };
-    tx.execute("DELETE FROM entries WHERE expires<=unixepoch()", [])?;
-    tx.execute(
-        "INSERT INTO entries(kind,canonical,body,observed,expires,observations)
-         VALUES(?1,?2,?3,unixepoch(),unixepoch()+?4,1)
-         ON CONFLICT(kind,canonical) DO UPDATE SET body=excluded.body,observed=excluded.observed,
-         expires=excluded.expires,observations=min(1000,entries.observations+1)",
-        params![kind, canonical, prompt.trim(), ttl],
-    )?;
+    save_observation(&tx, kind, &canonical, prompt.trim(), ttl)?;
     tx.execute(
         "DELETE FROM entries WHERE id IN (SELECT id FROM entries ORDER BY
          observed DESC,id DESC LIMIT -1 OFFSET ?1)",
@@ -275,6 +331,7 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
     if update {
         let tx = db.transaction_with_behavior(Immediate)?;
         initialize(&tx)?;
+        prune_expired(&tx)?;
         tx.execute(
             "UPDATE state SET enabled=coalesce(?1,enabled),epoch=epoch+1 WHERE id=1",
             [enabled],
@@ -285,6 +342,17 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
             tx.execute("DELETE FROM entries WHERE id=?1", [id])?;
         }
         tx.commit()?;
+    } else if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE expires<=unixepoch())",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        // Only the authenticated owner settings/read routes prune here; recall
+        // already filters expired rows and does not write the database.
+        let tx = db.transaction_with_behavior(Immediate)?;
+        initialize_entry_ids(&tx)?;
+        prune_expired(&tx)?;
+        tx.commit()?;
     }
     let enabled: bool = db
         .query_row("SELECT enabled FROM state WHERE id=1", [], |r| r.get(0))
@@ -294,4 +362,58 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         json!({"id":id,"kind":kind,"text":text,"observations":count,"source":"local portal chat"})
     }).collect::<Vec<_>>();
     Ok(json!({"enabled":enabled,"records":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrated_allocator_preserves_live_ids_and_never_reuses_newly_deleted_ids() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("memory.sqlite3");
+        let mut db = Connection::open(&path)?;
+        initialize(&db)?;
+        db.execute_batch(
+            "DROP TABLE entry_ids;
+             INSERT INTO entries VALUES
+             (1,'fact','active','active',unixepoch(),unixepoch()+100,1),
+             (2,'fact','legacy removed','legacy removed',unixepoch(),unixepoch()+100,1),
+             (3,'assumption','expired','expired',unixepoch()-100,unixepoch()-1,1);
+             DELETE FROM entries WHERE id=2;",
+        )?;
+        assert_eq!(read(&db)?.iter().map(|r| r.0).collect::<Vec<_>>(), vec![1]);
+        let tx = db.transaction_with_behavior(Immediate)?;
+        initialize_entry_ids(&tx)?;
+        prune_expired(&tx)?;
+        save_observation(&tx, "fact", "new", "new", 100)?;
+        save_observation(&tx, "fact", "new", "new", 100)?;
+        let (first, count): (i64, i64) = tx.query_row(
+            "SELECT id,observations FROM entries WHERE canonical='new'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert!(first > ID_FLOOR);
+        assert_eq!(count, 2);
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM entries", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        tx.execute("DELETE FROM entries WHERE id=?1", [first])?;
+        tx.commit()?;
+        drop(db);
+
+        let mut db = Connection::open(&path)?;
+        let tx = db.transaction_with_behavior(Immediate)?;
+        initialize(&tx)?;
+        save_observation(&tx, "fact", "later", "later", 100)?;
+        let (later, active): (i64, i64) =
+            tx.query_row("SELECT max(id),min(id) FROM entries", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(active, 1);
+        assert!(later > first);
+        tx.commit()?;
+        Ok(())
+    }
 }

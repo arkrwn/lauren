@@ -87,6 +87,11 @@ api_key_env = "LAUREN_WEBHOOK_FIXTURE_KEY"
         assert send(address,delivery,{"prompt":"too old"},timestamp_offset=-310)[0] == 401
         assert send(address,delivery,{"prompt":"try another profile","profile":"work"})[0] == 400
         assert not hits
+        keyfile.unlink()
+        assert send(address,delivery,{"prompt":"while signing key unavailable"})[0] == 503
+        assert not hits
+        keyfile.write_text(key.hex()+"\n")
+        keyfile.chmod(0o600)
         assert send(address,delivery,{"prompt":"one"}) == (200,{"text":"synthetic reply"})
         assert send(address,delivery,{"prompt":"repeat"})[0] == 409
         assert hits == ["one"]

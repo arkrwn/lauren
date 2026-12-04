@@ -140,7 +140,7 @@ impl Gateway {
                 })
                 .await??;
                 stop(&mut slot).await?;
-                let mut child = Command::new(std::env::current_exe()?)
+                let mut child = Command::new(super::managed_executable()?)
                     .arg("__portal_gateway")
                     .arg(path)
                     .stdin(Stdio::piped())

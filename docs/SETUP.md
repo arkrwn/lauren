@@ -134,6 +134,26 @@ restart the gateway after updating it. An unattended service can use a private
 `LAUREN_VAULT_PASSWORD_FILE`; terminal use can prompt for the passphrase. To create a new unlock file without overwriting an existing one, use `lauren config unlock-file PATH`. See
 [dedicated-account acceptance](DEVELOPMENT.md#owner-acceptance).
 
+If setup stopped after creating `secrets.vault` but before saving its TOML
+reference, verify that the file belongs to this installation and run
+`lauren config vault-recover`. The command requires the existing passphrase;
+it keeps existing vault entries. Vault and unattended unlock files must be
+private, regular files owned by the Lauren process's account. Do not use a
+symlink or a shared/writable credential directory.
+
+## Settings and appearance
+
+Open **Settings** from the sidebar. **Profile** contains the model, persona,
+and vault; **Connections** contains messaging channels, Gateway, Voice,
+and Webhook; **Data & tools** contains memory, knowledge, and tool settings.
+Older direct links to individual pages still work.
+
+Under **Appearance**, choose a theme and font, or type the name of an
+installed font, and set the reading size to Small, Normal, Medium, Large, or X-Large.
+Appearance follows the current browser; it does not affect other users or
+devices. Lauren does not download font files. If the custom font is not
+available on your device, the portal uses the system font.
+
 ## Files and CLI
 
 ```shell
@@ -294,8 +314,22 @@ Use `lauren doctor` for local checks; stop Lauren first for a consistent view
 of channel receipts and pairing state. Use `lauren backup CONFIG DIRECTORY`
 to snapshot an idle instance and `lauren restore SNAPSHOT DIRECTORY` to restore
 to a new private directory. Review restored profile paths before restarting.
-Keep separate offline copies of the encrypted vault, required unlock material,
-and the previous binary. Don't commit state, keys, or unlocked snapshots.
+The snapshot includes the referenced persona, rules, and skill files.
+For the usual `lauren.toml` layout it also creates the standard profile
+folders and includes their scoped Markdown references. It is a private
+backup, not an encrypted archive: WhatsApp linked-device state and pending
+text may be included. Do not send or commit it as an ordinary file.
+
+Portal automatic memory, knowledge indexes, jobs, handoffs, and webhook
+port/replay databases are not restored by this command. Managed webhook
+signing keys are excluded. Rotate the webhook key after a disaster restore
+instead of reusing an older key with a fresh replay database. Keep vault
+unlock material outside all backed-up profile/state paths; the CLI only
+recognizes an unlock file named by the invoking environment. Keep separate
+protected offline copies of the encrypted vault, unlock material, and
+previous binary. Keep the Lauren executable in a trusted install directory
+that is not writable by untrusted users. Restart the portal after upgrading
+the binary; its Linux children use the image already running in the portal.
 
 ### Browser access through a verified proxy
 

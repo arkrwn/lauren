@@ -248,7 +248,7 @@ fn save_vault_secret(
         let new = path.with_file_name("secrets.vault");
         ensure!(
             !new.exists(),
-            "An unreferenced vault already exists. Check the TOML before proceeding."
+            "An unreferenced vault already exists. Verify its origin, then use lauren config vault-recover."
         );
         cfg.vault = Some(VaultSettings {
             path: "secrets.vault".into(),
@@ -429,6 +429,47 @@ fn profile_summary(cfg: &Config) -> Value {
             .collect::<Vec<_>>()
     )
 }
+fn check_fallback_credentials(
+    cfg: &Config,
+    p: &Profile,
+    next: Option<&FallbackSettings>,
+) -> Result<()> {
+    let destination = |provider: &str| -> Result<_> {
+        let provider = cfg
+            .providers
+            .get(provider)
+            .context("Unknown fallback provider.")?;
+        Ok((
+            provider.protocol,
+            reqwest::Url::parse(&provider.base_url)?.origin(),
+        ))
+    };
+    let mut bindings = std::collections::BTreeMap::new();
+    if let Some(key) = &p.api_key_env {
+        bindings.insert(key.as_str(), destination(&p.provider)?);
+    }
+    for old in p.fallback.iter().flat_map(|settings| &settings.models) {
+        if let Some(key) = &old.api_key_env {
+            bindings
+                .entry(key.as_str())
+                .or_insert(destination(&old.provider)?);
+        }
+    }
+    for new in next.into_iter().flat_map(|settings| &settings.models) {
+        if let Some(key) = &new.api_key_env {
+            let target = destination(&new.provider)?;
+            if let Some(previous) = bindings.get(key.as_str()) {
+                ensure!(
+                    *previous == target,
+                    "A fallback on a different provider origin needs a different credential reference."
+                );
+            } else {
+                bindings.insert(key.as_str(), target);
+            }
+        }
+    }
+    Ok(())
+}
 pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
     match route {
         "/api/memory/automatic" => super::automatic_memory::dispatch(path, body),
@@ -488,11 +529,14 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             let settings: Option<SystemOne> = serde_json::from_value(body["settings"].take())
                 .map_err(|_| anyhow::anyhow!("Invalid System One settings."))?;
             store::update(path, Some(&rev), |cfg| {
-                cfg.profiles
-                    .get_mut(&n)
-                    .context("Unknown profile.")?
-                    .hooks
-                    .system_one = settings;
+                let p = cfg.profiles.get_mut(&n).context("Unknown profile.")?;
+                if let (Some(old), Some(new)) = (&p.hooks.system_one, &settings) {
+                    ensure!(
+                        old.endpoint == new.endpoint || old.token_env != new.token_env,
+                        "A new decision endpoint needs a different credential reference."
+                    );
+                }
+                p.hooks.system_one = settings;
                 Ok(())
             })?;
             Ok(json!({"message":"System One settings saved. Restart the gateway to apply them."}))
@@ -574,6 +618,8 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             let n = name(&body)?;
             let revision =
                 store::update_with_revision(path, Some(field(&body, "revision")?), |cfg| {
+                    let p = cfg.profiles.get(n).context("Unknown profile.")?;
+                    check_fallback_credentials(cfg, p, fallback.as_ref())?;
                     cfg.profiles
                         .get_mut(n)
                         .context("Unknown profile.")?

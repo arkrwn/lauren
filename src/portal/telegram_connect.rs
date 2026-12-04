@@ -19,7 +19,7 @@ pub struct Connect(Mutex<State>);
 #[derive(Default)]
 struct State {
     attempt: Option<Attempt>,
-    offset: Option<i64>,
+    offset: crate::telegram_poll::Cursor,
 }
 struct Attempt {
     profile: String,
@@ -246,26 +246,35 @@ impl Connect {
                 a.last_poll = Some(Instant::now());
                 let mut request =
                     json!({"timeout":0,"limit":15,"allowed_updates":["message","managed_bot"]});
-                if let Some(off) = *offset {
-                    request["offset"] = json!(off);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|t| t.as_secs());
+                let start = offset.for_poll(now);
+                if start > 0 {
+                    request["offset"] = json!(start);
                 }
                 let result = call(&manager, "getUpdates", request).await?;
-                let mut updates: Vec<_> = result
+                let updates = result
                     .as_array()
-                    .context("Invalid Telegram manager updates.")?
+                    .context("Invalid Telegram manager updates.")?;
+                // Do not acknowledge any part of a malformed batch.
+                let mut ordered = updates
                     .iter()
-                    .filter_map(|u| {
-                        u["update_id"]
+                    .map(|u| {
+                        let id = u["update_id"]
                             .as_i64()
-                            .filter(|id| *id >= 0 && *id < i64::MAX)
-                            .map(|id| (id, u))
+                            .filter(|id| (1..i64::MAX).contains(id))
+                            .context("Invalid Telegram manager update ID.")?;
+                        Ok((id, u))
                     })
-                    .collect();
-                updates.sort_unstable_by_key(|(id, _)| *id);
-                for (id, update) in updates {
-                    if offset.is_none_or(|previous| id >= previous) {
+                    .collect::<Result<Vec<_>>>()?;
+                ordered.sort_by_key(|(id, _)| *id);
+                let mut next = start;
+                for (id, update) in ordered {
+                    if id >= next {
                         a.observe(update);
-                        *offset = Some(id + 1);
+                        next = offset.advance(id, now);
                     }
                 }
                 Ok(a.status())
