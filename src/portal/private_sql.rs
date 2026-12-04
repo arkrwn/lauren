@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-pub(super) fn open(
+pub(crate) fn open(
     config: &Path,
     profile: &str,
     namespace: &str,

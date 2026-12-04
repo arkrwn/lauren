@@ -1,4 +1,7 @@
+mod acp;
 mod actions;
+mod agent_chat;
+mod agent_webhook;
 mod backup;
 mod bootstrap;
 mod cli_help;
@@ -224,6 +227,12 @@ async fn main() -> Result<()> {
     }
     if command == "voice" {
         return voice::run(args).await;
+    }
+    if command == "webhook" {
+        return agent_webhook::run(args).await;
+    }
+    if command == "acp" {
+        return acp::run(args).await;
     }
     if command == "ask" {
         return ask(args).await;
