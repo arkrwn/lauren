@@ -17,14 +17,21 @@ themeToggle.onclick = () => {
   applyTheme(theme);
   try { localStorage.setItem(themeStorage,theme); } catch {}
 };
+const accessProxy = document.documentElement.dataset.accessProxy === "true";
 const fragment = location.hash.slice(1);
 const freshToken = /^[a-f0-9]{64}$/.test(fragment) ? fragment : null;
-let token = freshToken;
+let token = accessProxy ? null : freshToken;
 try {
-  if (freshToken) sessionStorage.setItem("laurenPortal", freshToken);
+  if (accessProxy) sessionStorage.removeItem("laurenPortal");
+  else if (freshToken) sessionStorage.setItem("laurenPortal", freshToken);
   else token = sessionStorage.getItem("laurenPortal");
 } catch { /* The initial token still works when browser storage is unavailable. */ }
 if (freshToken) history.replaceState(null, "", "/");
+function portalHeaders() {
+  const headers = {"Content-Type":"application/json"};
+  if (token && !accessProxy) headers.Authorization = "Bearer " + token;
+  return headers;
+}
 const pages = {
   overview:["Workspace","Overview","Set up your profile, then test it before connecting a messaging platform."],
   chat:["Workspace","Chat","Talk to your selected profile locally."],
@@ -61,7 +68,7 @@ function status(text, isError = false) {
 async function api(route, body = {}, signal) {
   const response = await fetch("/api/" + route, {
     method: "POST", cache: "no-store", signal,
-    headers: {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+    headers: portalHeaders(),
     body: JSON.stringify(body)
   });
   if (response.headers.get("content-type") === "image/svg+xml") {
@@ -79,7 +86,7 @@ async function streamChat(body, update, signal, reportUsage) {
   const timeout = AbortSignal.timeout(72000);
   const response = await fetch("/api/chat/stream",{
     method:"POST",cache:"no-store",signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-    headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+    headers:portalHeaders(),
     body:JSON.stringify(body)
   });
   if (!response.ok) throw Error((await response.json()).error || "Chat request failed.");
@@ -1747,5 +1754,5 @@ $("gateway-form").onclick = event => {
   if (event.target.dataset.action) gatewayAction(event.target.dataset.action);
 };
 $("gateway-form").onsubmit = event => event.preventDefault();
-if (token) list().catch(e => status(e.message, true));
+if (accessProxy || token) list().catch(e => status(e.message, true));
 else status("Open the private URL printed by lauren portal. If it expired, restart the portal.", true);

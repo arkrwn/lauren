@@ -1,3 +1,4 @@
+mod access;
 mod automatic_memory;
 mod chat;
 pub(crate) mod gateway;
@@ -26,23 +27,40 @@ use ring::{
 };
 use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write, net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
 
 const PORT: u16 = 35148;
 struct App {
     path: PathBuf,
     authority: String,
     origin: String,
-    key: hmac::Key,
-    credential: hmac::Tag,
+    auth: Authorization,
     pairing: pairing::Pairing,
     gateway: gateway::Gateway,
     jobs: jobs::Jobs,
     offer_setup: bool,
 }
+enum Authorization {
+    Local {
+        key: hmac::Key,
+        credential: hmac::Tag,
+    },
+    AccessProxy,
+}
+
+enum Listener {
+    Local(TcpListener),
+    Access(access::Socket),
+}
+
 pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Result<()> {
-    let mut port = PORT;
+    let mut port = None;
     let mut file = None;
+    let (mut access_socket, mut access_origin) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -53,13 +71,26 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
                 key_file = Some(PathBuf::from(args.next().context("--key needs a file")?))
             }
             Some("--init-cert") if !init_cert => init_cert = true,
-            Some("--port") => {
-                port = args
-                    .next()
-                    .and_then(|p| p.into_string().ok())
-                    .context("--port needs a number")?
-                    .parse()
-                    .context("invalid port")?
+            Some("--access-socket") if access_socket.is_none() => {
+                access_socket = Some(PathBuf::from(
+                    args.next().context("--access-socket needs a path")?,
+                ));
+            }
+            Some("--access-origin") if access_origin.is_none() => {
+                access_origin = Some(
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .context("--access-origin needs an HTTPS URL")?,
+                );
+            }
+            Some("--port") if port.is_none() => {
+                port = Some(
+                    args.next()
+                        .and_then(|p| p.into_string().ok())
+                        .context("--port needs a number")?
+                        .parse::<u16>()
+                        .context("invalid port")?,
+                )
             }
             Some("--config") if file.is_none() => {
                 file = Some(PathBuf::from(args.next().context("--config needs a path")?))
@@ -68,6 +99,21 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             _ => bail!("unknown option; run lauren portal --help"),
         }
     }
+    ensure!(
+        access_socket.is_some() == access_origin.is_some(),
+        "pass both --access-socket and --access-origin"
+    );
+    ensure!(
+        access_socket.is_none()
+            || (port.is_none() && !init_cert && cert.is_some() && key_file.is_some()),
+        "the trusted socket requires --cert and --key; omit --port and --init-cert"
+    );
+    let access_origin = access_origin
+        .map(|origin| {
+            let authority = access::authority(&origin)?;
+            Ok::<_, anyhow::Error>((authority, origin))
+        })
+        .transpose()?;
     let offer_setup = setup && file.is_none();
     let file = match file {
         Some(file) => file,
@@ -103,31 +149,54 @@ SHA-256: {}",
         );
         return Ok(());
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .with_context(|| format!("cannot bind portal to 127.0.0.1:{port}"))?;
-    let authority = listener.local_addr()?.to_string();
-    let origin = format!("https://{authority}");
-    let random = SystemRandom::new();
-    let token = zeroize::Zeroizing::new(crate::portal::token(&random)?);
-    let key = hmac::Key::generate(hmac::HMAC_SHA256, &random)
-        .map_err(|_| anyhow::anyhow!("cannot initialize portal authorization"))?;
-    let credential = hmac::sign(&key, token.as_bytes());
+    let (listener, authority, origin, auth, token) =
+        if let (Some(socket), Some((authority, origin))) = (access_socket, access_origin) {
+            (
+                Listener::Access(access::Socket::bind(&socket)?),
+                authority,
+                origin,
+                Authorization::AccessProxy,
+                None,
+            )
+        } else {
+            let port = port.unwrap_or(PORT);
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .await
+                .with_context(|| format!("cannot bind portal to 127.0.0.1:{port}"))?;
+            let authority = listener.local_addr()?.to_string();
+            let origin = format!("https://{authority}");
+            let random = SystemRandom::new();
+            let token = zeroize::Zeroizing::new(crate::portal::token(&random)?);
+            let key = hmac::Key::generate(hmac::HMAC_SHA256, &random)
+                .map_err(|_| anyhow::anyhow!("cannot initialize portal authorization"))?;
+            let credential = hmac::sign(&key, token.as_bytes());
+            (
+                Listener::Local(listener),
+                authority,
+                origin,
+                Authorization::Local { key, credential },
+                Some(token),
+            )
+        };
     let queued = jobs::Jobs::open(&file).await?;
     let app = Arc::new(App {
         path: file,
         authority,
         origin,
-        key,
-        credential,
+        auth,
         pairing: Default::default(),
         gateway: Default::default(),
         jobs: queued,
         offer_setup,
     });
-    println!("{}/#{}", app.origin, token.as_str());
+    if let Some(token) = &token {
+        println!("{}/#{}", app.origin, token.as_str());
+        eprintln!("Open the private URL above. Ctrl+C stops the portal. Do not share the URL.");
+    } else {
+        println!("{}", app.origin);
+        eprintln!("Portal accepts only the trusted Access connector on its private socket.");
+    }
     std::io::stdout().flush()?;
-    eprintln!("Open the private URL above. Ctrl+C stops the portal. Do not share the URL.");
     eprintln!(
         "TLS certificate: {}\nSHA-256: {}",
         cert.display(),
@@ -142,30 +211,67 @@ SHA-256: {}",
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            result = &mut shutdown => { result?; tokio::join!(app.pairing.cancel(), app.gateway.shutdown()); return Ok(()); }
-            connection = listener.accept() => {
-                let (stream, _) = connection?;
-                if let Ok(slot) = jobs.clone().try_acquire_owned() {
-                    let app = app.clone();
-                    let acceptor = identity.acceptor.clone();
-                    tokio::spawn(async move {
-                        let _slot = slot;
-                        let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)).await else {
-                            return;
-                        };
-                        let service = service_fn(move |request| {
-                            let app = app.clone();
-                            async move { Ok::<_,std::convert::Infallible>(app.handle(request).await) }
-                        });
-                        let mut server = http1::Builder::new();
-                        server.keep_alive(false).timer(TokioTimer::new())
-                            .header_read_timeout(Duration::from_secs(5)).max_headers(32).max_buf_size(32768);
-                        let _ = tokio::time::timeout(Duration::from_secs(80), server.serve_connection(TokioIo::new(stream), service)).await;
-                    });
-                }
+            result = &mut shutdown => {
+                result?;
+                tokio::join!(app.pairing.cancel(), app.gateway.shutdown());
+                return Ok(());
             }
+            connection = async {
+                match &listener {
+                    Listener::Local(listener) => {
+                        let (stream, _) = listener.accept().await?;
+                        if let Ok(slot) = jobs.clone().try_acquire_owned() {
+                            spawn_connection(stream, app.clone(), identity.acceptor.clone(), slot);
+                        }
+                    }
+                    Listener::Access(socket) => {
+                        let (stream, _) = socket.listener.accept().await?;
+                        if socket.allowed_peer(&stream)
+                            && let Ok(slot) = jobs.clone().try_acquire_owned()
+                        {
+                            spawn_connection(stream, app.clone(), identity.acceptor.clone(), slot);
+                        }
+                    }
+                }
+                Ok::<_, std::io::Error>(())
+            } => connection?,
         }
     }
+}
+
+fn spawn_connection<S>(
+    stream: S,
+    app: Arc<App>,
+    acceptor: tokio_rustls::TlsAcceptor,
+    slot: OwnedSemaphorePermit,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let proxy = matches!(app.auth, Authorization::AccessProxy);
+    tokio::spawn(async move {
+        let _slot = slot;
+        let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)).await
+        else {
+            return;
+        };
+        let service = service_fn(move |request| {
+            let app = app.clone();
+            async move { Ok::<_, std::convert::Infallible>(app.handle(request).await) }
+        });
+        let mut server = http1::Builder::new();
+        server
+            .keep_alive(false)
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(5))
+            .max_headers(if proxy { 64 } else { 32 })
+            .max_buf_size(32768);
+        let _ = tokio::time::timeout(
+            Duration::from_secs(80),
+            server.serve_connection(TokioIo::new(stream), service),
+        )
+        .await;
+    });
 }
 fn token(random: &SystemRandom) -> Result<String> {
     let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
@@ -234,8 +340,21 @@ impl App {
                 "Open the private 127.0.0.1 URL printed by Lauren.",
             );
         }
+        let proxy = matches!(self.auth, Authorization::AccessProxy);
+        if proxy && !access::has_assertion(header("cf-access-jwt-assertion")) {
+            return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
+        }
         if req.method() == hyper::Method::GET {
             return match req.uri().path() {
+                "/" if proxy => respond(
+                    StatusCode::OK,
+                    "text/html; charset=utf-8",
+                    include_str!("index.html").replacen(
+                        "<html lang=\"en\">",
+                        "<html lang=\"en\" data-access-proxy=\"true\">",
+                        1,
+                    ),
+                ),
                 "/" => respond(
                     StatusCode::OK,
                     "text/html; charset=utf-8",
@@ -274,17 +393,25 @@ impl App {
                 _ => error(StatusCode::NOT_FOUND, "Not found"),
             };
         }
-        let token = header("authorization").and_then(|h| h.strip_prefix("Bearer "));
+        let authorized = match &self.auth {
+            Authorization::AccessProxy => true,
+            Authorization::Local { key, credential } => header("authorization")
+                .and_then(|h| h.strip_prefix("Bearer "))
+                .is_some_and(|t| {
+                    t.len() == 64 && hmac::verify(key, t.as_bytes(), credential.as_ref()).is_ok()
+                }),
+        };
         if req.method() != hyper::Method::POST
             || header("origin") != Some(&*self.origin)
-            || !token.is_some_and(|t| {
-                t.len() == 64
-                    && hmac::verify(&self.key, t.as_bytes(), self.credential.as_ref()).is_ok()
-            })
+            || !authorized
         {
             return error(
                 StatusCode::FORBIDDEN,
-                "Reopen the private URL printed by Lauren.",
+                if proxy {
+                    "Use the signed-in Lauren page to send requests."
+                } else {
+                    "Reopen the private URL printed by Lauren."
+                },
             );
         }
         if header("content-type") != Some("application/json") {
