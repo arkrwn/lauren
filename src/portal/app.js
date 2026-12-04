@@ -1,5 +1,22 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const themeStorage = "laurenTheme";
+const themeToggle = $("theme-toggle");
+function applyTheme(mode) {
+  const light = mode === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  themeToggle.setAttribute("aria-pressed",String(light));
+  themeToggle.querySelector(".theme-symbol").textContent = light ? "☾" : "☀";
+  themeToggle.querySelector(".theme-label").textContent = light ? "Dark mode" : "Light mode";
+}
+let preferredTheme = "dark";
+try { preferredTheme = localStorage.getItem(themeStorage) || "dark"; } catch {}
+applyTheme(preferredTheme);
+themeToggle.onclick = () => {
+  const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  applyTheme(theme);
+  try { localStorage.setItem(themeStorage,theme); } catch {}
+};
 const fragment = location.hash.slice(1);
 const freshToken = /^[a-f0-9]{64}$/.test(fragment) ? fragment : null;
 let token = freshToken;
@@ -110,6 +127,7 @@ function showPanel(view) {
     window.laurenVoice?.stop();
     $("chat-form").elements.passphrase.value = "";
     $("chat-options").open = false;
+    $("chat-unlock").open = false;
     setChatSidebar(false);
     handoffEpoch++;
   }
@@ -214,6 +232,7 @@ async function openProfile(name) {
   if (selected !== name || revision !== result.revision) {
     window.laurenVoice?.stop();
     $("chat-form").reset();
+    $("chat-unlock").open = false;
     $("job-form").reset();
     $("schedule-form").reset();
     $("schedule-create").open = false;
@@ -952,6 +971,10 @@ function currentThread(name) {
   return session.threads.find(thread => thread.id === session.current);
 }
 function setChatSidebar(open) {
+  if (open) {
+    $("chat-options").open = false;
+    $("chat-unlock").open = false;
+  }
   $("chat-sidebar").classList.toggle("is-open",open);
   $("chat-sidebar-toggle").setAttribute("aria-expanded",String(open));
 }
@@ -1039,7 +1062,9 @@ function renderConversations(session, thread) {
 }
 function refreshChatUnlock() {
   const unlocked = activeVault && chatUnlocks.has(selected);
-  $("chat-unlock").hidden = !activeVault || unlocked;
+  const details = $("chat-unlock");
+  details.hidden = !activeVault || unlocked;
+  if (details.hidden) details.open = false;
   $("chat-lock").hidden = !unlocked;
 }
 $("chat-lock").onclick = () => {
@@ -1048,9 +1073,19 @@ $("chat-lock").onclick = () => {
   $("chat-form").elements.passphrase.value = "";
   refreshChatUnlock();
   $("chat-options").open = false;
-  $("chat-form").elements.passphrase.focus({preventScroll:true});
+  $("chat-unlock").querySelector("summary").focus({preventScroll:true});
   $("chat-status").textContent = "Provider key locked in this tab.";
 };
+for (const id of ["chat-options","chat-unlock"]) {
+  const details = $(id), other = $(id === "chat-options" ? "chat-unlock" : "chat-options");
+  details.addEventListener("toggle",() => { if (details.open) other.open = false; });
+  details.addEventListener("keydown",event => {
+    if (event.key !== "Escape" || !details.open) return;
+    event.stopPropagation();
+    details.open = false;
+    details.querySelector("summary").focus({preventScroll:true});
+  });
+}
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const lines = $("chat-lines");
@@ -1256,6 +1291,7 @@ $("chat-form").onsubmit = async event => {
   form.elements.prompt.value = "";
   thread.draft = "";
   $("chat-options").open = false;
+  $("chat-unlock").open = false;
   thread.pending = true;
   thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
@@ -1294,7 +1330,10 @@ $("chat-form").onsubmit = async event => {
     delete thread.partial;
     if (name === selected && currentThread(name) === thread) {
       renderChat();
-      if (promptForUnlock) form.elements.passphrase.focus();
+      if (promptForUnlock) {
+        $("chat-unlock").open = true;
+        form.elements.passphrase.focus({preventScroll:true});
+      }
     }
   }
 };

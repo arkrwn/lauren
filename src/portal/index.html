@@ -74,7 +74,10 @@
     <nav id="sections" aria-label="Workspace pages" hidden>
 <div class="nav-group"><p>Workspace</p><button type="button" data-panel="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span>Overview</span></button><button type="button" data-panel="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l-3 2v-5a8 8 0 0 1 0-5 9.5 9.5 0 0 1 19 0Z"/></svg><span>Chat</span></button><button type="button" data-panel="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10v4H7zM7 5H5v16h14V5h-2m-9 7 2 2 4-4m-6 8h8"/></svg><span>Tasks</span></button><button type="button" data-panel="prepared"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8m-8 4h5"/></svg><span>Prepared</span></button><button type="button" data-panel="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H4zm16 0h-6a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h6z"/></svg><span>Memory &amp; knowledge</span></button></div><div class="nav-group"><p>Configuration</p><button type="button" data-panel="model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6h12v12H6zm3 3h6v6H9zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg><span>Model</span></button><button type="button" data-panel="persona"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0m-4 14v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg><span>Persona</span></button><button type="button" data-panel="vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg><span>Vault</span></button></div><div class="nav-group"><p>Operations</p><button type="button" data-panel="apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Apps</span></button><button type="button" data-panel="channels"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-7 7-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m4-2 1-1a3 3 0 1 1 4 4l-4 4a3 3 0 0 1-4 0"/></svg><span>Channels</span></button><button type="button" data-panel="gateway"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg><span>Gateway</span></button><button type="button" data-panel="voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4"/></svg><span>Voice</span></button><button type="button" data-panel="advanced"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"/></svg><span>Tools &amp; handoff</span></button></div>
     </nav>
-    <div class="sidebar-footer"><span class="local-dot"></span> Local HTTPS only</div>
+    <div class="sidebar-footer">
+      <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><span aria-hidden="true" class="theme-symbol">☀</span> <span class="theme-label">Light mode</span></button>
+      <span class="local-state"><span class="local-dot"></span> Local HTTPS only</span>
+    </div>
   </aside>
   <div class="workspace">
     <header class="topbar">
@@ -163,7 +166,6 @@
             <div id="chat-composer">
             <form id="chat-form">
               <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
-              <label id="chat-unlock" hidden>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"><span id="chat-unlock-note" class="note">Unlocks your saved provider key once for this tab. It does not encrypt chat messages.</span></label>
               <div class="chat-compose-actions">
                 <details id="chat-options">
                   <summary>Chat options</summary>
@@ -176,7 +178,16 @@
                     </details>
                   </div>
                 </details>
-                <div class="button-row"><button type="button" id="chat-stop" hidden>Stop reply</button><button class="primary" id="chat-send">Send message</button></div>
+                <div class="button-row">
+                  <details id="chat-unlock" hidden>
+                    <summary>Unlock provider</summary>
+                    <div class="chat-unlock-panel">
+                      <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"></label>
+                      <p id="chat-unlock-note" class="note">Once per tab. Unlocks the saved API key, not the chat. Press Enter or Send to continue.</p>
+                    </div>
+                  </details>
+                  <button type="button" id="chat-stop" hidden>Stop reply</button><button class="primary" id="chat-send">Send message</button>
+                </div>
               </div>
             </form>
             <p id="chat-status" role="status"></p>
