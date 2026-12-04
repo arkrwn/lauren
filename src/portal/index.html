@@ -52,7 +52,7 @@
   </form>
 </dialog>
 <div class="shell">
-  <aside class="sidebar" aria-label="Workspace sidebar">
+  <aside id="workspace-sidebar" class="sidebar" aria-label="Workspace sidebar">
     <a href="/" class="brand" aria-label="Lauren overview" data-panel="overview">
       <span class="brand-mark" aria-hidden="true">L</span>
       <span><strong>Lauren</strong><small>Local workspace</small></span>
@@ -72,7 +72,7 @@
       <span>Menu</span><span id="mobile-current"></span><svg class="ui-icon menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </button>
     <nav id="sections" aria-label="Workspace pages" hidden>
-<div class="nav-group"><p>Workspace</p><button type="button" data-panel="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span>Overview</span></button><button type="button" data-panel="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l-3 2v-5a8 8 0 0 1 0-5 9.5 9.5 0 0 1 19 0Z"/></svg><span>Chat</span></button><button type="button" data-panel="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10v4H7zM7 5H5v16h14V5h-2m-9 7 2 2 4-4m-6 8h8"/></svg><span>Tasks</span></button><button type="button" data-panel="prepared"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8m-8 4h5"/></svg><span>Prepared</span></button><button type="button" data-panel="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"/></svg><span>Settings</span></button></div>
+<div class="nav-group"><p>Workspace</p><button type="button" data-panel="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span class="nav-label">Overview</span></button><button type="button" data-panel="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l-3 2v-5a8 8 0 0 1 0-5 9.5 9.5 0 0 1 19 0Z"/></svg><span class="nav-label">Chat</span></button><button type="button" data-panel="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10v4H7zM7 5H5v16h14V5h-2m-9 7 2 2 4-4m-6 8h8"/></svg><span class="nav-label">Tasks</span></button><button type="button" data-panel="prepared"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8m-8 4h5"/></svg><span class="nav-label">Prepared</span></button><button type="button" data-panel="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"/></svg><span class="nav-label">Settings</span></button></div>
 </nav>
     <div class="sidebar-footer">
       <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
@@ -81,14 +81,15 @@
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <p><span class="breadcrumb-root">Workspace <span class="crumb" aria-hidden="true">/</span></span> <strong id="breadcrumb">Overview</strong></p>
+      <div class="topbar-leading"><button type="button" id="sidebar-toggle" class="quiet icon-button" aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16m7-9-2 2 2 2"/></svg></button><p><span class="breadcrumb-root">Workspace <span class="crumb" aria-hidden="true">/</span></span> <strong id="breadcrumb">Overview</strong></p></div>
       <span class="profile-badge" id="active-profile" hidden>Profile: <strong id="title">Profile settings</strong></span>
     </header>
     <main id="main" tabindex="-1">
     <div class="page-heading">
       <p class="eyebrow" id="page-group">Workspace</p>
-      <h1 id="page-title">Overview</h1>
-      <p id="page-description">Manage your local assistant from one workspace.</p>
+      <div class="page-title-row"><h1 id="page-title">Overview</h1>
+        <details class="page-help" id="page-help"><summary class="icon-button" aria-label="About this page" title="About this page"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.01"/></svg></summary><p id="page-description">Manage your local assistant.</p></details>
+      </div>
     </div>
     <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
     <div id="settings-nav" hidden>
@@ -116,19 +117,19 @@
       <div class="intro-card">
         <p class="eyebrow">Active profile</p>
         <h2 id="welcome"></h2>
-        <p>Test your model here before connecting a messaging channel.</p>
+        <p>Try Chat or connect a channel.</p>
         <div class="button-row"><button type="button" class="primary" id="get-started">Get started</button><button type="button" data-panel="chat" class="with-icon">Open Chat <svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg></button></div>
       </div>
       <div class="snapshot-grid" aria-label="Saved configuration">
         <div class="snapshot"><span>Model route</span><strong id="overview-model">—</strong><small id="overview-provider"></small></div>
-        <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">—</strong><small>Secrets are never returned to the browser.</small></div>
-        <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">—</strong><small>Configuration is not live delivery status.</small></div>
+        <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">—</strong><small></small></div>
+        <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">—</strong><small></small></div>
       </div>
       <div class="surface setup-card">
-        <div class="section-intro"><h2>Setup checklist</h2><p>Use the steps you need. Chat works without a gateway.</p></div>
-        <div class="setup-step"><span>01</span><div><strong>Choose a model</strong><p>Select a provider and save a model for this profile.</p></div><button type="button" data-panel="model">Model settings</button></div>
-        <div class="setup-step"><span>02</span><div><strong>Save provider credentials</strong><p>Add the API key in Vault when your provider requires it.</p></div><button type="button" data-panel="vault">Open Vault</button></div>
-        <div class="setup-step"><span>03</span><div><strong>Connect a platform</strong><p>Configure Telegram, Slack, or WhatsApp, then start Gateway.</p></div><button type="button" data-panel="channels">Set up Channels</button></div>
+        <div class="section-intro"><h2>Setup checklist</h2><p>Chat does not need a gateway.</p></div>
+        <div class="setup-step"><span>01</span><div><strong>Choose a model</strong><p>Pick the model for this profile.</p></div><button type="button" data-panel="model">Model settings</button></div>
+        <div class="setup-step"><span>02</span><div><strong>Save provider credentials</strong><p>Add a key if required.</p></div><button type="button" data-panel="vault">Open Vault</button></div>
+        <div class="setup-step"><span>03</span><div><strong>Connect a platform</strong><p>Telegram, Slack, or WhatsApp.</p></div><button type="button" data-panel="channels">Set up Channels</button></div>
       </div>
     </section>
     <section data-view="chat" hidden>
@@ -140,14 +141,14 @@
           <p id="conversations-label" class="eyebrow">Conversations</p>
           <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
           <div class="button-row chat-thread-actions">
-            <button type="button" id="chat-reset">New chat</button>
-            <button type="button" id="chat-delete" class="quiet">Delete chat</button>
+            <button type="button" id="chat-reset" class="quiet icon-button" aria-label="New chat" title="New chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button type="button" id="chat-delete" class="quiet icon-button" aria-label="Delete chat" title="Delete chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>
           </div>
           <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
-          <p class="note">Optional browser storage. Keeps up to 6 chats and 12 recent turns per chat, without keys. Not encrypted; close the tab or switch this off to remove the stored copy.</p>
+          <p class="note chat-history-hint">Keeps a small, unencrypted copy in this tab only.</p>
           <details id="chat-archive" class="surface">
             <summary>Encrypted chat archive</summary>
-            <p class="note">Manually save one encrypted snapshot per profile in this browser. It is separate from chat-tab history. Use a separate passphrase of at least 16 characters. Lauren cannot recover it.</p>
+            <p class="note">Save an encrypted copy in this browser. Use a separate passphrase of at least 16 characters; it cannot be recovered.</p>
             <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
             <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
             <div class="button-row chat-thread-actions">
@@ -157,7 +158,7 @@
             </div>
             <div class="archive-backup">
               <button type="button" id="archive-export" disabled>Download encrypted backup</button>
-              <p class="note">Move the encrypted file to another Lauren installation with the same profile name and model route. The file and passphrase never go to Lauren’s server.</p>
+              <p class="note">Restore only to the same profile and model route. The backup stays in your browser.</p>
               <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
               <button type="button" id="archive-import" disabled>Import encrypted backup</button>
             </div>
@@ -165,18 +166,18 @@
           </details>
         </aside>
         <div class="chat-stack">
-          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false">Bots &amp; chats</button></div>
+          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false" class="icon-button" aria-label="Bots &amp; chats" title="Bots &amp; chats"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14m3-9h5m-5 4h5"/></svg></button></div>
           <nav class="channel-tabs" aria-label="Chat workspace">
             <button type="button" id="conversation-tab" aria-pressed="true">Conversation</button>
             <button type="button" id="activity-tab" aria-pressed="false">Handoffs</button>
           </nav>
           <div id="conversation-panel">
             <div id="chat-transcript" tabindex="0" aria-label="Conversation transcript">
-              <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>This chat is local. Your saved model receives only the message, up to six recent turns, and any context you opt into.</p></div>
+              <div id="chat-empty" class="empty-state"><strong>What’s on your mind?</strong><p>Message your bot, or type <kbd>/help</kbd>.</p></div>
               <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
             <section id="live-mode" class="surface" hidden aria-label="Live Mode">
               <div class="section-intro"><h3>Live Mode <span class="note">Experimental</span></h3>
-              <p>Your microphone stays open until you stop. Only detected speech is sent to the configured transcription service. Model replies go to the configured speech service.</p></div>
+              <p>Mic stays on until Stop. Speech and replies go to the configured voice services.</p></div>
               <label id="live-unlock">Live Mode vault passphrase <input id="live-pass" type="password" autocomplete="off"></label>
               <div class="button-row"><button type="button" id="live-start">Start Live Mode</button>
                 <button type="button" id="live-interrupt" hidden>Interrupt</button>
@@ -185,29 +186,24 @@
             </section>
             </div>
             <div id="chat-composer">
+              <div id="chat-provider-access" class="provider-access" hidden><span>Provider needs access</span><button type="button" class="quiet" data-panel="vault">Open Vault</button></div>
             <form id="chat-form">
               <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
               <div class="chat-compose-actions">
                 <details id="chat-options">
-                  <summary>Chat options</summary>
+                  <summary class="quiet icon-button" aria-label="Chat options" title="Chat options"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-5 2v4"/></svg></summary>
                   <div class="chat-options-panel">
                     <label class="flag"><input name="context" type="checkbox"> Include matching manual local references in this turn</label>
                     <label class="flag"><input name="knowledge" type="checkbox"> Search indexed knowledge for this turn</label>
-                    <div class="button-row"><button type="button" id="chat-lock" hidden>Lock provider key</button><button type="button" id="chat-help">Commands</button></div>
+                    <div class="button-row"><button type="button" id="chat-lock" hidden>Clear tab unlock</button><button type="button" id="chat-help">Commands</button></div>
                     <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
                       <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
                     </details>
                   </div>
                 </details>
                 <div class="button-row">
-                  <details id="chat-unlock" hidden>
-                    <summary>Unlock provider</summary>
-                    <div class="chat-unlock-panel">
-                      <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"></label>
-                      <p id="chat-unlock-note" class="note">Once per tab. Unlocks the saved API key, not the chat. Press Enter or Send to continue.</p>
-                    </div>
-                  </details>
-                  <button type="button" id="chat-stop" hidden>Stop reply</button><button class="primary" id="chat-send">Send message</button>
+                  <button type="button" id="chat-stop" class="quiet icon-button" aria-label="Stop reply" title="Stop reply" hidden><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
+                  <button class="primary icon-button" id="chat-send" aria-label="Send message" title="Send message"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
                 </div>
               </div>
             </form>
@@ -217,7 +213,7 @@
           <div id="activity-panel" hidden>
             <p class="note">Looking for worker runs? <button type="button" data-panel="tasks">Open Tasks</button></p>
             <h3>Reviewed channel handoffs</h3>
-            <p class="note">Pending approvals and ready items from the gateway. Only profile names and status are shown; approval stays in the channel.</p>
+            <p class="note">View handoff status here. Approve in the original channel.</p>
             <p role="status" id="handoff-status"></p>
             <ul id="handoff-list" class="record-list"></ul>
           </div>
@@ -225,10 +221,10 @@
       </div>
     </section>
     <section data-view="tasks" hidden aria-label="Profile tasks">
-      <p class="note">Tasks are shown only to the participating profiles. The list clears when the local portal stops.</p>
+      <p class="note">Only participating profiles see these tasks.</p>
       <details class="surface" id="job-create">
         <summary>Run a worker or consult another bot</summary>
-        <p class="note">A worker handles one text task with no tools or history. A consultation shares only the task below with a mutually allowed bot. Neither approves a channel handoff.</p>
+        <p class="note">Text only; no tools or history. Consultations share this task with an approved bot.</p>
         <form id="job-form">
           <label>Job type <select name="mode"><option value="worker">Text worker for this bot</option><option value="consult">Consult another bot</option></select></label>
           <label id="job-target" hidden>Target bot <select name="target" id="job-target-select"></select></label>
@@ -239,7 +235,7 @@
       </details>
       <details class="surface" id="schedule-create">
         <summary>Schedule once</summary>
-        <p class="note" id="schedule-note">Times use your browser’s time zone. The worker uses the configured model route without chat history, memory, or tools. By default the portal must stay open. A vault-backed route needs an unattended unlock file configured on the host.</p>
+        <p class="note" id="schedule-note">Browser time zone. Portal must stay open unless durable scheduling is enabled. Vault-backed jobs need a host unlock file.</p>
         <form id="schedule-form" aria-describedby="schedule-note">
           <label>Scheduled task <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
           <label>Run at <input name="run_at" type="datetime-local" required></label>
@@ -251,7 +247,7 @@
       </details>
       <details class="surface" id="recurring-create" hidden>
         <summary>Schedule recurring plan</summary>
-        <p class="note" id="recurring-note">Choose two to four encrypted runs. Daily means every 24 hours and weekly means every seven days, so the local display can shift when clocks change. Missed runs are not retried.</p>
+        <p class="note" id="recurring-note">Two to four encrypted runs, 24 hours or seven days apart. Missed runs aren’t retried.</p>
         <form id="recurring-form" aria-describedby="recurring-note">
           <label>Recurring task <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
           <label>First run <input name="run_at" type="datetime-local" required></label>
@@ -267,7 +263,7 @@
       <ul id="job-list" class="record-list"></ul>
     </section>
     <section data-view="prepared" hidden aria-label="Prepared drafts">
-      <p class="note">Completed worker results are drafts. Reviewing or dismissing a draft does not send it anywhere or approve a tool. This list clears when the portal exits.</p>
+      <p class="note">Review drafts here. Nothing is sent automatically.</p>
       <div class="section-bar"><h2>Drafts for this profile</h2><button type="button" id="prepared-refresh">Refresh drafts</button></div>
       <p id="prepared-status" role="status"></p>
       <div id="prepared-list" aria-label="Prepared results"></div>
@@ -282,7 +278,7 @@
     <section data-view="memory" hidden>
       <div class="surface">
         <h2>Automatic memory</h2>
-        <p class="note">Opt in per profile. Successful local chat can retain selected owner statements and separately label assumptions. Relevant excerpts are sent to your selected chat model. This local database is not encrypted; don’t use it for sensitive material.</p>
+        <p class="note">Optional, per profile. Relevant facts and assumptions go to the model. Local memory is not encrypted.</p>
         <label class="flag"><input id="automatic-memory-toggle" type="checkbox" disabled> Recall and learn from local chat</label>
         <button id="automatic-memory-clear" type="button" disabled>Clear automatic memory</button>
         <p id="automatic-memory-status" role="status"></p>
@@ -290,7 +286,7 @@
       </div>
       <div class="surface">
         <h2>Indexed knowledge</h2>
-        <p class="note">Place Markdown documents you want to index in this profile’s knowledge folder, then rebuild. Indexed documents stay separate from automatic memory. Search here locally or opt in per chat message.</p>
+        <p class="note">Index Markdown from this profile’s knowledge folder. Search here or opt in per message.</p>
         <p id="knowledge-folder" class="note"></p>
         <form id="indexed-knowledge">
           <label>Search indexed documents <input name="query" type="search" maxlength="256"></label>
@@ -300,7 +296,7 @@
         <p id="knowledge-status" role="status"></p>
         <details class="surface">
           <summary>Optional local Knowledge models</summary>
-          <p class="note">Off by default. Run the services separately on 127.0.0.1. Enabling embeddings sends excerpts when rebuilding and queries when searching. Reranking sends only search candidates and the query. Model weights are not bundled.</p>
+          <p class="note">Optional local services. Embeddings receive excerpts and queries; reranking receives candidates and the query.</p>
           <form id="knowledge-models">
             <fieldset>
               <legend>Embeddings</legend>
@@ -321,7 +317,7 @@
         <ul id="knowledge-results" class="record-list"></ul>
       </div>
       <div class="section-intro"><h2>Profile library</h2></div>
-      <p class="note">Local-owner records are private to this profile and shared with terminal chat. They are not shared with remote users. To let the model use matching records, enable local references in Chat.</p>
+      <p class="note">Private to this profile. Enable references in Chat to send matching excerpts to the model.</p>
       <p class="note" id="reference-folders"></p>
       <details id="reference-create" class="surface"><summary>Add a reference</summary>
       <form id="references-form">
@@ -381,11 +377,11 @@
         <p>Key file on the server: <code id="webhook-key-file"></code> (relative to Lauren settings). The key itself is never shown here.</p>
         <p id="webhook-url-row" hidden>Local endpoint: <code id="webhook-url"></code></p>
       </div>
-      <p class="note">These controls only manage this profile's webhook started by this portal. A vault-backed profile needs the server's private vault unlock file. Webhooks do not start automatically after a portal restart.</p>
+      <p class="note">This webhook is local and starts manually. Vault-backed profiles need a host unlock file.</p>
     </section>
     <section data-view="gateway" hidden>
       <div class="section-intro section-bar"><h2>Messaging runtime</h2><span class="state-badge" id="gateway-state">Checking</span></div>
-      <p class="note">These controls affect only the gateway started by this dashboard, across all configured profiles. Save channel settings and credentials first. WhatsApp must already be linked.</p>
+      <p class="note">Manages this dashboard’s gateway for all configured profiles. Link WhatsApp and save credentials first.</p>
       <form id="gateway-form">
         <label id="gateway-unlock">Vault passphrase for start or restart <input name="passphrase" type="password" autocomplete="off"></label>
         <div class="button-row">
@@ -413,7 +409,7 @@
         </details>
 
         <label>API key reference <input name="key_ref" autocomplete="off" placeholder="LAUREN_PERSONAL_API_KEY"></label>
-        <p class="note">A reference is a name, not the secret. Use Vault to set the actual value. When switching providers, choose a new reference.</p>
+        <p class="note">Save the key in Vault. Use a new reference when switching providers.</p>
         <details id="fallback-edit">
           <summary>Fallback models</summary>
           <p class="note">On a 429 or 503 before any output, Lauren tries enabled routes in this order. Each route uses its own key reference.</p>
@@ -497,7 +493,7 @@
       </details>
     </section>
     <section data-view="voice" class="surface separate-panel" hidden>
-      <div class="section-intro"><h2>Voice</h2><p>Use an OpenAI-compatible speech service or a compatible server on this device. Live Mode is off by default. It is separate from your chat model.</p></div>
+      <div class="section-intro"><h2>Voice</h2><p>Optional voice service, separate from the chat model.</p></div>
       <form id="speech-config">
         <label class="flag"><input type="checkbox" name="enabled"> Enable Live Mode</label>
         <fieldset id="speech-fields" hidden>
@@ -512,7 +508,7 @@
       </form>
     </section>
     <section data-view="advanced" class="surface separate-panel" hidden>
-      <div class="section-intro"><h2>Skills</h2><p>Skills are trusted instructions for this profile. Enabled instructions are sent to its model; they cannot grant new tool access. New skills start disabled.</p></div>
+      <div class="section-intro"><h2>Skills</h2><p>Enabled skills send instructions to the model; they don’t grant tools. New skills start disabled.</p></div>
       <div class="table-wrap"><table><caption>Profile skill library</caption><thead><tr><th scope="col">Skill</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody id="skill-rows"></tbody></table></div>
       <form id="skill-form">
         <label>Skill name <input name="skill_id" required maxlength="48" placeholder="writing-guide"></label>
@@ -521,7 +517,7 @@
       </form>
     </section>
     <section data-view="advanced" class="surface separate-panel" hidden>
-      <div class="section-intro"><h2>System One</h2><p>Optional decision service that can allow, deny, or require review before a model call. Turning it on sends the prompt to this endpoint.</p></div>
+      <div class="section-intro"><h2>System One</h2><p>Optional pre-model review. Enabling this sends prompts to the decision endpoint.</p></div>
       <form id="system-one">
         <label class="flag"><input type="checkbox" name="enabled"> Enable decision checks</label>
         <label>Decision endpoint <input type="url" name="endpoint" placeholder="https://decision.example/api"></label>
@@ -534,7 +530,17 @@
       <p class="note">After saving, add the actual decision token in Vault. Removing the configuration does not delete the encrypted token.</p>
     </section>
     <section id="vault" data-view="vault" hidden>
-      <div class="section-intro"><h2>Credential inventory</h2><p>References are names, not key values. Unlock to verify which entries are saved.</p></div>
+      <div class="vault-access surface" id="chat-access-card" hidden>
+        <div class="section-intro"><h2>Chat access</h2><p id="chat-access-note"></p></div>
+        <form id="chat-access-form">
+          <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" required></label>
+          <label id="chat-remember-row" class="flag" hidden><input type="checkbox" name="remember"> Remember on this server</label>
+          <p id="chat-remember-note" class="note" hidden>Unlocks all profiles for signed-in portal owners. The server keeps a private unlock file.</p>
+          <div class="button-row"><button type="submit" class="primary">Unlock chat</button><button type="submit" class="quiet" id="chat-access-forget" hidden>Forget server unlock</button></div>
+        </form>
+        <p id="chat-access-status" role="status"></p>
+      </div>
+      <div class="section-intro"><h2>Credential inventory</h2><p>Only credential names are shown.</p></div>
       <form id="credential-check">
         <label id="credential-unlock">Verify with vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
         <button>Check credential status</button>
@@ -542,7 +548,7 @@
       <p id="credential-status" role="status"></p>
       <div class="table-wrap"><table><caption>References for the selected profile</caption><thead><tr><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Value</th></tr></thead><tbody id="credential-rows"></tbody></table></div>
       <div class="section-intro"><h2>Save a credential</h2></div>
-      <p class="note">Values are never shown after saving. To add a fallback key, save that route and its key reference in Model first.</p>
+      <p class="note">Keys stay hidden. Add fallback references in Model first.</p>
       <form id="secret">
         <label>Credential <select name="kind"><option value="provider">Provider API key</option><option value="speech">Speech API key</option><option value="telegram">Telegram bot token</option><option value="slack-app">Slack app token</option><option value="slack-bot">Slack bot token</option><option value="system-one">System One decision token</option></select></label>
         <label>Value <input type="password" name="secret" autocomplete="new-password" required></label>

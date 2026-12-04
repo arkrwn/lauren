@@ -8,6 +8,7 @@ mod knowledge_models;
 mod models;
 mod pairing;
 pub(crate) mod private_sql;
+mod provider_access;
 mod schedule_store;
 mod settings;
 mod telegram_connect;

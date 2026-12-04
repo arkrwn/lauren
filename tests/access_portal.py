@@ -44,7 +44,10 @@ with tempfile.TemporaryDirectory(prefix="la-access-") as directory:
         if method == "POST":
             headers.update({"Content-Type":"application/json","Origin":supplied_origin})
         try:
-            conn.request(method,path,body="{}" if method=="POST" else None,headers=headers)
+            # A rejected request can close after headers, before a second TLS
+            # write. Only the allowed API call needs a JSON payload.
+            valid_post = method == "POST" and permitted and supplied_origin == origin and supplied_host == host
+            conn.request(method,path,body=b"{}" if valid_post else None,headers=headers)
             response=conn.getresponse()
             return response.status,response.read()
         finally:

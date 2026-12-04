@@ -496,6 +496,15 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 .map(|p| Vault::read(p, pass.as_bytes()).context("Cannot unlock the vault."))
                 .transpose()?;
             let locked = vault_path.is_some() && vault.is_none();
+            if let Some(change) = body["chat_unlock"].as_str() {
+                ensure!(vault.is_some(), "Verify your Vault passphrase first.");
+                let save = match change {
+                    "remember" => true,
+                    "forget" => false,
+                    _ => anyhow::bail!("Invalid server unlock choice."),
+                };
+                super::provider_access::remember(path, &pass, save)?;
+            }
             let n = name(&body)?;
             let entries = store::credential_refs(profile)
                 .collect::<std::collections::BTreeSet<_>>()
@@ -517,7 +526,9 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     Ok(json!({"reference":reference,"status":status}))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Ok(json!({"locked":locked,"entries":entries}))
+            Ok(
+                json!({"locked":locked,"entries":entries,"chat_unlock_remembered":super::provider_access::remembered(path)}),
+            )
         }
         "/api/system-one" => {
             let n = name(&body)?.to_owned();
@@ -594,7 +605,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
-                "vault":cfg.vault.is_some(),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
+                "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_unlock_remembered":super::provider_access::remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
                 "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,
                 "speech":p.speech,

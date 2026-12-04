@@ -231,17 +231,22 @@ pub fn prompt_hidden(prompt: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
 }
 
+/// Read a bounded host-owned unlock file without following links or devices.
+pub fn passphrase_file(path: &Path) -> Result<Zeroizing<String>> {
+    let f = open_private(path, rustix::fs::OFlags::RDONLY)
+        .context("cannot open private vault passphrase file")?;
+    let mut pass = Zeroizing::new(String::new());
+    f.take(4097).read_to_string(&mut pass)?;
+    ensure!(pass.len() <= 4096, "vault passphrase is too long");
+    while pass.ends_with(['\r', '\n']) {
+        pass.pop();
+    }
+    Ok(pass)
+}
+
 pub fn passphrase(interactive: bool) -> Result<Zeroizing<String>> {
     if let Some(path) = std::env::var_os("LAUREN_VAULT_PASSWORD_FILE") {
-        let f = open_private(Path::new(&path), rustix::fs::OFlags::RDONLY)
-            .context("cannot open private vault passphrase file")?;
-        let mut pass = Zeroizing::new(String::new());
-        f.take(4097).read_to_string(&mut pass)?;
-        ensure!(pass.len() <= 4096, "vault passphrase is too long");
-        while pass.ends_with(['\r', '\n']) {
-            pass.pop();
-        }
-        return Ok(pass);
+        return passphrase_file(Path::new(&path));
     }
     ensure!(
         interactive,
