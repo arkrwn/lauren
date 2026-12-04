@@ -95,9 +95,9 @@ async function waitText(locator, value) {
   await locator.filter({hasText:value}).waitFor({timeout:10000});
 }
 const settingsRoutes = {
-  Model:"profile", Persona:"profile", Vault:"profile", Apps:"connections",
-  Channels:"connections", Gateway:"connections", Webhook:"connections", Voice:"connections",
-  "Memory & knowledge":"data", "Tools & handoff":"data", Appearance:"appearance"
+  Model:"configurations", Persona:"configurations", Vault:"configurations", "Memory & knowledge":"configurations",
+  Apps:"operations", Channels:"operations", Gateway:"operations", Webhook:"operations", Voice:"operations",
+  "Tools & handoff":"operations", Appearance:"appearance"
 };
 async function settingsPage(page,name) {
   const group = settingsRoutes[name];
@@ -114,6 +114,9 @@ async function settingsPage(page,name) {
     if (await child.getAttribute("aria-current") !== "page") await child.click();
   }
   await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+  assert.equal(await nav.locator('[data-settings-group][aria-pressed="true"]').count(),1);
+  assert.equal(await tab.getAttribute("aria-pressed"),"true",name+" keeps its parent category selected");
+  assert.equal(await nav.locator("[data-settings-pages]:visible").count(),group==="appearance"?0:1);
 }
 async function main() {
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -201,7 +204,7 @@ async function main() {
   assert.equal(await page.locator('[data-view="overview"]').evaluate(el=>getComputedStyle(el).animationName),"none");
   await page.emulateMedia({reducedMotion:"no-preference"});
   if (process.env.LAUREN_TEST_SCREENSHOTS)
-    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true});
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true,animations:"disabled"});
   await page.getByText("+ New profile",{exact:true}).click();
   await page.getByLabel("New profile").fill("work");
   await page.getByRole("button",{name:"Add profile"}).click();
@@ -214,9 +217,36 @@ async function main() {
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
   await page.goForward();
   await page.getByRole("heading",{level:1,name:"Model"}).waitFor();
+  const topMenu = page.getByRole("navigation",{name:"Workspace pages"});
+  assert.deepEqual(await topMenu.getByRole("button").allTextContents(),["Overview","Chat","Tasks","Prepared","Settings"]);
+  const categories = page.getByRole("navigation",{name:"Settings categories"});
+  assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance"]);
+  assert.match(await page.locator("#page-group").innerText(),/SETTINGS.*CONFIGURATIONS/i);
+  const operations = categories.getByRole("button",{name:"Operations"});
+  await operations.press("Enter");
+  await page.getByRole("heading",{level:1,name:"Channels"}).waitFor();
+  assert.equal(await operations.evaluate(el=>el===document.activeElement),true,"keyboard focus stays on the chosen category");
+  const operationPages = page.getByRole("navigation",{name:"Operations pages"});
+  assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Apps","Gateway","Webhook","Voice","Tools & handoff"]);
+  await settingsPage(page,"Webhook");
+  assert.equal(new URL(page.url()).hash,"#webhook");
+  await page.reload();
+  await settingsPage(page,"Webhook");
+  for (const width of [320,820,1024]) {
+    await page.setViewportSize({width,height:860});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Webhook overflows at "+width);
+    for (const name of ["Configurations","Operations","Appearance"]) {
+      const category=categories.getByRole("button",{name});
+      assert(await category.evaluate(el=>el.scrollWidth<=el.clientWidth),name+" clips at "+width);
+    }
+  }
+  await page.setViewportSize({width:1440,height:980});
+  await settingsPage(page,"Model");
   if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await settingsPage(page,"Webhook");
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"settings-operations-desktop.png"),fullPage:true,animations:"disabled"});
     await settingsPage(page,"Appearance");
-    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"settings-appearance-desktop.png"),fullPage:true});
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"settings-appearance-desktop.png"),fullPage:true,animations:"disabled"});
     await settingsPage(page,"Model");
   }
   await page.getByText("Add a custom provider").click();
@@ -319,6 +349,7 @@ async function main() {
       return result;
     });
     assert(geometry.scrolled && geometry.same && geometry.bottom <= geometry.viewport,"long replies must scroll independently with composer in view");
+    assert(geometry.viewport - geometry.bottom <= 112,"composer stays near the bottom, not halfway up a tall mobile viewport");
   };
   await assertStickyComposer();
   await page.evaluate(() => { window.realBots=botProfiles; botProfiles=[...botProfiles,...Array.from({length:8},(_,i)=>({name:"fixture-bot-"+i}))]; renderChatBots(); });
