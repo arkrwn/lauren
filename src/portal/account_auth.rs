@@ -11,7 +11,11 @@
 //! This never restores prior sessions. Do not reset the owner or import its DB
 //! as part of profile backup/restore; it protects the entire portal workspace.
 
+#[path = "owner_totp.rs"]
+mod owner_totp;
+
 use anyhow::{Context, Result, ensure};
+pub(super) use owner_totp::TotpKey;
 use rand::SecureRandom;
 use ring::{digest, hmac, pbkdf2, rand};
 use rusqlite::{
@@ -40,32 +44,54 @@ pub(super) struct BootstrapKey(hmac::Tag);
 
 impl BootstrapKey {
     pub(super) fn from_file(path: &Path) -> Result<Self> {
-        let path = private_path(path)?;
-        use rustix::fs::{Mode, OFlags, open};
-        let file = File::from(open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        check_file(&file.metadata()?)?;
-        let mut contents = Zeroizing::new(Vec::with_capacity(67));
-        file.take(67).read_to_end(&mut contents)?;
-        let encoded = contents.strip_suffix(b"\n").unwrap_or(&contents);
-        ensure!(
-            decode_hex(encoded).is_some(),
-            "Owner enrollment file must contain a random 32-byte hexadecimal code."
-        );
-        let key = hmac::Key::new(hmac::HMAC_SHA256, encoded);
+        let material = Zeroizing::new(read_private_hex_secret(path)?);
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &*material);
         Ok(Self(hmac::sign(&key, BOOTSTRAP_DOMAIN)))
     }
 
     fn accepts(&self, supplied: &str) -> bool {
-        if decode_hex(supplied.as_bytes()).is_none() {
+        let Some(material) = decode_hex(supplied.as_bytes()).map(Zeroizing::new) else {
             return false;
-        }
-        let key = hmac::Key::new(hmac::HMAC_SHA256, supplied.as_bytes());
+        };
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &*material);
         hmac::verify(&key, BOOTSTRAP_DOMAIN, self.0.as_ref()).is_ok()
     }
+}
+
+fn read_private_hex_secret(path: &Path) -> Result<[u8; 32]> {
+    let path = private_path(path)?;
+    use rustix::fs::{Mode, OFlags, open};
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    check_file(&file.metadata()?)?;
+    let mut contents = Zeroizing::new(Vec::with_capacity(67));
+    file.take(67).read_to_end(&mut contents)?;
+    let encoded = contents.strip_suffix(b"\n").unwrap_or(&contents);
+    decode_hex(encoded).context("Owner key file must contain a random 32-byte hexadecimal key.")
+}
+
+pub(super) struct MfaProof<'a> {
+    pub(super) key: &'a TotpKey,
+    pub(super) code: &'a str,
+}
+
+const ENROLLMENT_LIFETIME_SECS: i64 = 600;
+type PasswordCredential = ([u8; 16], Zeroizing<[u8; 32]>);
+
+const PASSKEY_CHALLENGE_SECS: i64 = 300;
+const PASSKEY_CHALLENGE_CAP: i64 = 16;
+const PASSKEY_CREDENTIAL_CAP: usize = 65_536;
+const PASSKEY_ENROLLMENT: i64 = 1;
+const PASSKEY_SIGN_IN: i64 = 2;
+
+/// Owner's passkey state for the isolated WebAuthn verifier. Never send these
+/// stored bytes or the database-bound challenge state out as raw credentials.
+pub(super) struct PasskeyAccount {
+    pub(super) owner_handle: [u8; 16],
+    pub(super) credential: Option<Vec<u8>>,
 }
 
 pub(super) struct AccountStore {
@@ -106,8 +132,52 @@ impl AccountStore {
                 ) STRICT;
                 PRAGMA user_version=1;",
             )?,
-            1 => (),
+            1..=3 => (),
             _ => anyhow::bail!("Unsupported owner account database version."),
+        }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE owner_totp (
+                    id INTEGER PRIMARY KEY CHECK(id=1) REFERENCES owner(id),
+                    scope BLOB NOT NULL CHECK(length(scope)=16),
+                    sealed BLOB NOT NULL CHECK(length(sealed)=49),
+                    last_step INTEGER NOT NULL CHECK(last_step>=0)
+                 ) STRICT;
+                 CREATE TABLE owner_totp_pending (
+                    id INTEGER PRIMARY KEY CHECK(id=1) REFERENCES owner(id),
+                    session_digest BLOB NOT NULL REFERENCES sessions(digest) ON DELETE CASCADE,
+                    scope BLOB NOT NULL CHECK(length(scope)=16),
+                    sealed BLOB NOT NULL CHECK(length(sealed)=49),
+                    expires INTEGER NOT NULL,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts BETWEEN 0 AND 2)
+                 ) STRICT;
+                 PRAGMA user_version=2;",
+            )?;
+        }
+        if version < 3 {
+            tx.execute_batch(
+                "CREATE TABLE owner_passkey (
+                    id INTEGER PRIMARY KEY CHECK(id=1) REFERENCES owner(id),
+                    owner_handle BLOB NOT NULL CHECK(length(owner_handle)=16),
+                    revision BLOB NOT NULL CHECK(length(revision)=32),
+                    credential BLOB CHECK(length(credential) BETWEEN 2 AND 65536)
+                 ) STRICT;
+                 CREATE TABLE owner_passkey_challenges (
+                    digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
+                    kind INTEGER NOT NULL CHECK(kind IN (1,2)),
+                    session_digest BLOB REFERENCES sessions(digest) ON DELETE CASCADE,
+                    revision BLOB NOT NULL CHECK(length(revision)=32),
+                    expires INTEGER NOT NULL,
+                    CHECK((kind=1 AND session_digest IS NOT NULL)
+                        OR (kind=2 AND session_digest IS NULL))
+                 ) STRICT;
+                 PRAGMA user_version=3;",
+            )?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM owner WHERE id=1)", [], |row| {
+                row.get::<_, bool>(0)
+            })? {
+                create_passkey_identity(&tx)?;
+            }
         }
         tx.commit()?;
         Ok(store)
@@ -143,6 +213,18 @@ impl AccountStore {
             .map_err(Into::into)
     }
 
+    /// Read only for startup checks or an already authenticated owner.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn totp_enabled(&self) -> Result<bool> {
+        self.connect()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM owner_totp WHERE id=1)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
     /// Returns a newly issued session only for successful one-time enrollment.
     /// Do not expose which part of enrollment failed on the wire.
     pub(super) fn register(
@@ -161,15 +243,7 @@ impl AccountStore {
         {
             return Ok(None);
         }
-        let salt = random::<16>()?;
-        let mut hash = Zeroizing::new([0u8; 32]);
-        pbkdf2::derive(
-            pbkdf2::PBKDF2_HMAC_SHA256,
-            ITERATIONS,
-            &salt,
-            password.as_bytes(),
-            &mut *hash,
-        );
+        let (salt, hash) = hash_password(password)?;
         let mut conn = self.connect()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.execute(
@@ -180,6 +254,7 @@ impl AccountStore {
         {
             return Ok(None);
         }
+        create_passkey_identity(&tx)?;
         let session = issue_session(&tx, epoch()?)?;
         tx.commit()?;
         Ok(Some(session))
@@ -189,71 +264,453 @@ impl AccountStore {
     /// deliberately similar for unknown and known accounts, and the DB write
     /// lock is acquired only after the password KDF.
     pub(super) fn login(&self, username: &str, password: &str) -> Result<Option<String>> {
+        self.login_with_totp(username, password, None)
+    }
+
+    /// Password-only adapters fail closed once MFA is enrolled. An adapter may
+    /// supply both credentials in one request; no usable provisional session is issued.
+    pub(super) fn login_with_totp(
+        &self,
+        username: &str,
+        password: &str,
+        proof: Option<MfaProof<'_>>,
+    ) -> Result<Option<String>> {
         let username = normalized_username(username);
         let mut conn = self.connect()?;
         let credential = conn
             .query_row(
                 "SELECT password_salt,password_hash FROM owner WHERE id=1 AND username=?1",
                 [username.as_deref()],
-                |row| {
-                    Ok((
-                        row.get::<_, [u8; 16]>(0)?,
-                        Zeroizing::new(row.get::<_, [u8; 32]>(1)?),
-                    ))
-                },
+                |row| Ok((row.get(0)?, Zeroizing::new(row.get(1)?))),
             )
             .optional()?;
         let dummy = ([0u8; 16], Zeroizing::new([0u8; 32]));
-        let (salt, hash) = credential.as_ref().unwrap_or(&dummy);
-        let bounded = if password.len() <= MAX_PASSWORD_BYTES {
-            password.as_bytes()
-        } else {
-            b""
-        };
-        let matches = pbkdf2::verify(
-            pbkdf2::PBKDF2_HMAC_SHA256,
-            ITERATIONS,
-            salt,
-            bounded,
-            &hash[..],
-        )
-        .is_ok()
-            && !bounded.is_empty();
-        let (Some(username), Some((salt, hash))) = (username, credential) else {
+        let matches = verify_password(password, credential.as_ref().unwrap_or(&dummy));
+        let (Some(username), Some(credential)) = (username, credential) else {
             return Ok(None);
         };
-
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Compare the computed credential's row with the current row so an
-        // operator changing state during the KDF never creates a stale session.
-        let failed: Option<i64> = tx
-            .query_row(
-                "SELECT failed_attempts FROM owner WHERE id=1 AND username=?1 AND enabled=1
-             AND password_salt=?2 AND password_hash=?3",
-                params![username, &salt[..], &hash[..]],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(failed) = failed else {
+        let now = epoch()?;
+        let Some(failed) = current_failures(&tx, &username, &credential)? else {
             return Ok(None);
         };
-        let session = if matches {
+        let session = if matches && verify_active_totp(&tx, &username, proof, failed, now)? {
             tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
-            Some(issue_session(&tx, epoch()?)?)
+            Some(issue_session(&tx, now)?)
         } else {
-            let failures = (failed + 1).min(MAX_FAILED_ATTEMPTS);
-            let enabled = failures < MAX_FAILED_ATTEMPTS;
-            tx.execute(
-                "UPDATE owner SET failed_attempts=?1, enabled=?2 WHERE id=1",
-                params![failures, enabled],
-            )?;
-            if !enabled {
-                tx.execute("DELETE FROM sessions WHERE owner_id=1", [])?;
+            if !matches {
+                record_failure(&tx, failed)?;
             }
             None
         };
         tx.commit()?;
         Ok(session)
+    }
+
+    /// Rotate the owner password after validating the session, a fresh current
+    /// password and, when enabled, a fresh MFA code. Revoke every old session.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn change_password(
+        &self,
+        session: &str,
+        current: &str,
+        new: &str,
+        proof: Option<MfaProof<'_>>,
+    ) -> Result<Option<String>> {
+        if !valid_new_password(new) || current == new {
+            return Ok(None);
+        }
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, current)? else {
+            return Ok(None);
+        };
+        // The expensive KDF is completed before SQLite's write lock.
+        let replacement = owner.matches.then(|| hash_password(new)).transpose()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let Some(failed) = owner.confirm(&tx, now)? else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        if !verify_active_totp(&tx, &owner.username, proof, failed, now)? {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let (salt, hash) = replacement.context("Password verification state missing.")?;
+        tx.execute(
+            "UPDATE owner SET password_salt=?1, password_hash=?2, failed_attempts=0 WHERE id=1",
+            params![&salt[..], &hash[..]],
+        )?;
+        let token = rotate_sessions(&tx, now)?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
+    /// Stage one setup secret bound to this live session for ten minutes.
+    /// The Base32 secret is returned once; serve it only under no-store.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn begin_totp(
+        &self,
+        session: &str,
+        current: &str,
+        key: &TotpKey,
+    ) -> Result<Option<Zeroizing<String>>> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, current)? else {
+            return Ok(None);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        if owner.confirm(&tx, now)?.is_none() || active_totp(&tx)?.is_some() {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let seed = owner_totp::new_seed()?;
+        let scope = random::<16>()?;
+        let sealed = key.seal(
+            &seed,
+            &aad(&owner.username, &scope, Some(owner.digest.as_ref())),
+        )?;
+        tx.execute(
+            "INSERT INTO owner_totp_pending(id,session_digest,scope,sealed,expires) VALUES(1,?1,?2,?3,?4)
+             ON CONFLICT(id) DO UPDATE SET session_digest=excluded.session_digest,scope=excluded.scope,
+                sealed=excluded.sealed,expires=excluded.expires,failed_attempts=0",
+            params![owner.digest.as_ref(), &scope[..], sealed, now + ENROLLMENT_LIFETIME_SECS],
+        )?;
+        tx.commit()?;
+        Ok(Some(owner_totp::base32(&seed)))
+    }
+
+    /// Consume the enrollment code, enable MFA, and revoke all earlier sessions.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn confirm_totp(
+        &self,
+        session: &str,
+        current: &str,
+        proof: MfaProof<'_>,
+    ) -> Result<Option<String>> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, current)? else {
+            return Ok(None);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        if owner.confirm(&tx, now)?.is_none() || active_totp(&tx)?.is_some() {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let pending = tx
+            .query_row(
+                "SELECT scope,sealed,failed_attempts FROM owner_totp_pending
+             WHERE id=1 AND session_digest=?1 AND expires>?2",
+                params![owner.digest.as_ref(), now],
+                |row| {
+                    Ok((
+                        row.get::<_, [u8; 16]>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((scope, sealed, tries)) = pending else {
+            return Ok(None);
+        };
+        let seed = proof.key.open(
+            &sealed,
+            &aad(&owner.username, &scope, Some(owner.digest.as_ref())),
+        )?;
+        let Some(step) = owner_totp::matching_step(&seed, proof.code, now, None) else {
+            if tries >= 2 {
+                tx.execute("DELETE FROM owner_totp_pending WHERE id=1", [])?;
+            } else {
+                tx.execute(
+                    "UPDATE owner_totp_pending SET failed_attempts=failed_attempts+1 WHERE id=1",
+                    [],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(None);
+        };
+        let sealed = proof.key.seal(&seed, &aad(&owner.username, &scope, None))?;
+        tx.execute(
+            "INSERT INTO owner_totp(id,scope,sealed,last_step) VALUES(1,?1,?2,?3)",
+            params![&scope[..], sealed, step],
+        )?;
+        tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+        let token = rotate_sessions(&tx, now)?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
+    /// Disable MFA only with both credentials; there is no web recovery bypass.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn disable_totp(
+        &self,
+        session: &str,
+        current: &str,
+        proof: MfaProof<'_>,
+    ) -> Result<Option<String>> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, current)? else {
+            return Ok(None);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let Some(failed) = owner.confirm(&tx, now)? else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        if active_totp(&tx)?.is_none()
+            || !verify_active_totp(&tx, &owner.username, Some(proof), failed, now)?
+        {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute("DELETE FROM owner_totp WHERE id=1", [])?;
+        tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+        let token = rotate_sessions(&tx, now)?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
+    /// Owner settings only; never expose raw serialized credential material
+    /// without selecting its explicit public application fields on the caller side.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn passkey_account(&self, session: &str) -> Result<Option<PasskeyAccount>> {
+        let Some(digest) = session_hash(session) else {
+            return Ok(None);
+        };
+        self.connect()?
+            .query_row(
+                "SELECT p.owner_handle,p.credential FROM owner_passkey p
+             JOIN owner o ON o.id=p.id JOIN sessions s ON s.owner_id=o.id
+             WHERE o.id=1 AND o.enabled=1 AND s.digest=?1 AND s.expires>?2",
+                params![digest.as_ref(), epoch()?],
+                |row| {
+                    Ok(PasskeyAccount {
+                        owner_handle: row.get(0)?,
+                        credential: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Stage exactly one recent attempt for this session. Fresh password is
+    /// mandatory and an active TOTP must provide a fresh unreplayed code.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn begin_passkey_enrollment(
+        &self,
+        session: &str,
+        password: &str,
+        proof: Option<MfaProof<'_>>,
+    ) -> Result<Option<([u8; 32], PasskeyAccount)>> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, password)? else {
+            return Ok(None);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let Some(failed) = owner.confirm(&tx, now)? else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        if !verify_active_totp(&tx, &owner.username, proof, failed, now)? {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let Some((account, revision)) = passkey_current(&tx)? else {
+            anyhow::bail!("Owner passkey identity unavailable.");
+        };
+        tx.execute(
+            "DELETE FROM owner_passkey_challenges WHERE kind=?1 AND session_digest=?2",
+            params![PASSKEY_ENROLLMENT, owner.digest.as_ref()],
+        )?;
+        let challenge = issue_passkey_challenge(
+            &tx,
+            PASSKEY_ENROLLMENT,
+            Some(owner.digest.as_ref()),
+            &revision,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(challenge.map(|nonce| (nonce, account)))
+    }
+
+    /// Accept only data emitted by the verifier which consumed the *same*
+    /// nonce. The caller must never supply this from a raw HTTP body. The
+    /// session and the state observed before verification are checked again
+    /// under the same transaction that replaces the credential.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn commit_passkey_enrollment(
+        &self,
+        session: &str,
+        enrollment: [u8; 32],
+        verified_credential: &[u8],
+    ) -> Result<Option<String>> {
+        let Some(digest) = session_hash(session) else {
+            return Ok(None);
+        };
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let revision = consume_passkey_challenge(
+            &tx,
+            PASSKEY_ENROLLMENT,
+            enrollment,
+            Some(digest.as_ref()),
+            now,
+        )?;
+        let session = if let Some(revision) = revision
+            && valid_passkey_blob(verified_credential)
+            && session_live(&tx, digest.as_ref(), now)?
+            && write_passkey_cas(&tx, &revision, Some(verified_credential))?
+        {
+            tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+            Some(rotate_sessions(&tx, now)?)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(session)
+    }
+
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn remove_passkey(
+        &self,
+        session: &str,
+        password: &str,
+        proof: Option<MfaProof<'_>>,
+    ) -> Result<Option<String>> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, password)? else {
+            return Ok(None);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let Some(failed) = owner.confirm(&tx, now)? else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let Some((account, revision)) = passkey_current(&tx)? else {
+            return Ok(None);
+        };
+        if account.credential.is_none()
+            || !verify_active_totp(&tx, &owner.username, proof, failed, now)?
+        {
+            tx.commit()?;
+            return Ok(None);
+        }
+        if !write_passkey_cas(&tx, &revision, None)? {
+            return Ok(None);
+        }
+        tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+        let session = rotate_sessions(&tx, now)?;
+        tx.commit()?;
+        Ok(Some(session))
+    }
+
+    /// Begin a username-less passkey authentication attempt, with a pinned
+    /// credential revision to defeat counter races or remove/re-enroll ABA.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn begin_passkey_sign_in(&self) -> Result<Option<([u8; 32], PasskeyAccount)>> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((account, revision)) = passkey_current(&tx)? else {
+            return Ok(None);
+        };
+        if account.credential.is_none() {
+            return Ok(None);
+        }
+        let challenge = issue_passkey_challenge(&tx, PASSKEY_SIGN_IN, None, &revision, epoch()?)?;
+        tx.commit()?;
+        Ok(challenge.map(|nonce| (nonce, account)))
+    }
+
+    /// Load the credential pinned by this still-live pre-auth challenge.
+    /// Revalidate the row and consume under the completion transaction too.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn passkey_sign_in_account(
+        &self,
+        challenge: [u8; 32],
+    ) -> Result<Option<PasskeyAccount>> {
+        let token = passkey_challenge_digest(&challenge);
+        self.connect()?
+            .query_row(
+                "SELECT p.owner_handle,p.credential FROM owner_passkey p JOIN owner o ON o.id=p.id
+             JOIN owner_passkey_challenges c ON c.revision=p.revision
+             WHERE p.id=1 AND o.enabled=1 AND p.credential IS NOT NULL
+                   AND c.digest=?1 AND c.kind=?2 AND c.expires>?3",
+                params![token.as_ref(), PASSKEY_SIGN_IN, epoch()?],
+                |row| {
+                    Ok(PasskeyAccount {
+                        owner_handle: row.get(0)?,
+                        credential: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Only call after UV-required discoverable WebAuthn verification for the
+    /// exact pinned credential and binding. This never trusts a posted key,
+    /// assertion, credential handle, boolean or externally supplied session.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn commit_passkey_sign_in(
+        &self,
+        challenge: [u8; 32],
+        verified_updated_credential: &[u8],
+    ) -> Result<Option<String>> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let revision = consume_passkey_challenge(&tx, PASSKEY_SIGN_IN, challenge, None, now)?;
+        let session = if let Some(revision) = revision
+            && valid_passkey_blob(verified_updated_credential)
+            && let Some((current, current_revision)) = passkey_current(&tx)?
+            && current_revision == revision
+            && let Some(stored) = current.credential
+        {
+            let unchanged = stored == verified_updated_credential;
+            if unchanged || write_passkey_cas(&tx, &revision, Some(verified_updated_credential))? {
+                tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+                Some(issue_session(&tx, now)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(session)
+    }
+
+    /// Invalid verification consumes the attempt too. Do not allow another
+    /// authenticated session to cancel an enrollment it did not initiate.
+    #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    pub(super) fn discard_passkey_challenge(
+        &self,
+        challenge: [u8; 32],
+        session: Option<&str>,
+    ) -> Result<()> {
+        let digest = passkey_challenge_digest(&challenge);
+        let (kind, owner_session) = match session {
+            None => (PASSKEY_SIGN_IN, None),
+            Some(value) => {
+                let Some(session) = session_hash(value) else {
+                    return Ok(());
+                };
+                (PASSKEY_ENROLLMENT, Some(session))
+            }
+        };
+        self.connect()?.execute(
+            "DELETE FROM owner_passkey_challenges WHERE digest=?1 AND kind=?2 AND session_digest IS ?3",
+            params![digest.as_ref(), kind, owner_session.as_ref().map(|d| d.as_ref())],
+        )?;
+        Ok(())
     }
 
     pub(super) fn authenticate(&self, session: &str) -> Result<bool> {
@@ -279,6 +736,308 @@ impl AccountStore {
         }
         Ok(())
     }
+}
+
+fn hash_password(password: &str) -> Result<PasswordCredential> {
+    let salt = random::<16>()?;
+    let mut hash = Zeroizing::new([0u8; 32]);
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ITERATIONS,
+        &salt,
+        password.as_bytes(),
+        &mut *hash,
+    );
+    Ok((salt, hash))
+}
+
+fn verify_password(password: &str, (salt, hash): &PasswordCredential) -> bool {
+    let bounded = if password.len() <= MAX_PASSWORD_BYTES {
+        password.as_bytes()
+    } else {
+        b""
+    };
+    pbkdf2::verify(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ITERATIONS,
+        salt,
+        bounded,
+        &hash[..],
+    )
+    .is_ok()
+        && !bounded.is_empty()
+}
+
+fn current_failures(
+    tx: &Transaction<'_>,
+    username: &str,
+    (salt, hash): &PasswordCredential,
+) -> Result<Option<i64>> {
+    // Reject stale verifications if an operator or another request rotated
+    // the password during the expensive KDF.
+    tx.query_row(
+        "SELECT failed_attempts FROM owner WHERE id=1 AND username=?1 AND enabled=1
+         AND password_salt=?2 AND password_hash=?3",
+        params![username, &salt[..], &hash[..]],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn record_failure(tx: &Transaction<'_>, previous: i64) -> Result<()> {
+    let failures = (previous + 1).min(MAX_FAILED_ATTEMPTS);
+    let enabled = failures < MAX_FAILED_ATTEMPTS;
+    tx.execute(
+        "UPDATE owner SET failed_attempts=?1, enabled=?2 WHERE id=1",
+        params![failures, enabled],
+    )?;
+    if !enabled {
+        tx.execute("DELETE FROM sessions WHERE owner_id=1", [])?;
+        tx.execute("DELETE FROM owner_passkey_challenges", [])?;
+    }
+    Ok(())
+}
+
+struct SessionProof {
+    username: String,
+    digest: digest::Digest,
+    credential: PasswordCredential,
+    matches: bool,
+}
+
+impl SessionProof {
+    fn confirm(&self, tx: &Transaction<'_>, now: i64) -> Result<Option<i64>> {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE owner_id=1 AND digest=?1 AND expires>?2)",
+            params![self.digest.as_ref(), now],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let Some(failed) = current_failures(tx, &self.username, &self.credential)? else {
+            return Ok(None);
+        };
+        if self.matches {
+            Ok(Some(failed))
+        } else {
+            record_failure(tx, failed)?;
+            Ok(None)
+        }
+    }
+}
+
+fn lookup_owner_session(
+    conn: &Connection,
+    session: &str,
+    password: &str,
+) -> Result<Option<SessionProof>> {
+    let Some(digest) = session_hash(session) else {
+        return Ok(None);
+    };
+    let owner = conn
+        .query_row(
+            "SELECT owner.username, owner.password_salt, owner.password_hash
+         FROM sessions JOIN owner ON owner.id=sessions.owner_id
+         WHERE sessions.digest=?1 AND sessions.expires>?2 AND owner.enabled=1",
+            params![digest.as_ref(), epoch()?],
+            |row| Ok((row.get(0)?, (row.get(1)?, Zeroizing::new(row.get(2)?)))),
+        )
+        .optional()?;
+    Ok(owner.map(|(username, credential)| SessionProof {
+        username,
+        digest,
+        matches: verify_password(password, &credential),
+        credential,
+    }))
+}
+
+struct ActiveTotp {
+    scope: [u8; 16],
+    sealed: Vec<u8>,
+    last_step: i64,
+}
+
+fn active_totp(tx: &Transaction<'_>) -> Result<Option<ActiveTotp>> {
+    tx.query_row(
+        "SELECT scope,sealed,last_step FROM owner_totp WHERE id=1",
+        [],
+        |row| {
+            Ok(ActiveTotp {
+                scope: row.get(0)?,
+                sealed: row.get(1)?,
+                last_step: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn aad(username: &str, scope: &[u8; 16], pending_session: Option<&[u8]>) -> Vec<u8> {
+    let domain: &[u8] = if pending_session.is_some() {
+        b"lauren/owner-totp/pending/v1\0"
+    } else {
+        b"lauren/owner-totp/active/v1\0"
+    };
+    [
+        domain,
+        username.as_bytes(),
+        &[0],
+        scope,
+        pending_session.unwrap_or(&[]),
+    ]
+    .concat()
+}
+
+fn verify_active_totp(
+    tx: &Transaction<'_>,
+    username: &str,
+    proof: Option<MfaProof<'_>>,
+    failed: i64,
+    now: i64,
+) -> Result<bool> {
+    let Some(active) = active_totp(tx)? else {
+        return Ok(true);
+    };
+    // An old browser or deployment without the operator key never authenticates.
+    // Missing proof is not a bad-code attempt: the caller has not submitted a code.
+    let Some(MfaProof { key, code }) = proof else {
+        return Ok(false);
+    };
+    let seed = key.open(&active.sealed, &aad(username, &active.scope, None))?;
+    let Some(step) = owner_totp::matching_step(&seed, code, now, Some(active.last_step)) else {
+        record_failure(tx, failed)?;
+        return Ok(false);
+    };
+    tx.execute("UPDATE owner_totp SET last_step=?1 WHERE id=1", [step])?;
+    Ok(true)
+}
+
+fn create_passkey_identity(tx: &Transaction<'_>) -> Result<()> {
+    let handle = random::<16>()?;
+    let revision = random::<32>()?;
+    tx.execute(
+        "INSERT INTO owner_passkey(id,owner_handle,revision) VALUES(1,?1,?2)",
+        params![&handle[..], &revision[..]],
+    )?;
+    Ok(())
+}
+
+fn passkey_current(tx: &Transaction<'_>) -> Result<Option<(PasskeyAccount, [u8; 32])>> {
+    tx.query_row(
+        "SELECT p.owner_handle,p.credential,p.revision FROM owner_passkey p
+         JOIN owner o ON o.id=p.id WHERE o.id=1 AND o.enabled=1",
+        [],
+        |row| {
+            Ok((
+                PasskeyAccount {
+                    owner_handle: row.get(0)?,
+                    credential: row.get(1)?,
+                },
+                row.get(2)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn valid_passkey_blob(blob: &[u8]) -> bool {
+    blob.len() >= 2
+        && blob.len() <= PASSKEY_CREDENTIAL_CAP
+        && matches!(
+            serde_json::from_slice::<serde_json::Value>(blob),
+            Ok(serde_json::Value::Object(_))
+        )
+}
+
+fn write_passkey_cas(
+    tx: &Transaction<'_>,
+    previous: &[u8; 32],
+    credential: Option<&[u8]>,
+) -> Result<bool> {
+    let revision = random::<32>()?;
+    Ok(tx.execute(
+        "UPDATE owner_passkey SET credential=?1, revision=?2 WHERE id=1 AND revision=?3
+         AND EXISTS(SELECT 1 FROM owner WHERE id=1 AND enabled=1)",
+        params![credential, &revision[..], &previous[..]],
+    )? == 1)
+}
+
+fn passkey_challenge_digest(challenge: &[u8; 32]) -> digest::Digest {
+    digest::digest(&digest::SHA256, challenge)
+}
+
+fn issue_passkey_challenge(
+    tx: &Transaction<'_>,
+    kind: i64,
+    session: Option<&[u8]>,
+    revision: &[u8; 32],
+    now: i64,
+) -> Result<Option<[u8; 32]>> {
+    tx.execute(
+        "DELETE FROM owner_passkey_challenges WHERE expires<=?1 OR revision<>?2",
+        params![now, &revision[..]],
+    )?;
+    let total = tx.query_row(
+        "SELECT COUNT(*) FROM owner_passkey_challenges WHERE kind=?1",
+        [kind],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if total >= PASSKEY_CHALLENGE_CAP {
+        return Ok(None);
+    }
+    let nonce = random::<32>()?;
+    let digest = passkey_challenge_digest(&nonce);
+    tx.execute(
+        "INSERT INTO owner_passkey_challenges(digest,kind,session_digest,revision,expires)
+         VALUES(?1,?2,?3,?4,?5)",
+        params![
+            digest.as_ref(),
+            kind,
+            session,
+            &revision[..],
+            now + PASSKEY_CHALLENGE_SECS
+        ],
+    )?;
+    Ok(Some(nonce))
+}
+
+fn consume_passkey_challenge(
+    tx: &Transaction<'_>,
+    kind: i64,
+    nonce: [u8; 32],
+    session: Option<&[u8]>,
+    now: i64,
+) -> Result<Option<[u8; 32]>> {
+    let digest = passkey_challenge_digest(&nonce);
+    let revision = tx.query_row(
+        "DELETE FROM owner_passkey_challenges WHERE digest=?1 AND kind=?2 AND session_digest IS ?3
+         RETURNING revision,expires",
+        params![digest.as_ref(), kind, session],
+        |row| Ok((row.get(0)?,row.get::<_,i64>(1)?)),
+    ).optional()?;
+    Ok(revision.and_then(|(revision, expires)| (expires > now).then_some(revision)))
+}
+
+fn session_live(tx: &Transaction<'_>, session_digest: &[u8], now: i64) -> Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM sessions JOIN owner ON owner.id=sessions.owner_id
+            WHERE sessions.digest=?1 AND sessions.expires>?2 AND owner.enabled=1
+        )",
+        params![session_digest, now],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
+}
+
+fn rotate_sessions(tx: &Transaction<'_>, now: i64) -> Result<String> {
+    // A pending MFA enrollment is tied to an old session and cascades away.
+    tx.execute("DELETE FROM sessions WHERE owner_id=1", [])?;
+    tx.execute("DELETE FROM owner_passkey_challenges", [])?;
+    issue_session(tx, now)
 }
 
 fn issue_session(tx: &Transaction<'_>, now: i64) -> Result<String> {
@@ -334,7 +1093,7 @@ fn decode_hex(value: &[u8]) -> Option<[u8; 32]> {
             _ => None,
         }
     }
-    for (i, pair) in value.chunks_exact(2).enumerate() {
+    for (i, pair) in value.as_chunks::<2>().0.iter().enumerate() {
         output[i] = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(output)
@@ -602,5 +1361,536 @@ mod tests {
         assert_eq!(state(&store), (true, 0, MAX_SESSIONS));
         assert!(store.authenticate(&newest).unwrap());
         assert!(!store.authenticate(&"0".repeat(64)).unwrap());
+    }
+
+    #[test]
+    fn password_rotation_preserves_migrated_owner_and_revokes_every_old_session() {
+        let (dir, store, key) = fixture();
+        let first = store
+            .register(&key, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        let other = store.login("owner", PASSWORD).unwrap().unwrap();
+        store
+            .connect()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE owner_passkey_challenges; DROP TABLE owner_passkey;
+                 DROP TABLE owner_totp_pending; DROP TABLE owner_totp; PRAGMA user_version=1;",
+            )
+            .unwrap();
+        let path = dir.path().join("owner.sqlite3");
+        let store = AccountStore::open(&path).unwrap();
+        assert!(store.authenticate(&first).unwrap());
+        assert!(
+            store
+                .change_password(&first, PASSWORD, PASSWORD, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .change_password(&first, "incorrect", "fixture replacement passphrase", None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(state(&store), (true, 1, 2));
+        let replacement = store
+            .change_password(&first, PASSWORD, "fixture replacement passphrase", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state(&store), (true, 0, 1));
+        assert!(!store.authenticate(&first).unwrap());
+        assert!(!store.authenticate(&other).unwrap());
+        assert!(store.authenticate(&replacement).unwrap());
+        let store = AccountStore::open(&path).unwrap();
+        assert!(store.login("owner", PASSWORD).unwrap().is_none());
+        assert!(
+            store
+                .login("owner", "fixture replacement passphrase")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn totp_key(dir: &Path, name: &str, value: &str) -> TotpKey {
+        let file = dir.join(name);
+        fs::write(&file, value).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        TotpKey::from_file(&file).unwrap()
+    }
+
+    fn pending_code(store: &AccountStore, session: &str, key: &TotpKey, when: i64) -> String {
+        let conn = store.connect().unwrap();
+        let (scope, sealed) = conn
+            .query_row("SELECT scope,sealed FROM owner_totp_pending", [], |row| {
+                Ok((row.get::<_, [u8; 16]>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .unwrap();
+        owner_totp::test_code(
+            &sealed,
+            key,
+            &aad(
+                "owner",
+                &scope,
+                Some(session_hash(session).unwrap().as_ref()),
+            ),
+            when,
+        )
+    }
+
+    fn active_code(store: &AccountStore, key: &TotpKey, offset: i64) -> String {
+        let mut conn = store.connect().unwrap();
+        let tx = conn.transaction().unwrap();
+        let active = active_totp(&tx).unwrap().unwrap();
+        owner_totp::test_code(
+            &active.sealed,
+            key,
+            &aad("owner", &active.scope, None),
+            (active.last_step + offset) * 30,
+        )
+    }
+
+    #[test]
+    fn mfa_enrollment_requires_matching_session_proof_and_journaled_replay_checks() {
+        let (dir, store, bootstrap) = fixture();
+        let key = totp_key(dir.path(), "mfa.key", &"a1".repeat(32));
+        let unrelated_key = totp_key(dir.path(), "stale-mfa.key", &"b2".repeat(32));
+        let session = store
+            .register(&bootstrap, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        let another_session = store.login("owner", PASSWORD).unwrap().unwrap();
+        assert!(!store.totp_enabled().unwrap());
+        assert!(store.begin_totp(&session, "wrong", &key).unwrap().is_none());
+        let seed = store.begin_totp(&session, PASSWORD, &key).unwrap().unwrap();
+        assert_eq!(seed.len(), 32);
+        assert!(
+            !fs::read(&store.path)
+                .unwrap()
+                .windows(seed.len())
+                .any(|w| w == seed.as_bytes())
+        );
+        let code = pending_code(&store, &session, &key, epoch().unwrap() - 30);
+        assert!(
+            store
+                .confirm_totp(
+                    &another_session,
+                    PASSWORD,
+                    MfaProof {
+                        key: &key,
+                        code: &code
+                    }
+                )
+                .unwrap()
+                .is_none()
+        );
+        let enrolled = store
+            .confirm_totp(
+                &session,
+                PASSWORD,
+                MfaProof {
+                    key: &key,
+                    code: &code,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!store.authenticate(&another_session).unwrap());
+        assert!(!store.authenticate(&session).unwrap());
+        assert!(store.authenticate(&enrolled).unwrap());
+        assert!(store.totp_enabled().unwrap());
+        assert!(
+            store
+                .begin_totp(&enrolled, PASSWORD, &key)
+                .unwrap()
+                .is_none()
+        );
+        let store = AccountStore::open(&dir.path().join("owner.sqlite3")).unwrap();
+        assert!(store.login("owner", PASSWORD).unwrap().is_none());
+        assert!(
+            store
+                .login_with_totp(
+                    "owner",
+                    PASSWORD,
+                    Some(MfaProof {
+                        key: &key,
+                        code: &code
+                    })
+                )
+                .unwrap()
+                .is_none()
+        );
+        let fresh = active_code(&store, &key, 1);
+        assert!(
+            store
+                .login_with_totp(
+                    "owner",
+                    PASSWORD,
+                    Some(MfaProof {
+                        key: &unrelated_key,
+                        code: &fresh
+                    })
+                )
+                .is_err()
+        );
+        let second = store
+            .login_with_totp(
+                "owner",
+                PASSWORD,
+                Some(MfaProof {
+                    key: &key,
+                    code: &fresh,
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(state(&store), (true, 0, 2));
+        assert!(
+            store
+                .change_password(&second, PASSWORD, "fixture replacement passphrase", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .disable_totp(
+                    &second,
+                    PASSWORD,
+                    MfaProof {
+                        key: &key,
+                        code: &fresh
+                    }
+                )
+                .unwrap()
+                .is_none()
+        );
+        let next = active_code(&store, &key, 1);
+        let after_disable = store
+            .disable_totp(
+                &second,
+                PASSWORD,
+                MfaProof {
+                    key: &key,
+                    code: &next,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!store.authenticate(&second).unwrap());
+        assert!(!store.authenticate(&enrolled).unwrap());
+        assert!(store.authenticate(&after_disable).unwrap());
+        assert!(!store.totp_enabled().unwrap());
+        assert!(store.login("owner", PASSWORD).unwrap().is_some());
+    }
+
+    #[test]
+    fn mfa_pending_proof_is_short_lived_and_cascades_on_session_revocation() {
+        let (dir, store, bootstrap) = fixture();
+        let key = totp_key(dir.path(), "mfa.key", &"c3".repeat(32));
+        let session = store
+            .register(&bootstrap, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        store.begin_totp(&session, PASSWORD, &key).unwrap().unwrap();
+        let code = pending_code(&store, &session, &key, epoch().unwrap());
+        store
+            .connect()
+            .unwrap()
+            .execute("UPDATE owner_totp_pending SET expires=0", [])
+            .unwrap();
+        assert!(
+            store
+                .confirm_totp(
+                    &session,
+                    PASSWORD,
+                    MfaProof {
+                        key: &key,
+                        code: &code
+                    }
+                )
+                .unwrap()
+                .is_none()
+        );
+        let present = || {
+            store
+                .connect()
+                .unwrap()
+                .query_row("SELECT EXISTS(SELECT 1 FROM owner_totp_pending)", [], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .unwrap()
+        };
+        assert!(present());
+        store.logout(&session).unwrap();
+        assert!(!present());
+    }
+
+    // These fixtures stand in for the opaque output of the *external*
+    // WebAuthn library. No route may pass arbitrary posted JSON here.
+    const STORED_PASSKEY: &[u8] = br#"{"fixture":"verified","counter":0}"#;
+    const UPDATED_PASSKEY: &[u8] = br#"{"fixture":"verified","counter":1}"#;
+
+    fn provision_passkey() -> (tempfile::TempDir, AccountStore, String, [u8; 16]) {
+        let (dir, store, key) = fixture();
+        let first = store
+            .register(&key, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        let (enrollment, account) = store
+            .begin_passkey_enrollment(&first, PASSWORD, None)
+            .unwrap()
+            .unwrap();
+        assert!(account.credential.is_none());
+        let new_session = store
+            .commit_passkey_enrollment(&first, enrollment, STORED_PASSKEY)
+            .unwrap()
+            .unwrap();
+        assert!(!store.authenticate(&first).unwrap());
+        (dir, store, new_session, account.owner_handle)
+    }
+
+    #[test]
+    fn passkey_enrollment_is_session_bound_and_one_shot_with_stable_owner_handle() {
+        let (dir, store, key) = fixture();
+        let session = store
+            .register(&key, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        let second = store.login("owner", PASSWORD).unwrap().unwrap();
+        assert!(store.passkey_account("invalid").unwrap().is_none());
+        let profile = store.passkey_account(&session).unwrap().unwrap();
+        assert!(profile.credential.is_none());
+        assert!(
+            store
+                .begin_passkey_enrollment(&session, "wrong", None)
+                .unwrap()
+                .is_none()
+        );
+        let (first_attempt, pending) = store
+            .begin_passkey_enrollment(&session, PASSWORD, None)
+            .unwrap()
+            .unwrap();
+        let (challenge, _) = store
+            .begin_passkey_enrollment(&session, PASSWORD, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile.owner_handle, pending.owner_handle);
+        assert!(
+            store
+                .commit_passkey_enrollment(&session, first_attempt, STORED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        store
+            .discard_passkey_challenge(challenge, Some(&second))
+            .unwrap();
+        assert!(
+            store
+                .commit_passkey_enrollment(&second, challenge, STORED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        let replacement = store
+            .commit_passkey_enrollment(&session, challenge, STORED_PASSKEY)
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .commit_passkey_enrollment(&replacement, challenge, STORED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.authenticate(&session).unwrap());
+        assert!(!store.authenticate(&second).unwrap());
+        assert!(store.authenticate(&replacement).unwrap());
+
+        let (_challenge, pinned) = store.begin_passkey_sign_in().unwrap().unwrap();
+        let reopened = AccountStore::open(&dir.path().join("owner.sqlite3")).unwrap();
+        let loaded = reopened.passkey_account(&replacement).unwrap().unwrap();
+        assert_eq!(loaded.owner_handle, pinned.owner_handle);
+        assert_eq!(loaded.owner_handle, profile.owner_handle);
+        assert_eq!(loaded.credential.as_deref(), Some(STORED_PASSKEY));
+        let rotated = reopened
+            .remove_passkey(&replacement, PASSWORD, None)
+            .unwrap()
+            .unwrap();
+        assert!(!reopened.authenticate(&replacement).unwrap());
+        assert!(reopened.begin_passkey_sign_in().unwrap().is_none());
+        let current = reopened.passkey_account(&rotated).unwrap().unwrap();
+        assert!(current.credential.is_none());
+        assert_eq!(current.owner_handle, profile.owner_handle);
+    }
+
+    #[test]
+    fn passkey_sign_in_pins_revision_counters_consumes_proof_and_fails_closed_after_lock() {
+        let (_dir, store, _, owner_handle) = provision_passkey();
+        let (race_one, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        let (race_two, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        let pinned = store.passkey_sign_in_account(race_one).unwrap().unwrap();
+        assert_eq!(pinned.owner_handle, owner_handle);
+        assert_eq!(pinned.credential.as_deref(), Some(STORED_PASSKEY));
+        let session = store
+            .commit_passkey_sign_in(race_one, UPDATED_PASSKEY)
+            .unwrap()
+            .unwrap();
+        assert!(store.authenticate(&session).unwrap());
+        assert!(store.passkey_sign_in_account(race_one).unwrap().is_none());
+        assert!(
+            store
+                .commit_passkey_sign_in(race_one, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.passkey_sign_in_account(race_two).unwrap().is_none());
+        assert!(
+            store
+                .commit_passkey_sign_in(race_two, STORED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+
+        let (bad, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        assert!(
+            store
+                .commit_passkey_sign_in(bad, &vec![b'X'; PASSKEY_CREDENTIAL_CAP + 1])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .commit_passkey_sign_in(bad, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        let (discarded, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        store.discard_passkey_challenge(discarded, None).unwrap();
+        assert!(
+            store
+                .commit_passkey_sign_in(discarded, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        let (expires, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        store
+            .connect()
+            .unwrap()
+            .execute("UPDATE owner_passkey_challenges SET expires=0", [])
+            .unwrap();
+        assert!(store.passkey_sign_in_account(expires).unwrap().is_none());
+        assert!(
+            store
+                .commit_passkey_sign_in(expires, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+
+        let (pending, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        for _ in 0..3 {
+            assert!(store.login("owner", "wrong").unwrap().is_none());
+        }
+        assert!(store.begin_passkey_sign_in().unwrap().is_none());
+        assert!(
+            store
+                .commit_passkey_sign_in(pending, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE owner SET enabled=1,failed_attempts=0 WHERE id=1",
+                [],
+            )
+            .unwrap();
+        assert!(
+            store
+                .commit_passkey_sign_in(pending, UPDATED_PASSKEY)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.authenticate(&session).unwrap());
+    }
+
+    #[test]
+    fn enrolled_totp_is_required_for_passkey_changes_but_verified_uv_can_sign_in() {
+        let (dir, store, bootstrap) = fixture();
+        let key = totp_key(dir.path(), "mfa.key", &"a1".repeat(32));
+        let before = store
+            .register(&bootstrap, CODE, "owner", PASSWORD)
+            .unwrap()
+            .unwrap();
+        store.begin_totp(&before, PASSWORD, &key).unwrap().unwrap();
+        let setup_code = pending_code(&store, &before, &key, epoch().unwrap() - 30);
+        let after = store
+            .confirm_totp(
+                &before,
+                PASSWORD,
+                MfaProof {
+                    key: &key,
+                    code: &setup_code,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .begin_passkey_enrollment(&after, PASSWORD, None)
+                .unwrap()
+                .is_none()
+        );
+        let fresh = active_code(&store, &key, 1);
+        let (nonce, _) = store
+            .begin_passkey_enrollment(
+                &after,
+                PASSWORD,
+                Some(MfaProof {
+                    key: &key,
+                    code: &fresh,
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .commit_passkey_enrollment(&after, nonce, STORED_PASSKEY)
+                .unwrap()
+                .is_some()
+        );
+        assert!(store.login("owner", PASSWORD).unwrap().is_none());
+        let (assertion, _) = store.begin_passkey_sign_in().unwrap().unwrap();
+        let session = store
+            .commit_passkey_sign_in(assertion, UPDATED_PASSKEY)
+            .unwrap()
+            .unwrap();
+        assert!(store.authenticate(&session).unwrap());
+        assert!(
+            store
+                .remove_passkey(&session, PASSWORD, None)
+                .unwrap()
+                .is_none()
+        );
+        let next = active_code(&store, &key, 1);
+        let no_passkey = store
+            .remove_passkey(
+                &session,
+                PASSWORD,
+                Some(MfaProof {
+                    key: &key,
+                    code: &next,
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .passkey_account(&no_passkey)
+                .unwrap()
+                .unwrap()
+                .credential,
+            None
+        );
+        assert!(store.totp_enabled().unwrap());
     }
 }

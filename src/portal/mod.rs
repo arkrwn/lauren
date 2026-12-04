@@ -7,6 +7,7 @@ mod jobs;
 mod knowledge;
 mod knowledge_models;
 mod models;
+mod owner_passkey;
 mod pairing;
 pub(crate) mod private_sql;
 mod provider_access;
@@ -88,9 +89,11 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     let mut file = None;
     let (mut access_socket, mut access_origin) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
-    let (mut owner_accounts, mut owner_bootstrap_key) = (None, None);
+    let mut owner_passkeys = false;
+    let (mut owner_accounts, mut owner_bootstrap_key, mut owner_totp_key) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--owner-passkeys") if !owner_passkeys => owner_passkeys = true,
             Some("--owner-accounts") if owner_accounts.is_none() => {
                 owner_accounts = Some(PathBuf::from(
                     args.next()
@@ -101,6 +104,12 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
                 owner_bootstrap_key = Some(PathBuf::from(
                     args.next()
                         .context("--owner-bootstrap-key needs a private file")?,
+                ));
+            }
+            Some("--owner-totp-key") if owner_totp_key.is_none() => {
+                owner_totp_key = Some(PathBuf::from(
+                    args.next()
+                        .context("--owner-totp-key needs a private file")?,
                 ));
             }
             Some("--cert") if cert.is_none() => {
@@ -153,6 +162,10 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             Ok::<_, anyhow::Error>((authority, origin))
         })
         .transpose()?;
+    ensure!(
+        !owner_passkeys || (owner_accounts.is_some() && cert.is_some() && key_file.is_some()),
+        "Owner passkeys require --owner-accounts and a TLS certificate for the exact origin (localhost in loopback mode)."
+    );
     let offer_setup = setup && file.is_none();
     let file = match file {
         Some(file) => file,
@@ -167,10 +180,10 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     };
     let file = settings_store::path(file).context("no settings directory; use lauren setup")?;
     ensure!(
-        owner_bootstrap_key.is_none() || owner_accounts.is_some(),
-        "--owner-bootstrap-key requires --owner-accounts"
+        (owner_bootstrap_key.is_none() && owner_totp_key.is_none()) || owner_accounts.is_some(),
+        "Owner keys require --owner-accounts"
     );
-    let accounts = if let Some(directory) = owner_accounts {
+    let mut accounts = if let Some(directory) = owner_accounts {
         let state = file
             .parent()
             .context("Settings directory unavailable.")?
@@ -190,9 +203,19 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             store.has_owner()? || bootstrap.is_some(),
             "Configure an owner bootstrap key for first enrollment."
         );
+        let totp_key = owner_totp_key
+            .as_deref()
+            .map(account_auth::TotpKey::from_file)
+            .transpose()?;
+        ensure!(
+            !store.totp_enabled()? || totp_key.is_some(),
+            "Active TOTP requires the original private --owner-totp-key."
+        );
         Some(Arc::new(PortalAccounts {
             store,
             bootstrap,
+            totp_key,
+            passkeys: None,
             kdf: Arc::new(Semaphore::new(2)),
         }))
     } else {
@@ -234,7 +257,12 @@ SHA-256: {}",
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
                 .await
                 .with_context(|| format!("cannot bind portal to 127.0.0.1:{port}"))?;
-            let authority = listener.local_addr()?.to_string();
+            let local = listener.local_addr()?;
+            let authority = if owner_passkeys {
+                format!("localhost:{}", local.port())
+            } else {
+                local.to_string()
+            };
             let origin = format!("https://{authority}");
             let random = SystemRandom::new();
             let token = zeroize::Zeroizing::new(crate::portal::token(&random)?);
@@ -249,6 +277,11 @@ SHA-256: {}",
                 Some(token),
             )
         };
+    if owner_passkeys {
+        Arc::get_mut(accounts.as_mut().context("Missing owner accounts.")?)
+            .context("Owner accounts already active.")?
+            .passkeys = Some(owner_passkey::OwnerPasskeys::new(&origin)?);
+    }
     let queued = jobs::Jobs::open(&file).await?;
     let app = Arc::new(App {
         path: file,
@@ -508,7 +541,22 @@ impl App {
                 | "/api/account/login"
                 | "/api/account/register"
                 | "/api/account/logout"
+                | "/api/account/password"
+                | "/api/account/totp/begin"
+                | "/api/account/totp/confirm"
+                | "/api/account/totp/disable"
+                | "/api/account/passkey/register/begin"
+                | "/api/account/passkey/register/finish"
+                | "/api/account/passkey/activate"
+                | "/api/account/passkey/login/begin"
+                | "/api/account/passkey/login/finish"
+                | "/api/account/passkey/remove"
         );
+        let passkey_route = route.starts_with("/api/account/passkey/");
+        let passkey_attempt = passkey_route
+            .then(|| named_cookie(req.headers(), PASSKEY_COOKIE))
+            .flatten()
+            .and_then(|token| hex32(&token));
         let session = match self.accounts {
             Some(_) => account_cookie(req.headers()).map(zeroize::Zeroizing::new),
             None => None,
@@ -547,6 +595,8 @@ impl App {
                 req.into_body(),
                 if voice_upload {
                     3_000_000
+                } else if passkey_route {
+                    65536
                 } else if account_route {
                     8192
                 } else {
@@ -567,6 +617,9 @@ impl App {
         };
         if account_route {
             return match &self.accounts {
+                Some(accounts) if passkey_route => {
+                    passkey_api(Arc::clone(accounts), &route, session, passkey_attempt, body).await
+                }
                 Some(accounts) => owner_api(Arc::clone(accounts), &route, session, body).await,
                 None => error(StatusCode::NOT_FOUND, "Owner accounts are not enabled."),
             };
@@ -731,17 +784,23 @@ impl App {
 struct PortalAccounts {
     store: account_auth::AccountStore,
     bootstrap: Option<account_auth::BootstrapKey>,
+    totp_key: Option<account_auth::TotpKey>,
+    passkeys: Option<owner_passkey::OwnerPasskeys>,
     kdf: Arc<Semaphore>,
 }
 
 const SESSION_COOKIE: &str = "__Host-LaurenSession";
+const PASSKEY_COOKIE: &str = "__Host-LaurenPasskeyAttempt";
 
 fn account_cookie(headers: &hyper::HeaderMap) -> Option<String> {
+    named_cookie(headers, SESSION_COOKIE)
+}
+fn named_cookie(headers: &hyper::HeaderMap, wanted: &str) -> Option<String> {
     let mut value = None;
     for header in headers.get_all("cookie").iter() {
         for pair in header.to_str().ok()?.split(';') {
             if let Some((name, token)) = pair.trim().split_once('=')
-                && name == SESSION_COOKIE
+                && name == wanted
             {
                 if value.is_some()
                     || token.len() != 64
@@ -765,6 +824,18 @@ struct OwnerCredentials {
     password: String,
     #[serde(default)]
     setup_code: String,
+    #[serde(default)]
+    code: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountChange {
+    current: String,
+    #[serde(default)]
+    new_password: String,
+    #[serde(default)]
+    code: String,
 }
 
 fn account_response(session: Option<&str>) -> Reply {
@@ -791,21 +862,36 @@ async fn owner_api(
 ) -> Reply {
     if route == "/api/account/status" {
         return match tokio::task::spawn_blocking(move || -> Result<_> {
-            let authenticated = match session {
-                Some(token) => accounts.store.authenticate(&token)?,
+            let authenticated = match session.as_ref() {
+                Some(token) => accounts.store.authenticate(token)?,
                 None => false,
             };
-            Ok((
-                authenticated,
-                accounts.bootstrap.is_some() && !accounts.store.has_owner()?,
-            ))
+            let mut info = json!({"authenticated":authenticated,
+                "registration_open": accounts.bootstrap.is_some() && !accounts.store.has_owner()?});
+            if accounts.passkeys.is_some() {
+                info["passkey_available"] = json!(true);
+                if let Some(token) = session.as_ref()
+                    && authenticated
+                {
+                    info["passkey_enabled"] = json!(
+                        accounts
+                            .store
+                            .passkey_account(token)?
+                            .is_some_and(|acct| acct.credential.is_some())
+                    );
+                }
+            }
+            if accounts.totp_key.is_some() {
+                info["totp_available"] = json!(true);
+                if authenticated {
+                    info["totp_enabled"] = json!(accounts.store.totp_enabled()?);
+                }
+            }
+            Ok(info)
         })
         .await
         {
-            Ok(Ok((authenticated, registration_open))) => data(
-                StatusCode::OK,
-                json!({"authenticated":authenticated,"registration_open":registration_open}),
-            ),
+            Ok(Ok(info)) => data(StatusCode::OK, info),
             _ => error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Owner sessions unavailable.",
@@ -822,12 +908,68 @@ async fn owner_api(
             _ => error(StatusCode::SERVICE_UNAVAILABLE, "Could not sign out."),
         };
     }
+    if matches!(
+        route,
+        "/api/account/password"
+            | "/api/account/totp/begin"
+            | "/api/account/totp/confirm"
+            | "/api/account/totp/disable"
+    ) {
+        let Some(session) = session else {
+            return data(
+                StatusCode::UNAUTHORIZED,
+                json!({"error":"Sign in to Lauren.","code":"owner_session_required"}),
+            );
+        };
+        let Ok(input) = serde_json::from_value::<AccountChange>(body) else {
+            return error(StatusCode::BAD_REQUEST, "Invalid account request.");
+        };
+        let current = zeroize::Zeroizing::new(input.current);
+        let new_password = zeroize::Zeroizing::new(input.new_password);
+        let code = zeroize::Zeroizing::new(input.code);
+        let Ok(permit) = Arc::clone(&accounts.kdf).try_acquire_owned() else {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Wait for the current account operation.",
+            );
+        };
+        let action = route.to_owned();
+        return match tokio::task::spawn_blocking(move || -> Result<_> {
+            let _permit = permit;
+            if !accounts.store.authenticate(&session)? { return Ok(None); }
+            let proof = accounts.totp_key.as_ref().map(|key| account_auth::MfaProof{key,code:&code});
+            match action.as_str() {
+                "/api/account/password" => Ok(accounts.store.change_password(&session,&current,&new_password,proof)?
+                    .map(|token| account_response(Some(&zeroize::Zeroizing::new(token))))),
+                "/api/account/totp/begin" => {
+                    let Some(key) = &accounts.totp_key else { return Ok(None); };
+                    Ok(accounts.store.begin_totp(&session,&current,key)?
+                        .map(|seed| data(StatusCode::OK,json!({"secret":seed.as_str(),"digits":6,"period":30,"algorithm":"SHA1"}))))
+                }
+                "/api/account/totp/confirm" | "/api/account/totp/disable" => {
+                    let Some(proof) = proof else { return Ok(None); };
+                    let token = if action.ends_with("/confirm") {
+                        accounts.store.confirm_totp(&session,&current,proof)?
+                    } else {
+                        accounts.store.disable_totp(&session,&current,proof)?
+                    };
+                    Ok(token.map(|token| account_response(Some(&zeroize::Zeroizing::new(token)))))
+                }
+                _ => unreachable!(),
+            }
+        }).await {
+            Ok(Ok(Some(reply))) => reply,
+            Ok(Ok(None)) => error(StatusCode::UNAUTHORIZED,"Account change rejected. Check the current password, authenticator code, and session."),
+            _ => error(StatusCode::SERVICE_UNAVAILABLE,"Owner account unavailable."),
+        };
+    }
     let register = route == "/api/account/register";
     let Ok(fields) = serde_json::from_value::<OwnerCredentials>(body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid account request.");
     };
     let password = zeroize::Zeroizing::new(fields.password);
     let setup = zeroize::Zeroizing::new(fields.setup_code);
+    let code = zeroize::Zeroizing::new(fields.code);
     let Ok(permit) = Arc::clone(&accounts.kdf).try_acquire_owned() else {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -836,15 +978,25 @@ async fn owner_api(
     };
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if register {
+        if register && code.is_empty() {
             let Some(key) = &accounts.bootstrap else {
                 return Ok(None);
             };
             accounts
                 .store
                 .register(key, &setup, &fields.username, &password)
-        } else if setup.is_empty() {
-            accounts.store.login(&fields.username, &password)
+        } else if !register && setup.is_empty() {
+            if let Some(key) = &accounts.totp_key {
+                accounts.store.login_with_totp(
+                    &fields.username,
+                    &password,
+                    Some(account_auth::MfaProof { key, code: &code }),
+                )
+            } else if code.is_empty() {
+                accounts.store.login(&fields.username, &password)
+            } else {
+                Ok(None)
+            }
         } else {
             Ok(None)
         }
@@ -864,5 +1016,211 @@ async fn owner_api(
             StatusCode::SERVICE_UNAVAILABLE,
             "Owner account unavailable.",
         ),
+    }
+}
+
+fn hex32(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut raw = [0; 32];
+    for (i, b) in raw.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(raw)
+}
+fn encoded_token(raw: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut value = String::with_capacity(64);
+    for b in raw {
+        let _ = write!(value, "{b:02x}");
+    }
+    value
+}
+fn passkey_cookie(response: &mut Reply, challenge: Option<&[u8; 32]>) {
+    let value = challenge.map(encoded_token).unwrap_or_default();
+    let age = if challenge.is_some() { 120 } else { 0 };
+    let header = format!(
+        "{PASSKEY_COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
+    );
+    response.headers_mut().append(
+        hyper::header::SET_COOKIE,
+        header.parse().expect("opaque attempt cookie"),
+    );
+}
+fn passkey_digest(raw: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, raw)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 length")
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyFinish {
+    attempt: String,
+    #[serde(default)]
+    enrollment: String,
+    credential: Value,
+}
+
+async fn passkey_api(
+    accounts: Arc<PortalAccounts>,
+    route: &str,
+    session: Option<zeroize::Zeroizing<String>>,
+    cookie: Option<[u8; 32]>,
+    body: Value,
+) -> Reply {
+    use owner_passkey::{Binding, StoredPasskey};
+    use webauthn_rs::prelude::Uuid;
+
+    if accounts.passkeys.is_none() {
+        return error(StatusCode::NOT_FOUND, "Passkeys are not configured.");
+    }
+    let route = route.to_owned();
+    let Ok(permit) = Arc::clone(&accounts.kdf).try_acquire_owned() else {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Wait for the current account operation.",
+        );
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<Reply> {
+        let _permit = permit;
+        let engine = accounts
+            .passkeys
+            .as_ref()
+            .context("Passkeys are unavailable.")?;
+        match route.as_str() {
+            "/api/account/passkey/login/begin" => {
+                let (challenge, _) = accounts
+                    .store
+                    .begin_passkey_sign_in()?
+                    .context("No passkey is available.")?;
+                let options = engine.start_sign_in(Binding::SignIn(passkey_digest(&challenge)))?;
+                let mut reply = data(StatusCode::OK, serde_json::to_value(options)?);
+                passkey_cookie(&mut reply, Some(&challenge));
+                Ok(reply)
+            }
+            "/api/account/passkey/login/finish" => {
+                let challenge = cookie.context("Passkey attempt expired.")?;
+                let command: PasskeyFinish = serde_json::from_value(body)?;
+                ensure!(command.enrollment.is_empty(), "Invalid sign-in request.");
+                let acct = accounts
+                    .store
+                    .passkey_sign_in_account(challenge)?
+                    .context("Passkey attempt expired.")?;
+                let owner = Uuid::from_bytes(acct.owner_handle);
+                let record: StoredPasskey =
+                    serde_json::from_slice(&acct.credential.context("No passkey.")?)?;
+                let verified = engine.finish_sign_in(
+                    &command.attempt,
+                    Binding::SignIn(passkey_digest(&challenge)),
+                    owner,
+                    &serde_json::from_value(command.credential)?,
+                    |id| Ok((id == record.credential_id()).then_some(record)),
+                )?;
+                let updated = serde_json::to_vec(&verified)?;
+                let token = zeroize::Zeroizing::new(
+                    accounts
+                        .store
+                        .commit_passkey_sign_in(challenge, &updated)?
+                        .context("Passkey attempt expired.")?,
+                );
+                let mut reply = account_response(Some(&token));
+                passkey_cookie(&mut reply, None);
+                Ok(reply)
+            }
+            _ => {
+                let session = session.context("Sign in first.")?;
+                ensure!(accounts.store.authenticate(&session)?, "Sign in first.");
+                let enrollment_binding = |nonce: &[u8; 32]| {
+                    let context = [session.as_bytes(), nonce.as_slice()].concat();
+                    Binding::Enrollment(passkey_digest(&context))
+                };
+                match route.as_str() {
+                    "/api/account/passkey/register/begin" | "/api/account/passkey/remove" => {
+                        let command: AccountChange = serde_json::from_value(body)?;
+                        let current = zeroize::Zeroizing::new(command.current);
+                        ensure!(command.new_password.is_empty(), "Invalid passkey request.");
+                        let code = zeroize::Zeroizing::new(command.code);
+                        let proof = accounts
+                            .totp_key
+                            .as_ref()
+                            .map(|key| account_auth::MfaProof { key, code: &code });
+                        if route.ends_with("/remove") {
+                            let token = zeroize::Zeroizing::new(
+                                accounts
+                                    .store
+                                    .remove_passkey(&session, &current, proof)?
+                                    .context("Passkey removal was rejected.")?,
+                            );
+                            return Ok(account_response(Some(&token)));
+                        }
+                        let (enrollment, acct) = accounts
+                            .store
+                            .begin_passkey_enrollment(&session, &current, proof)?
+                            .context("Re-authenticate to enroll the passkey.")?;
+                        let prior = acct
+                            .credential
+                            .as_deref()
+                            .map(serde_json::from_slice::<StoredPasskey>)
+                            .transpose()?
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        let options = engine.start_registration(
+                            enrollment_binding(&enrollment),
+                            Uuid::from_bytes(acct.owner_handle),
+                            "Lauren Owner",
+                            &prior,
+                        )?;
+                        let mut value = serde_json::to_value(options)?;
+                        value["enrollment"] = json!(encoded_token(&enrollment));
+                        Ok(data(StatusCode::OK, value))
+                    }
+                    "/api/account/passkey/register/finish" | "/api/account/passkey/activate" => {
+                        let command: PasskeyFinish = serde_json::from_value(body)?;
+                        let enrollment =
+                            hex32(&command.enrollment).context("Invalid passkey enrollment.")?;
+                        let binding = enrollment_binding(&enrollment);
+                        if route.ends_with("/finish") {
+                            let options = engine.finish_registration(
+                                &command.attempt,
+                                binding,
+                                &serde_json::from_value(command.credential)?,
+                            )?;
+                            let mut value = serde_json::to_value(options)?;
+                            value["enrollment"] = json!(encoded_token(&enrollment));
+                            return Ok(data(StatusCode::OK, value));
+                        }
+                        let verified = engine.finish_activation(
+                            &command.attempt,
+                            binding,
+                            &serde_json::from_value(command.credential)?,
+                        )?;
+                        let token = zeroize::Zeroizing::new(
+                            accounts
+                                .store
+                                .commit_passkey_enrollment(
+                                    &session,
+                                    enrollment,
+                                    &serde_json::to_vec(&verified)?,
+                                )?
+                                .context("Passkey enrollment expired.")?,
+                        );
+                        Ok(account_response(Some(&token)))
+                    }
+                    _ => anyhow::bail!("Unknown passkey route."),
+                }
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => error(
+            StatusCode::UNAUTHORIZED,
+            "Passkey request did not complete. Start again or use your password.",
+        ),
+        Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "Passkeys are unavailable."),
     }
 }
