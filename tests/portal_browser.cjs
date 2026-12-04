@@ -152,6 +152,15 @@ async function main() {
   assert(await startSetup.evaluate(element => element === document.activeElement));
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
   assert.equal(await page.locator('#sections [aria-current="page"]').innerText(),"Overview");
+  const shell = await page.evaluate(() => {
+    const brand = document.querySelector(".sidebar .brand").getBoundingClientRect();
+    const top = document.querySelector(".topbar").getBoundingClientRect();
+    const border = (sel,side) => getComputedStyle(document.querySelector(sel))["border"+side+"Width"];
+    return {aligned:Math.abs((brand.top+brand.bottom)-(top.top+top.bottom)) < 2,
+       lines:[border(".sidebar","Right"),border(".topbar","Bottom"),border(".profile-area","Top"),border(".profile-area","Bottom")]};
+  });
+  assert(shell.aligned,"brand and breadcrumb share a vertical center");
+  assert.deepEqual(shell.lines,["0px","0px","0px","0px"],"shell uses surface tones rather than divider lines");
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true});
   await page.getByText("+ New profile",{exact:true}).click();
@@ -238,6 +247,43 @@ async function main() {
   assert.equal(await page.locator("#reference-list li").count(),1);
   await waitText(page.locator("#reference-list"),"Fixture pager 0");
   await page.getByRole("button",{name:"Chat",exact:true}).click();
+  assert.equal(await page.locator("#conversation").evaluate(el=>el.tagName),"UL","sessions are a vertical list, not a dropdown");
+  const chatOptions = page.locator("#chat-options");
+  const contextOption = page.getByLabel("Include matching manual local references in this turn");
+  assert.equal(await contextOption.isVisible(),false);
+  await chatOptions.locator("summary").first().click();
+  assert(await contextOption.isVisible());
+  assert(await page.getByLabel("Search indexed knowledge for this turn").isVisible());
+  await chatOptions.getByRole("button",{name:"Commands",exact:true}).click();
+  assert(await chatOptions.getByText("Local commands",{exact:true}).isVisible());
+  await chatOptions.locator("summary").first().click();
+  const currentChat = () => page.locator("#conversation").getAttribute("data-thread");
+  const showSidebar = async () => {
+    const toggle = page.locator("#chat-sidebar-toggle");
+    if (await toggle.isVisible() && await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  };
+  const assertStickyComposer = async () => {
+    const geometry = await page.evaluate(() => {
+      const list=document.querySelector("#chat-lines"), transcript=document.querySelector("#chat-transcript");
+      const reply=document.createElement("li"); reply.style.height="2000px"; reply.textContent="Long fixture transcript";
+      list.append(reply);
+      const initial = document.querySelector("#chat-send").getBoundingClientRect();
+      transcript.scrollTop=transcript.scrollHeight;
+      const final = document.querySelector("#chat-send").getBoundingClientRect();
+      const result={bottom:final.bottom,viewport:innerHeight,same:Math.abs(initial.top-final.top)<1,scrolled:transcript.scrollTop>0};
+      reply.remove(); transcript.scrollTop=0;
+      return result;
+    });
+    assert(geometry.scrolled && geometry.same && geometry.bottom <= geometry.viewport,"long replies must scroll independently with composer in view");
+  };
+  await assertStickyComposer();
+  await page.evaluate(() => { window.realBots=botProfiles; botProfiles=[...botProfiles,...Array.from({length:8},(_,i)=>({name:"fixture-bot-"+i}))]; renderChatBots(); });
+  assert.equal(await page.locator("#chat-bots button").count(),3);
+  await page.getByRole("button",{name:"More (7)",exact:true}).click();
+  assert.equal(await page.locator("#chat-bots button").count(),10);
+  await page.getByRole("button",{name:"Less",exact:true}).click();
+  assert.equal(await page.locator("#chat-bots button").count(),3);
+  await page.evaluate(() => { botProfiles=window.realBots; delete window.realBots; renderChatBots(); });
   await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
   await page.getByLabel("Message", {exact:true}).fill("browser test message");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -426,6 +472,13 @@ async function main() {
   for (const name of ["Overview","Chat","Memory & knowledge","Channels","Gateway"]) {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
+    if (name === "Chat") {
+      await assertStickyComposer();
+      await showSidebar();
+      assert(await page.locator("#conversation").isVisible());
+      await page.locator("#chat-sidebar-toggle").click();
+      assert.equal(await page.locator("#conversation").isVisible(),false);
+    }
   }
   await page.locator("#mobile-menu").click();
   await page.locator('#sections [data-panel="chat"]').focus();
@@ -483,10 +536,10 @@ async function main() {
   await waitText(page.locator("#chat-status"),"51 input · 12 output");
   await waitText(page.locator("#chat-status"),"Not a billing total.");
 
-  const beforeEdit = chatCalls, originalThread = await page.locator("#conversation").inputValue();
+  const beforeEdit = chatCalls, originalThread = await currentChat();
   const latestPrompt = page.locator('#chat-lines li[data-role="You"]').last();
   await latestPrompt.getByRole("button",{name:"Edit in new chat",exact:true}).click({timeout:4000});
-  assert.notEqual(await page.locator("#conversation").inputValue(),originalThread);
+  assert.notEqual(await currentChat(),originalThread);
   assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Browser streaming proof");
   assert.equal(chatCalls,beforeEdit,"Opening an edit must not send a model request");
   await page.getByLabel("Message",{exact:true}).fill("Fixture edited prompt");
@@ -496,6 +549,7 @@ async function main() {
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
   assert.equal(chatCalls,beforeEdit+1);
   assert(!(await page.locator("#chat-lines").innerText()).includes("Browser streaming proof"));
+  await chatOptions.locator("summary").first().click();
   await page.getByRole("button",{name:"Lock provider key",exact:true}).click();
   await page.getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -504,14 +558,16 @@ async function main() {
   assert.equal(chatCalls,beforeEdit+1,"a vault rejection must not contact the provider");
   assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-browser-passphrase")),false);
   page.once("dialog", dialog=>dialog.accept());
+  await showSidebar();
   await page.getByRole("button",{name:"Delete chat",exact:true}).click();
-  assert.equal(await page.locator("#conversation").inputValue(),originalThread);
+  assert.equal(await currentChat(),originalThread);
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
 
 
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check({timeout:3000});
   await page.reload();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
+  await showSidebar();
   const archivePassword = "fixture separate archive password";
   const archive = page.locator("#chat-archive");
   await archive.getByText("Encrypted chat archive",{exact:true}).click({timeout:3000});
@@ -540,6 +596,7 @@ async function main() {
   await archive.getByLabel("Archive passphrase").fill("profile switch clears this");
   await page.locator("#chat-bots").getByRole("button",{name:otherArchiveProfile,exact:true}).click();
   await waitText(page.locator("#title"),otherArchiveProfile);
+  await showSidebar();
   assert.equal(await archive.getByLabel("Archive passphrase").inputValue(),"");
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
   await archive.getByLabel("Encrypted backup file").setInputFiles(downloadedPath);
@@ -550,10 +607,12 @@ async function main() {
 
   await page.locator("#chat-bots").getByRole("button",{name:archiveProfile,exact:true}).click();
   await waitText(page.locator("#title"),archiveProfile);
+  await showSidebar();
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isEnabled());
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).uncheck();
   await page.reload();
-  await page.locator("#conversation option").first().waitFor({state:"attached"});
+  await page.locator("#conversation button").first().waitFor({state:"attached"});
+  await showSidebar();
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await archive.getByText("Encrypted chat archive",{exact:true}).click();
   await archive.getByLabel("Archive passphrase").fill("fixture incorrect passphrase");
@@ -609,21 +668,24 @@ async function main() {
   assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith("laurenArchiveV1:")).length),0);
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check();
   const conversations = page.locator("#conversation");
-  const originalConversation = await conversations.inputValue();
+  const originalConversation = await currentChat();
   await page.getByRole("button",{name:"New chat",exact:true}).click();
-  const newConversation = await conversations.inputValue();
-  await conversations.selectOption(originalConversation);
+  const newConversation = await currentChat();
+  await showSidebar();
+  await conversations.locator("button[data-thread-id=\""+originalConversation+"\"]").click();
+  await showSidebar();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
   const deleteConversation = page.getByRole("button",{name:"Delete chat",exact:true});
   page.once("dialog", dialog => dialog.dismiss());
   await deleteConversation.click({timeout:3000});
-  assert.equal(await conversations.inputValue(),originalConversation);
+  assert.equal(await currentChat(),originalConversation);
   page.once("dialog", dialog => dialog.accept());
   await deleteConversation.click();
-  assert.equal(await conversations.inputValue(),newConversation);
+  assert.equal(await currentChat(),newConversation);
   await page.reload();
-  await conversations.locator("option").first().waitFor({state:"attached"});
-  assert.deepEqual(await conversations.locator("option").evaluateAll(options=>options.map(option=>option.value)),[newConversation]);
+  await conversations.locator("button").first().waitFor({state:"attached"});
+  await showSidebar();
+  assert.deepEqual(await conversations.locator("button").evaluateAll(buttons=>buttons.map(button=>button.dataset.threadId)),[newConversation]);
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).uncheck();
   await page.reload();
