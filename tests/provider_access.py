@@ -13,6 +13,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 
 binary = str(Path(sys.argv[1]).resolve())
 passphrase = "local synthetic provider passphrase"
@@ -42,6 +43,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     secrets = root / "private"
     secrets.mkdir(mode=0o700)
     unlock = secrets / "chat-vault.unlock"
+    task_unlock = secrets / "task-vault.unlock"
     vault_env = {k: v for k, v in os.environ.items() if not k.startswith("LAUREN_")}
     vault_env.update(LAUREN_HOME=str(state), LAUREN_PORTAL_UNLOCK_DIR=str(secrets), NO_PROXY="127.0.0.1")
 
@@ -100,13 +102,32 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         assert unlock.stat().st_mode & 0o777 == 0o600
         assert not (state / "chat-vault.unlock").exists()
         assert call("chat", bind(call, prompt="Fixture draft"))["reply"] == "Fixture reply"
+        task = bind(call, mode="worker", prompt="Manual task fixture")
+        call("chat/jobs/start", task, code=400)
+        assert len(calls) == 1, "Chat-only consent cannot start an isolated Task"
+        call("credentials", bind(call, passphrase="synthetic incorrect", task_unlock="remember"), code=400)
+        assert not task_unlock.exists()
+        allowed = call("credentials", bind(call, passphrase=passphrase, task_unlock="remember"))
+        assert allowed["task_unlock_remembered"] and allowed["chat_unlock_remembered"]
+        assert task_unlock.stat().st_mode & 0o777 == 0o600
+        run = call("chat/jobs/start", task)
+        for _ in range(100):
+            record = next(item for item in call("chat/jobs", name)["jobs"] if item["id"] == run["id"])
+            if record["state"] != "running":
+                break
+            time.sleep(.05)
+        assert record["state"] == "complete" and record["reply"] == "Fixture reply"
+        call("chat/jobs/schedule", bind(call, prompt="No scheduled consent", run_at=int(time.time())+30), code=400)
+        assert not call("credentials", bind(call, passphrase=passphrase, task_unlock="forget"))["task_unlock_remembered"]
+        assert not task_unlock.exists()
+        call("chat/jobs/start", task, code=400)
     with portal() as call:
         assert call("profile", name)["provider_unlock"] == "server"
         assert call("chat", bind(call, prompt="After local restart"))["reply"] == "Fixture reply"
         assert not call("credentials", bind(call, passphrase=passphrase, chat_unlock="forget"))["chat_unlock_remembered"]
         assert not unlock.exists()
         call("chat", bind(call, prompt="Should not be sent"), code=400)
-        assert len(calls) == 2
+        assert len(calls) == 3
     fixture.shutdown()
     worker.join(timeout=2)
-print("Verified opt-in server unlock, no provider call on denied access, restart, and explicit revocation.")
+print("Verified opt-in server unlock, no provider call on denied access, restart, explicit revocation, and independent manual Task permission.")

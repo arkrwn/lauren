@@ -699,3 +699,29 @@ body[data-workspace-view="chat"] .page-heading{
 @media(max-height:420px) and (min-width:761px){
   #sections .nav-group button{min-height:38px}
 }
+
+/* Readable conversation titles in a fixed sidebar; lower sections can scroll vertically. */
+#conversation{grid-template-columns:minmax(0,1fr)}
+#conversation li{min-width:0}
+#conversation button{display:block;max-width:100%}
+.dashboard-usage .snapshot strong{font-variant-numeric:tabular-nums}
+.dashboard-usage .snapshot small{line-height:1.35}
+.task-tabs{margin:0 0 14px}
+#job-feedback:empty{display:none}
+#job-feedback{color:var(--muted);margin:.45rem 0 0;overflow-wrap:anywhere}
+#job-feedback.error{color:var(--danger)}
+
+:root[data-owner-accounts="true"] body:not([data-account-ready="true"]) :is(.shell,.skip-link){display:none}
+.owner-entry{min-height:100dvh;display:grid;place-items:center;padding:24px}
+.owner-card{width:min(100%,430px);padding:clamp(20px,5vw,36px);background:var(--surface);border-radius:24px;box-shadow:var(--shadow)}
+.owner-card .brand-mark{margin-bottom:16px}
+.owner-card form{margin-top:18px}
+.owner-card input{width:100%}
+.owner-card form button{width:100%;margin-top:7px}
+#owner-status{color:var(--danger);overflow-wrap:anywhere}
+#owner-status:empty{display:none}
+#owner-mode,#owner-logout{margin-top:10px}
+.usage-trend{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:4px;max-width:220px;margin-top:8px}
+.usage-trend meter{width:100%;height:8px;accent-color:var(--accent)}
+.usage-trend meter::-webkit-meter-bar{background:var(--raised);border:0}
+.usage-trend meter::-webkit-meter-optimum-value{background:var(--accent)}

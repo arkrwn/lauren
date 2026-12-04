@@ -83,6 +83,7 @@ $("appearance-reset").onclick = () => {
   saveAppearance(defaultAppearance,"Default appearance restored.");
 };
 const accessProxy = document.documentElement.dataset.accessProxy === "true";
+const ownerAccounts = document.documentElement.dataset.ownerAccounts === "true";
 const fragment = location.hash.slice(1);
 const freshToken = /^[a-f0-9]{64}$/.test(fragment) ? fragment : null;
 let token = accessProxy ? null : freshToken;
@@ -101,12 +102,10 @@ const pages = {
   overview:["Workspace","Overview","Model, Vault, and channel status."],
   chat:["Workspace","Chat","Open a conversation."],
   tasks:["Workspace","Tasks","Work in progress and scheduled runs."],
-  prepared:["Workspace","Prepared","Drafts ready for review."],
   memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
   model:["Settings","Model","Provider, model, and fallbacks."],
   persona:["Settings","Persona","Control the identity and behavior files for this profile."],
   vault:["Settings","Vault","Save encrypted provider and messaging credentials."],
-  apps:["Settings","Apps","See which messaging, speech, and tools this profile is configured to use."],
   channels:["Settings","Channels","Messaging platforms and allowlists."],
   voice:["Settings","Voice","Connect a speech service for optional Live Mode."],
   webhook:["Settings","Webhook","Manage signed agent messages for this profile."],
@@ -116,7 +115,7 @@ const pages = {
 };
 const settingsGroups = {
   model:"configurations",persona:"configurations",vault:"configurations",memory:"configurations",
-  channels:"operations",apps:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",
+  channels:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",
   appearance:"appearance"
 };
 const settingsLabels = {configurations:"Configurations",operations:"Operations",appearance:"Appearance"};
@@ -139,13 +138,15 @@ function showSettingsNav(view) {
 function routeFromHash() {
   const value = location.hash.slice(1);
   if (value === "settings") return "model";
+  if (value === "apps") return "channels";
+  if (value === "prepared" || value === "task-drafts") return "tasks";
   return Object.hasOwn(pages,value) ? value : "overview";
 }
 let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
-let providerUnlockMode = "ready", providerCanRemember = false, providerRemembered = false;
+let providerUnlockMode = "ready", providerCanRemember = false, providerRemembered = false, tasksRemembered = false;
 let telegramManager = false, telegramLinked = "", telegramSavedEnabled = false, telegramOwner = null;
 let telegramFlow = null, telegramTimer = null;
 const chats = new Map();
@@ -153,6 +154,7 @@ const chats = new Map();
 const chatUnlocks = new Map();
 let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
+let taskView = ["#prepared","#task-drafts"].includes(location.hash) ? "drafts" : "runs", overviewEpoch = 0, lastTaskLaunch = null;
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
@@ -168,6 +170,7 @@ async function api(route, body = {}, signal) {
   }
   const data = await response.json();
   if (!response.ok) {
+    if (ownerAccounts && data.code === "owner_session_required") goToOwnerLogin();
     const error = Error(data.error || "Settings request failed.");
     error.status = response.status;
     throw error;
@@ -181,7 +184,11 @@ async function streamChat(body, update, signal, reportUsage) {
     headers:portalHeaders(),
     body:JSON.stringify(body)
   });
-  if (!response.ok) throw Error((await response.json()).error || "Chat request failed.");
+  if (!response.ok) {
+    const failure = await response.json();
+    if (ownerAccounts && failure.code === "owner_session_required") goToOwnerLogin();
+    throw Error(failure.error || "Chat request failed.");
+  }
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffered = "", text = "", done = false, usage = null;
   try {
@@ -218,7 +225,6 @@ function stopPreview() {
 }
 function showPanel(view) {
   if (view !== "channels") stopPreview();
-  if (view !== "model") $("catalog-pass").value = "";
   panel = view;
   document.body.dataset.workspaceView = view;
   if (view !== "chat") {
@@ -229,7 +235,7 @@ function showPanel(view) {
     handoffEpoch++;
   }
   if (view !== "tasks") {
-    $("job-form").elements.passphrase.value = "";
+    preparedEpoch++;
     clearTimeout(taskTimer);
     taskEpoch++;
   }
@@ -258,6 +264,7 @@ function showPanel(view) {
   }
   $("save").hidden = !["model","persona","channels","advanced"].includes(view);
   $("provider-section").hidden = view !== "model";
+  $("model-setup").hidden = view !== "model";
   renderPairing();
   if (view === "memory" && selected) {
     refreshReferences();
@@ -268,8 +275,8 @@ function showPanel(view) {
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
   if (view === "webhook" && selected) void webhookAction("status");
-  if (view === "tasks" && selected) refreshTasks();
-  if (view === "prepared" && selected) refreshPrepared();
+  if (view === "overview" && selected) refreshOverview();
+  if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "chat" && selected) {
     if (!$("activity-panel").hidden) refreshHandoffs();
     else {
@@ -309,6 +316,10 @@ async function list(preferred) {
   let recent;
   try { recent = sessionStorage.getItem("laurenActiveV1:" + historyScope); } catch {}
   await openProfile(preferred || result.profiles.find(bot=>bot.name===recent)?.name || result.profiles[0].name);
+  if (result.offer_setup && selected === "personal") {
+    $("get-started").hidden = false;
+    $("overview-setup").hidden = false;
+  }
   if (!preferred && result.offer_setup && panel==="overview") {
     try {
       if (sessionStorage.getItem("laurenSetupSeen:"+historyScope)!=="yes") {
@@ -324,8 +335,6 @@ async function openProfile(name) {
   const result = await api("profile", {name});
   if (request !== profileRequest) return;
   if (selected !== name) {
-    $("app-filter").value = "";
-    $("app-inventory").replaceChildren();
     $("references-form").reset();
     $("reference-key").hidden = true;
     $("reference-list").replaceChildren();
@@ -350,6 +359,8 @@ async function openProfile(name) {
     $("recurring-create").open = false;
     $("recurring-status").textContent = "";
     $("job-target").hidden = true;
+    setTaskFeedback("");
+    lastTaskLaunch = null;
   }
   if (selected !== name) {
     telegramFlow = null;
@@ -361,6 +372,7 @@ async function openProfile(name) {
   providerUnlockMode = result.provider_unlock || (activeVault ? "manual" : "ready");
   providerCanRemember = Boolean(result.chat_unlock_can_remember);
   providerRemembered = Boolean(result.chat_unlock_remembered);
+  tasksRemembered = Boolean(result.task_unlock_remembered);
   telegramManager = result.telegram_manager === true;
   telegramLinked = result.telegram_link?.username || "";
   telegramOwner = result.telegram_link?.owner_user ?? null;
@@ -369,7 +381,6 @@ async function openProfile(name) {
   providerKeyMissing = result.provider_key_missing;
   refreshChatUnlock();
   $("gateway-unlock").hidden = !activeVault;
-  $("job-unlock").hidden = !activeVault;
   $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
   $("chat-route").title = $("chat-route").textContent;
   const summary = botProfiles.find(bot => bot.name === name);
@@ -404,8 +415,7 @@ async function openProfile(name) {
   revision = result.revision;
   providers = result.providers;
   loadedProvider = result.settings.provider;
-  $("catalog-pass").value = "";
-  $("catalog-vault").hidden = !result.vault || !result.settings.key_ref;
+  $("catalog-open-vault").hidden = true;
   $("catalog-model-label").hidden = true;
   $("catalog-model").replaceChildren();
   $("catalog-status").textContent = "";
@@ -444,45 +454,58 @@ async function openProfile(name) {
   profile.hidden = false;
   $("chat-form").elements.prompt.value = currentThread(name).draft || "";
   window.laurenVoice?.configure(result.speech);
-  loadApps(result);
+  const needsSetup = !result.settings.model || providerKeyMissing;
+  $("overview-setup").hidden = !needsSetup;
+  $("get-started").hidden = !needsSetup;
+  $("overview-insight").textContent = needsSetup ? "Connect a model to start using this profile."
+    : providerUnlockMode === "manual" && !chatUnlocks.has(name) ? "Model configured. Enable provider access in Vault to run it."
+    : "Your model and recent activity at a glance.";
   dirty = false;
   updateDirty();
   updateProviderNote();
   showPanel(panel);
   status("");
 }
-let installedApps = [];
-function loadApps(profileState) {
-  const settings = profileState.settings;
-  installedApps = [
-    ["Telegram","Chat",settings.telegram ? "Configured" : "Not configured","channels","telegram"],
-    ["Slack","Chat",settings.slack ? "Configured" : "Not configured","channels","slack"],
-    ["WhatsApp","Chat",settings.whatsapp ? "Configured" : "Not configured","channels","whatsapp"],
-    ["Live Mode","Speech",profileState.speech ? "Configured" : "Not configured","voice"],
-    ["MCP","Tools",profileState.mcp.length + " registered","advanced"],
-    ["Skills","Tools",profileState.skill_library.filter(item=>item.enabled).length + " enabled","advanced"]
-  ];
-  renderApps();
-}
-function renderApps() {
-  const filter = $("app-filter").value.trim().toLowerCase();
-  const list = $("app-inventory");
-  list.replaceChildren();
-  const visible = installedApps.filter(app=>app.slice(0,3).join(" ").toLowerCase().includes(filter));
-  for (const [name,type,state,view,platform] of visible) {
-    appendRecord(list,name,type + " · " + state);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Open " + name + " settings";
-    button.onclick = () => {
-      navigate(view);
-      if (platform) showPlatform(platform);
-    };
-    list.lastElementChild.append(button);
+async function refreshOverview() {
+  const name = selected, epoch = ++overviewEpoch;
+  $("overview-replies").textContent = $("overview-tokens").textContent = "—";
+  $("overview-threads").textContent = "This profile · last 7 days (UTC)";
+  $("overview-token-detail").textContent = "Provider-reported · not billing";
+  $("overview-trend").replaceChildren();
+  void api("usage",{name}).then(stats=>{
+    if (epoch !== overviewEpoch || name !== selected || panel !== "overview") return;
+    $("overview-replies").textContent = stats.chat.toLocaleString();
+    const days = stats.chat_days;
+    const recent = days.slice(-3).reduce((a,b)=>a+b,0);
+    for (const [index,value] of days.entries()) {
+      const meter = document.createElement("meter");
+      meter.min = 0;
+      meter.max = Math.max(1,...days);
+      meter.value = value;
+      meter.setAttribute("aria-label", (index === 6 ? "Today" : (6-index) + " days ago") + ": " + value + " replies");
+      meter.title = meter.getAttribute("aria-label");
+      $("overview-trend").append(meter);
+    }
+    $("overview-threads").textContent = recent + " replies in the last 3 days · 7-day view";
+    if (stats.input_reports || stats.output_reports) {
+      $("overview-tokens").textContent = (stats.input + stats.output).toLocaleString();
+      $("overview-token-detail").textContent = stats.input.toLocaleString() + " in · " + stats.output.toLocaleString() + " out · not billing";
+    } else $("overview-token-detail").textContent = "No provider totals reported · last 7 days";
+  }).catch(()=>{
+    if (epoch === overviewEpoch && name === selected && panel === "overview") $("overview-threads").textContent = "Usage unavailable.";
+  });
+  $("overview-task-count").textContent = "—";
+  $("overview-task-detail").textContent = "Current portal run";
+  try {
+    const {jobs} = await api("chat/jobs",{name});
+    if (epoch !== overviewEpoch || name !== selected || panel !== "overview") return;
+    const count = state=>jobs.filter(job=>job.state===state).length;
+    $("overview-task-count").textContent = String(count("complete")) + " complete";
+    $("overview-task-detail").textContent = count("running") + " running · " + count("scheduled") + " scheduled · " + count("failed") + " failed · recent tasks";
+  } catch {
+    if (epoch === overviewEpoch && name === selected && panel === "overview") $("overview-task-detail").textContent = "Task activity unavailable";
   }
-  $("apps-summary").textContent = visible.length ? visible.length + " apps and tools." : "No apps match this filter.";
 }
-$("app-filter").oninput = renderApps;
 function action(form, handler) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -496,8 +519,9 @@ function action(form, handler) {
 }
 function navigate(view, updateUrl = true, preserveFocus = false) {
   if (view === "settings") view = settingsGroups[panel] ? panel : "model";
+  if (view === "tasks" && updateUrl) taskView = "runs";
   if (!selected || !Object.hasOwn(pages,view)) return;
-  if (updateUrl && view !== panel) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
+  if (updateUrl && (view !== panel || (view === "tasks" && location.hash !== "#tasks"))) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
   showPanel(view);
   scheduleTelegram(telegramFlow);
   if (!preserveFocus) $("main").focus({preventScroll:true});
@@ -535,7 +559,10 @@ document.querySelector(".skip-link").onclick = event => {
   event.preventDefault();
   $("main").focus();
 };
-window.addEventListener("popstate", () => navigate(routeFromHash(),false));
+window.addEventListener("popstate", () => {
+  taskView = location.hash === "#prepared" || location.hash === "#task-drafts" ? "drafts" : "runs";
+  navigate(routeFromHash(),false);
+});
 function showPlatform(name) {
   platform = name;
   for (const button of $("channel-tabs").querySelectorAll("button")) {
@@ -664,7 +691,7 @@ function setupSelectProvider() {
   setupFields.secret.value = "";
   setupCredentialFields();
 }
-$("get-started").onclick = () => {
+function openSetupWizard() {
   if (!selected || setupBusy) return;
   if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
   setup.reset();
@@ -683,7 +710,9 @@ $("get-started").onclick = () => {
   $("get-started").focus();
   wizard.showModal();
   setupStage(false);
-};
+}
+$("get-started").onclick = openSetupWizard;
+$("model-setup").onclick = openSetupWizard;
 $("setup-next").onclick = () => setupStage(true);
 $("setup-back").onclick = () => setupStage(false);
 $("setup-close").onclick = () => wizard.close();
@@ -774,16 +803,39 @@ function renderProviderAccess() {
   $("chat-remember-row").hidden = !providerCanRemember;
   $("chat-remember-note").hidden = !providerCanRemember;
   $("chat-access-forget").hidden = !providerCanRemember || !providerRemembered;
+  $("task-remember-row").hidden = !providerCanRemember;
+  $("task-remember-note").hidden = !providerCanRemember;
+  $("task-access-forget").hidden = !providerCanRemember || !tasksRemembered;
 }
-async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock) {
+async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock, taskUnlock) {
   const name = selected, current = revision;
   $("credential-rows").replaceChildren();
   try {
-    const result = await api("credentials",{name,revision:current,passphrase,chat_unlock:chatUnlock});
+    const result = await api("credentials",{name,revision:current,passphrase,chat_unlock:chatUnlock,task_unlock:taskUnlock});
     if (name !== selected || current !== revision || panel !== "vault") return;
     for (const entry of result.entries) {
       const label = {saved:"Saved in vault",locked:"Locked",missing:"Not set",environment:"Set in environment"}[entry.status];
-      addRow($("credential-rows"),[entry.reference,label,["saved","environment"].includes(entry.status) ? "••••••••" : "—"]);
+      const rows = $("credential-rows");
+      addRow(rows,[entry.reference,label,entry.masked_preview ?? "••••••••",""]);
+      if (entry.editable && entry.kind) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = entry.status === "missing" ? "Add" : "Edit";
+        button.setAttribute("aria-label",button.textContent + " " + entry.reference);
+        button.onclick = () => {
+          const form = $("secret");
+          form.reset();
+          if (![...form.elements.kind.options].some(option=>option.value===entry.kind)) {
+            const option = new Option(entry.reference,entry.kind);
+            option.dataset.credentialEdit = "true";
+            form.elements.kind.add(option);
+          }
+          form.elements.kind.value = entry.kind;
+          form.elements.secret.focus();
+          form.scrollIntoView({block:"nearest"});
+        };
+        rows.lastElementChild.lastElementChild.append(button);
+      }
     }
     report.textContent = result.locked ? "Vault locked." : result.entries.length
       ? "Credential presence checked." : "No saved credential references.";
@@ -801,12 +853,24 @@ action($("credential-check"), async () => {
 action($("chat-access-form"), async event => {
   const fields = $("chat-access-form").elements;
   const name = selected, current = revision, pass = fields.passphrase.value;
-  const change = event.submitter?.id === "chat-access-forget" ? "forget"
-    : providerCanRemember && fields.remember.checked ? "remember" : undefined;
+  const action = event.submitter?.id;
+  const change = action === "chat-access-forget" ? "forget"
+    : action !== "task-access-forget" && providerCanRemember && fields.remember.checked ? "remember" : undefined;
+  const taskChange = action === "task-access-forget" ? "forget"
+    : action !== "chat-access-forget" && providerCanRemember && fields.task_remember.checked ? "remember" : undefined;
   fields.passphrase.value = "";
   if (!pass || !activeVault) return;
-  const result = await loadCredentials(pass,$("chat-access-status"),change);
+  // Apply separately; each write is deliberately scoped to its labeled opt-in.
+  let result = await loadCredentials(pass,$("chat-access-status"),change);
   if (!result || result.locked || selected !== name || current !== revision || panel !== "vault") return;
+  if (taskChange) {
+    result = await loadCredentials(pass,$("chat-access-status"),undefined,taskChange);
+    if (!result || result.locked || selected !== name || current !== revision || panel !== "vault") return;
+    tasksRemembered = Boolean(result.task_unlock_remembered);
+    fields.task_remember.checked = false;
+    renderProviderAccess();
+    if (!change) { $("chat-access-status").textContent = tasksRemembered ? "Run Task can now use saved model keys." : "Automatic Task access disabled."; return; }
+  }
   if (change) {
     providerRemembered = Boolean(result.chat_unlock_remembered);
     providerUnlockMode = providerRemembered ? "server" : "manual";
@@ -993,8 +1057,8 @@ $("fallback-save").onclick = async () => {
 $("load-models").onclick = async () => {
   const name = selected, loaded = revision;
   const button = $("load-models"), message = $("catalog-status");
-  const passphrase = $("catalog-pass").value;
-  $("catalog-pass").value = "";
+  const passphrase = chatUnlocks.get(name) || "";
+  $("catalog-open-vault").hidden = true;
   if (profile.elements.provider.value !== loadedProvider) {
     message.textContent = "Save the new provider and reference before loading models.";
     return;
@@ -1018,7 +1082,10 @@ $("load-models").onclick = async () => {
     $("catalog-model-label").hidden = false;
     message.textContent = result.models.length + " models available.";
   } catch(error) {
-    if (name === selected && loaded === revision) message.textContent = error.message;
+    if (name === selected && loaded === revision) {
+      message.textContent = error.message;
+      $("catalog-open-vault").hidden = !/vault/i.test(error.message);
+    }
   } finally {
     button.disabled = false;
   }
@@ -1621,7 +1688,7 @@ $("activity-tab").onclick = () => chatView(true);
 async function refreshTasks() {
   clearTimeout(taskTimer);
   const epoch = ++taskEpoch, name = selected, list = $("job-list"), status = $("job-status");
-  const isCurrent = () => panel === "tasks" && epoch === taskEpoch && name === selected;
+  const isCurrent = () => panel === "tasks" && taskView === "runs" && epoch === taskEpoch && name === selected;
   if (list.dataset.profile !== name) {
     list.dataset.profile = name;
     list.replaceChildren();
@@ -1677,6 +1744,16 @@ async function refreshTasks() {
         }
       }
     }
+    if (lastTaskLaunch?.name === name) {
+      const latest = jobs.find(job=>job.id === lastTaskLaunch.id);
+      if (latest?.state === "failed") {
+        setTaskFeedback("Task #" + latest.id + " failed. " + (latest.error || "Check the task result."),true,Boolean(latest.error?.includes("Vault")));
+        lastTaskLaunch = null;
+      } else if (latest && ["complete","cancelled"].includes(latest.state)) {
+        setTaskFeedback("Task #" + latest.id + " " + latest.state + ". See Recent tasks.");
+        lastTaskLaunch = null;
+      }
+    }
     if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
     if (jobs.some(j=>["scheduled","running"].includes(j.state))) taskTimer = setTimeout(refreshTasks,1100);
   } catch(error) {
@@ -1685,7 +1762,7 @@ async function refreshTasks() {
 }
 async function refreshPrepared() {
   const name = selected, epoch = ++preparedEpoch, list = $("prepared-list"), status = $("prepared-status");
-  const current = () => panel === "prepared" && selected === name && preparedEpoch === epoch;
+  const current = () => panel === "tasks" && taskView === "drafts" && selected === name && preparedEpoch === epoch;
   if (list.dataset.profile !== name) {
     list.dataset.profile = name;
     list.replaceChildren();
@@ -1771,24 +1848,51 @@ async function refreshHandoffs() {
   }
 }
 $("activity-refresh").onclick = refreshTasks;
-$("job-form").elements.mode.onchange = event => { $("job-target").hidden = event.target.value !== "consult"; };
+function showTaskView(tab, updateUrl = false) {
+  taskView = tab;
+  const drafts = tab === "drafts";
+  if (updateUrl && location.hash !== (drafts ? "#task-drafts" : "#tasks"))
+    history.pushState(null,"",drafts ? "#task-drafts" : "#tasks");
+  $("task-runs").hidden = drafts;
+  $("task-drafts").hidden = !drafts;
+  $("task-runs-tab").setAttribute("aria-pressed",String(!drafts));
+  $("task-drafts-tab").setAttribute("aria-pressed",String(drafts));
+  if (drafts) { clearTimeout(taskTimer); taskEpoch++; refreshPrepared(); }
+  else { preparedEpoch++; refreshTasks(); }
+}
+$("task-runs-tab").onclick = () => showTaskView("runs",true);
+$("task-drafts-tab").onclick = () => showTaskView("drafts",true);
+function setTaskFeedback(text, failed = false, needsVault = false) {
+  const feedback = $("job-feedback");
+  feedback.textContent = text;
+  feedback.classList.toggle("error",failed);
+  $("job-open-vault").hidden = !needsVault;
+}
+$("job-form").elements.mode.onchange = event => {
+  $("job-target").hidden = event.target.value !== "consult";
+  setTaskFeedback("");
+};
 action($("job-form"), async () => {
   const form = $("job-form");
-  if (dirty || fallbackDirty) throw Error("Save or discard profile changes first.");
+  if (dirty || fallbackDirty) { setTaskFeedback("Save or discard profile changes first.",true); return; }
   const mode = form.elements.mode.value, source = selected;
   const name = mode === "consult" ? form.elements.target.value : source;
   const prompt = form.elements.prompt.value.trim();
-  if (!name || !prompt) throw Error("Choose a bot and enter the task to share.");
-  const body = {name,mode,revision,prompt,passphrase:form.elements.passphrase.value};
+  if (!name || !prompt) { setTaskFeedback("Choose a bot and enter the task to share.",true); return; }
+  const body = {name,mode,revision,prompt};
   if (mode === "consult") body.source = source;
-  form.elements.passphrase.value = "";
+  lastTaskLaunch = null;
+  setTaskFeedback("Starting task…");
   try {
     const result = await api("chat/jobs/start",body);
     if (selected !== source) return;
     form.elements.prompt.value = "";
-    $("job-status").textContent = "Task #" + result.id + " started.";
-    if (panel === "tasks") await refreshTasks();
-  } catch(error) { if (selected === source) $("job-status").textContent = error.message; }
+    lastTaskLaunch = {name:source,id:result.id};
+    setTaskFeedback("Task #" + result.id + " started. Follow it in Recent tasks.");
+    if (panel === "tasks" && taskView === "runs") await refreshTasks();
+  } catch(error) {
+    if (selected === source) setTaskFeedback(error.message,true,error.message.includes("Vault"));
+  }
 });
 action($("schedule-form"), async () => {
   const form = $("schedule-form"), name = selected, feedback = $("schedule-status");
@@ -2068,5 +2172,74 @@ $("gateway-form").onclick = event => {
   if (event.target.dataset.action) gatewayAction(event.target.dataset.action);
 };
 $("gateway-form").onsubmit = event => event.preventDefault();
-if (accessProxy || token) list().catch(e => status(e.message, true));
+const ownerForm = $("owner-form");
+let registrationOpen = false, registeringOwner = false;
+function goToOwnerLogin() {
+  document.body.dataset.accountReady = "false";
+  chatUnlocks.clear();
+  window.laurenArchive?.clear();
+  window.laurenVoice?.stop();
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith("laurenHistoryV1:") || key.startsWith("laurenActiveV1:"))
+        sessionStorage.removeItem(key);
+    }
+  } catch {}
+  location.replace("/login");
+}
+function ownerMode(register, replaceUrl = false) {
+  registeringOwner = Boolean(register && registrationOpen);
+  $("owner-heading").textContent = registeringOwner ? "Register owner" : "Sign in";
+  $("owner-submit").textContent = registeringOwner ? "Register owner" : "Sign in";
+  $("owner-mode").textContent = registeringOwner ? "Back to sign in" : "Register owner";
+  $("owner-mode").hidden = !registrationOpen;
+  $("owner-setup-code").hidden = !registeringOwner;
+  ownerForm.elements.setup_code.required = registeringOwner;
+  ownerForm.elements.password.minLength = registeringOwner ? 15 : 1;
+  ownerForm.elements.password.autocomplete = registeringOwner ? "new-password" : "current-password";
+  ownerForm.elements.password.value = ownerForm.elements.setup_code.value = "";
+  if (replaceUrl) history.replaceState(null,"",registeringOwner ? "/register" : "/login");
+}
+async function ownerEntry() {
+  const info = await api("account/status");
+  if (info.authenticated) {
+    if (location.pathname === "/login" || location.pathname === "/register") history.replaceState(null,"","/"+location.hash);
+    await list();
+    document.body.dataset.accountReady = "true";
+    $("owner-logout").hidden = false;
+    return;
+  }
+  registrationOpen = info.registration_open;
+  ownerMode(location.pathname === "/register",true);
+  $("owner-entry").hidden = false;
+  $("owner-heading").focus();
+}
+$("owner-mode").onclick = () => {
+  ownerMode(!registeringOwner,true);
+  $("owner-status").textContent = "";
+  $("owner-heading").focus();
+};
+action(ownerForm, async () => {
+  const endpoint = registeringOwner ? "register" : "login";
+  const fields = ownerForm.elements;
+  const data = {username:fields.username.value,password:fields.password.value};
+  if (registeringOwner) data.setup_code = fields.setup_code.value;
+  fields.password.value = fields.setup_code.value = "";
+  $("owner-status").textContent = "";
+  try {
+    const result = await api("account/"+endpoint,data);
+    if (!result.authenticated) throw Error("Could not sign in.");
+    location.replace("/");
+  } catch(error) { $("owner-status").textContent = error.message; }
+});
+$("owner-logout").onclick = async () => {
+  try { await api("account/logout"); goToOwnerLogin(); }
+  catch (error) { $("profile-picker-status").textContent = error.message; }
+};
+if (ownerAccounts) ownerEntry().catch(error=>{
+  $("owner-entry").hidden = false;
+  $("owner-form").hidden = true;
+  $("owner-status").textContent = error.message;
+});
+else if (accessProxy || token) list().catch(e => status(e.message, true));
 else status("Open the private URL printed by lauren portal. If it expired, restart the portal.", true);

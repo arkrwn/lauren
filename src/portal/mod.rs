@@ -1,4 +1,5 @@
 mod access;
+mod account_auth;
 mod automatic_memory;
 mod chat;
 pub(crate) mod gateway;
@@ -13,6 +14,7 @@ mod schedule_store;
 mod settings;
 mod telegram_connect;
 mod tls;
+mod usage;
 mod webhook;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
@@ -66,6 +68,7 @@ struct App {
     webhooks: webhook::Webhooks,
     jobs: jobs::Jobs,
     offer_setup: bool,
+    accounts: Option<Arc<PortalAccounts>>,
 }
 enum Authorization {
     Local {
@@ -85,8 +88,21 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     let mut file = None;
     let (mut access_socket, mut access_origin) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
+    let (mut owner_accounts, mut owner_bootstrap_key) = (None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--owner-accounts") if owner_accounts.is_none() => {
+                owner_accounts = Some(PathBuf::from(
+                    args.next()
+                        .context("--owner-accounts needs a private directory")?,
+                ));
+            }
+            Some("--owner-bootstrap-key") if owner_bootstrap_key.is_none() => {
+                owner_bootstrap_key = Some(PathBuf::from(
+                    args.next()
+                        .context("--owner-bootstrap-key needs a private file")?,
+                ));
+            }
             Some("--cert") if cert.is_none() => {
                 cert = Some(PathBuf::from(args.next().context("--cert needs a file")?))
             }
@@ -151,6 +167,38 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     };
     let file = settings_store::path(file).context("no settings directory; use lauren setup")?;
     ensure!(
+        owner_bootstrap_key.is_none() || owner_accounts.is_some(),
+        "--owner-bootstrap-key requires --owner-accounts"
+    );
+    let accounts = if let Some(directory) = owner_accounts {
+        let state = file
+            .parent()
+            .context("Settings directory unavailable.")?
+            .canonicalize()?;
+        ensure!(
+            directory.is_absolute()
+                && directory.canonicalize()? == directory
+                && !directory.starts_with(state),
+            "Owner accounts require a canonical private directory outside Lauren settings and backups."
+        );
+        let store = account_auth::AccountStore::open(&directory.join("owners.sqlite3"))?;
+        let bootstrap = owner_bootstrap_key
+            .as_deref()
+            .map(account_auth::BootstrapKey::from_file)
+            .transpose()?;
+        ensure!(
+            store.has_owner()? || bootstrap.is_some(),
+            "Configure an owner bootstrap key for first enrollment."
+        );
+        Some(Arc::new(PortalAccounts {
+            store,
+            bootstrap,
+            kdf: Arc::new(Semaphore::new(2)),
+        }))
+    } else {
+        None
+    };
+    ensure!(
         file.is_file(),
         "no settings file; use lauren setup or provide --config PATH"
     );
@@ -213,8 +261,14 @@ SHA-256: {}",
         webhooks: Default::default(),
         jobs: queued,
         offer_setup,
+        accounts,
     });
-    if let Some(token) = &token {
+    if app.accounts.is_some() {
+        println!("{}/", app.origin);
+        eprintln!(
+            "Open the Lauren owner sign-in page. Cloudflare Access still applies on the trusted socket."
+        );
+    } else if let Some(token) = &token {
         println!("{}/#{}", app.origin, token.as_str());
         eprintln!("Open the private URL above. Ctrl+C stops the portal. Do not share the URL.");
     } else {
@@ -371,20 +425,21 @@ impl App {
         }
         if req.method() == hyper::Method::GET {
             return match req.uri().path() {
-                "/" if proxy => respond(
-                    StatusCode::OK,
-                    "text/html; charset=utf-8",
-                    include_str!("index.html").replacen(
-                        "<html lang=\"en\">",
-                        "<html lang=\"en\" data-access-proxy=\"true\">",
-                        1,
-                    ),
-                ),
-                "/" => respond(
-                    StatusCode::OK,
-                    "text/html; charset=utf-8",
-                    include_str!("index.html"),
-                ),
+                "/" | "/login" | "/register" => {
+                    let root = match (proxy, self.accounts.is_some()) {
+                        (true, true) => {
+                            r#"<html lang="en" data-access-proxy="true" data-owner-accounts="true">"#
+                        }
+                        (true, false) => r#"<html lang="en" data-access-proxy="true">"#,
+                        (false, true) => r#"<html lang="en" data-owner-accounts="true">"#,
+                        (false, false) => r#"<html lang="en">"#,
+                    };
+                    respond(
+                        StatusCode::OK,
+                        "text/html; charset=utf-8",
+                        include_str!("index.html").replacen(r#"<html lang="en">"#, root, 1),
+                    )
+                }
                 "/style.css" => respond(
                     StatusCode::OK,
                     "text/css; charset=utf-8",
@@ -420,11 +475,15 @@ impl App {
         }
         let authorized = match &self.auth {
             Authorization::AccessProxy => true,
-            Authorization::Local { key, credential } => header("authorization")
-                .and_then(|h| h.strip_prefix("Bearer "))
-                .is_some_and(|t| {
-                    t.len() == 64 && hmac::verify(key, t.as_bytes(), credential.as_ref()).is_ok()
-                }),
+            Authorization::Local { key, credential } => {
+                self.accounts.is_some()
+                    || header("authorization")
+                        .and_then(|h| h.strip_prefix("Bearer "))
+                        .is_some_and(|t| {
+                            t.len() == 64
+                                && hmac::verify(key, t.as_bytes(), credential.as_ref()).is_ok()
+                        })
+            }
         };
         if req.method() != hyper::Method::POST
             || header("origin") != Some(&*self.origin)
@@ -443,12 +502,56 @@ impl App {
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "JSON is required.");
         }
         let route = req.uri().path().to_owned();
+        let account_route = matches!(
+            route.as_str(),
+            "/api/account/status"
+                | "/api/account/login"
+                | "/api/account/register"
+                | "/api/account/logout"
+        );
+        let session = match self.accounts {
+            Some(_) => account_cookie(req.headers()).map(zeroize::Zeroizing::new),
+            None => None,
+        };
+        if let Some(accounts) = &self.accounts
+            && !account_route
+        {
+            let accounts = Arc::clone(accounts);
+            let accepted = if let Some(session) = session.clone() {
+                tokio::task::spawn_blocking(move || accounts.store.authenticate(&session))
+                    .await
+                    .unwrap_or_else(|_| anyhow::bail!("Owner sessions unavailable."))
+            } else {
+                Ok(false)
+            };
+            match accepted {
+                Ok(true) => (),
+                Ok(false) => {
+                    return data(
+                        StatusCode::UNAUTHORIZED,
+                        json!({"error":"Sign in to Lauren.","code":"owner_session_required"}),
+                    );
+                }
+                Err(_) => {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Owner sessions unavailable.",
+                    );
+                }
+            }
+        }
         let voice_upload = route == "/api/voice/transcribe";
         let Ok(Ok(body)) = tokio::time::timeout(
             Duration::from_secs(if voice_upload { 8 } else { 4 }),
             Limited::new(
                 req.into_body(),
-                if voice_upload { 3_000_000 } else { 65536 },
+                if voice_upload {
+                    3_000_000
+                } else if account_route {
+                    8192
+                } else {
+                    65536
+                },
             )
             .collect(),
         )
@@ -462,6 +565,22 @@ impl App {
         let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid request.");
         };
+        if account_route {
+            return match &self.accounts {
+                Some(accounts) => owner_api(Arc::clone(accounts), &route, session, body).await,
+                None => error(StatusCode::NOT_FOUND, "Owner accounts are not enabled."),
+            };
+        }
+        if route == "/api/usage" {
+            let Some(name) = body["name"].as_str().map(str::to_owned) else {
+                return error(StatusCode::BAD_REQUEST, "Choose a profile.");
+            };
+            let path = self.path.clone();
+            return match tokio::task::spawn_blocking(move || usage::summary(&path, &name)).await {
+                Ok(Ok(totals)) => data(StatusCode::OK, json!(totals)),
+                _ => error(StatusCode::SERVICE_UNAVAILABLE, "Usage unavailable."),
+            };
+        }
         if matches!(&*route, "/api/voice/transcribe" | "/api/voice/speak") {
             use crate::voice::{PortalSpeechReply, portal_speech};
             return match portal_speech(self.path.clone(), voice_upload, body).await {
@@ -606,5 +725,144 @@ impl App {
                 "Settings operation failed.",
             ),
         }
+    }
+}
+
+struct PortalAccounts {
+    store: account_auth::AccountStore,
+    bootstrap: Option<account_auth::BootstrapKey>,
+    kdf: Arc<Semaphore>,
+}
+
+const SESSION_COOKIE: &str = "__Host-LaurenSession";
+
+fn account_cookie(headers: &hyper::HeaderMap) -> Option<String> {
+    let mut value = None;
+    for header in headers.get_all("cookie").iter() {
+        for pair in header.to_str().ok()?.split(';') {
+            if let Some((name, token)) = pair.trim().split_once('=')
+                && name == SESSION_COOKIE
+            {
+                if value.is_some()
+                    || token.len() != 64
+                    || !token
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return None;
+                }
+                value = Some(token.to_owned());
+            }
+        }
+    }
+    value
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerCredentials {
+    username: String,
+    password: String,
+    #[serde(default)]
+    setup_code: String,
+}
+
+fn account_response(session: Option<&str>) -> Reply {
+    let (value, age) = match session {
+        Some(session) => (session, account_auth::SESSION_MAX_AGE_SECS),
+        None => ("", 0),
+    };
+    let mut response = data(StatusCode::OK, json!({"authenticated":session.is_some()}));
+    let cookie = format!(
+        "{SESSION_COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
+    );
+    response.headers_mut().insert(
+        hyper::header::SET_COOKIE,
+        cookie.parse().expect("opaque cookie"),
+    );
+    response
+}
+
+async fn owner_api(
+    accounts: Arc<PortalAccounts>,
+    route: &str,
+    session: Option<zeroize::Zeroizing<String>>,
+    body: Value,
+) -> Reply {
+    if route == "/api/account/status" {
+        return match tokio::task::spawn_blocking(move || -> Result<_> {
+            let authenticated = match session {
+                Some(token) => accounts.store.authenticate(&token)?,
+                None => false,
+            };
+            Ok((
+                authenticated,
+                accounts.bootstrap.is_some() && !accounts.store.has_owner()?,
+            ))
+        })
+        .await
+        {
+            Ok(Ok((authenticated, registration_open))) => data(
+                StatusCode::OK,
+                json!({"authenticated":authenticated,"registration_open":registration_open}),
+            ),
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Owner sessions unavailable.",
+            ),
+        };
+    }
+    if route == "/api/account/logout" {
+        return match tokio::task::spawn_blocking(move || {
+            session.map_or(Ok(()), |token| accounts.store.logout(&token))
+        })
+        .await
+        {
+            Ok(Ok(())) => account_response(None),
+            _ => error(StatusCode::SERVICE_UNAVAILABLE, "Could not sign out."),
+        };
+    }
+    let register = route == "/api/account/register";
+    let Ok(fields) = serde_json::from_value::<OwnerCredentials>(body) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid account request.");
+    };
+    let password = zeroize::Zeroizing::new(fields.password);
+    let setup = zeroize::Zeroizing::new(fields.setup_code);
+    let Ok(permit) = Arc::clone(&accounts.kdf).try_acquire_owned() else {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Wait for the current sign-in attempt.",
+        );
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if register {
+            let Some(key) = &accounts.bootstrap else {
+                return Ok(None);
+            };
+            accounts
+                .store
+                .register(key, &setup, &fields.username, &password)
+        } else if setup.is_empty() {
+            accounts.store.login(&fields.username, &password)
+        } else {
+            Ok(None)
+        }
+    })
+    .await
+    {
+        Ok(Ok(Some(token))) => account_response(Some(&zeroize::Zeroizing::new(token))),
+        Ok(Ok(None)) => error(
+            StatusCode::UNAUTHORIZED,
+            if register {
+                "Registration did not complete. Check the setup code and fields."
+            } else {
+                "Could not sign in. Check your credentials or contact the server operator."
+            },
+        ),
+        _ => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Owner account unavailable.",
+        ),
     }
 }

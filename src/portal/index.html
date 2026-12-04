@@ -12,6 +12,21 @@
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
+<section class="owner-entry" id="owner-entry" aria-labelledby="owner-heading" hidden>
+  <div class="owner-card">
+    <div class="brand-mark" aria-hidden="true">L</div>
+    <p class="eyebrow">Lauren · Private workspace</p>
+    <h1 id="owner-heading" tabindex="-1">Sign in</h1>
+    <form id="owner-form">
+      <label>Username <input name="username" type="text" maxlength="64" autocomplete="username" spellcheck="false" required></label>
+      <label>Password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+      <label id="owner-setup-code" hidden>Owner setup code <input name="setup_code" type="password" maxlength="64" autocomplete="off"></label>
+      <button id="owner-submit" type="submit" class="primary">Sign in</button>
+    </form>
+    <p id="owner-status" role="status" aria-live="polite"></p>
+    <button id="owner-mode" type="button" class="quiet" hidden>Register owner</button>
+  </div>
+</section>
 <dialog id="quick-setup" aria-labelledby="setup-title">
   <form id="setup-form">
     <header class="setup-header">
@@ -58,7 +73,6 @@
         <button type="button" data-panel="overview" aria-label="Overview" title="Overview"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 21.2 12 12 21.2 2.8 12zM12 8.6l3.4 3.4-3.4 3.4L8.6 12z"/></svg></button>
         <button type="button" data-panel="chat" aria-label="Chat" title="Chat"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5ZM8 12h2l1.5-3 2 5 1-2H17"/></svg></button>
         <button type="button" data-panel="tasks" aria-label="Tasks" title="Tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h7m4 0 2 2 3-4M4 13h7m4 0 2 2 3-4M4 19h7m4 0h5"/></svg></button>
-        <button type="button" data-panel="prepared" aria-label="Prepared" title="Prepared"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h13v12H5zM8 4h12v13M8 12h7m-7 4h4"/></svg></button>
         <button type="button" data-panel="settings" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
       </div>
     </nav>
@@ -85,6 +99,7 @@
               <button type="submit">Add profile</button>
             </form>
           </details>
+          <button id="owner-logout" type="button" class="quiet" hidden>Sign out of Lauren</button>
           <p id="profile-picker-status" class="note" role="status"></p>
         </div>
       </details>
@@ -111,7 +126,6 @@
       </nav>
       <nav id="settings-operations" class="settings-subnav" aria-label="Operations pages" data-settings-pages="operations" hidden>
         <button type="button" data-panel="channels">Channels</button>
-        <button type="button" data-panel="apps">Apps</button>
         <button type="button" data-panel="gateway">Gateway</button>
         <button type="button" data-panel="webhook">Webhook</button>
         <button type="button" data-panel="voice">Voice</button>
@@ -120,9 +134,9 @@
     </div>
     <section data-view="overview" hidden aria-label="Profile overview">
       <div class="intro-card">
-        <p class="eyebrow">Active profile</p>
+        <p class="eyebrow">Profile dashboard</p>
         <h2 id="welcome"></h2>
-        <p>Try Chat or connect a channel.</p>
+        <p id="overview-insight" class="note"></p>
         <div class="button-row"><button type="button" class="primary" id="get-started">Get started</button><button type="button" data-panel="chat" class="with-icon">Open Chat <svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg></button></div>
       </div>
       <div class="snapshot-grid" aria-label="Saved configuration">
@@ -130,7 +144,12 @@
         <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">—</strong><small></small></div>
         <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">—</strong><small></small></div>
       </div>
-      <div class="surface setup-card">
+      <div class="snapshot-grid dashboard-usage" aria-label="Usage and activity">
+        <div class="snapshot"><span>Chat replies</span><strong id="overview-replies">—</strong><small id="overview-threads">This profile · last 7 days</small><div id="overview-trend" class="usage-trend" aria-label="Daily chat replies, oldest first"></div></div>
+        <div class="snapshot"><span>Reported tokens</span><strong id="overview-tokens">—</strong><small id="overview-token-detail">Provider-reported · not billing</small></div>
+        <div class="snapshot"><span>Task activity</span><strong id="overview-task-count">—</strong><small id="overview-task-detail">Current portal run</small></div>
+      </div>
+      <div class="surface setup-card" id="overview-setup" hidden>
         <div class="section-intro"><h2>Setup checklist</h2><p>Chat does not need a gateway.</p></div>
         <div class="setup-step"><span>01</span><div><strong>Choose a model</strong><p>Pick the model for this profile.</p></div><button type="button" data-panel="model">Model settings</button></div>
         <div class="setup-step"><span>02</span><div><strong>Save provider credentials</strong><p>Add a key if required.</p></div><button type="button" data-panel="vault">Open Vault</button></div>
@@ -150,8 +169,8 @@
           <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
           <details id="chat-storage">
             <summary>Chat storage</summary>
-            <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
-            <p class="note chat-history-hint">Keeps a small, unencrypted copy in this tab only.</p>
+            <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats when refreshing this tab</label>
+            <p class="note chat-history-hint">Saves a small, unencrypted copy until you close this tab. It does not sync to other tabs or devices.</p>
             <details id="chat-archive" class="surface">
               <summary>Encrypted chat archive</summary>
               <p class="note">Save an encrypted copy in this browser. Use a separate passphrase of at least 16 characters; it cannot be recovered.</p>
@@ -231,16 +250,21 @@
       </div>
     </section>
     <section data-view="tasks" hidden aria-label="Profile tasks">
-      <p class="note">Only participating profiles see these tasks.</p>
+      <nav class="channel-tabs task-tabs" aria-label="Task views">
+        <button type="button" id="task-runs-tab" aria-controls="task-runs" aria-pressed="true">Runs</button>
+        <button type="button" id="task-drafts-tab" aria-controls="task-drafts" aria-pressed="false">Drafts</button>
+      </nav>
+      <div id="task-runs">
       <details class="surface" id="job-create">
         <summary>Run a worker or consult another bot</summary>
         <p class="note">Text only; no tools or history. Consultations share this task with an approved bot.</p>
         <form id="job-form">
           <label>Job type <select name="mode"><option value="worker">Text worker for this bot</option><option value="consult">Consult another bot</option></select></label>
-          <label id="job-target" hidden>Target bot <select name="target" id="job-target-select"></select></label>
+          <div id="job-target" hidden><label>Target bot <select name="target" id="job-target-select"></select></label><p class="note">Both profiles must allow each other in Tools &amp; handoff.</p></div>
           <label>Task to share <textarea name="prompt" rows="3" maxlength="512" required></textarea></label>
-          <label id="job-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
-          <button class="primary">Run task</button>
+
+          <div class="button-row"><button class="primary">Run task</button><button type="button" class="quiet" id="job-open-vault" data-panel="vault" hidden>Open Vault</button></div>
+          <p role="status" aria-live="polite" id="job-feedback"></p>
         </form>
       </details>
       <details class="surface" id="schedule-create">
@@ -271,19 +295,13 @@
       <div class="section-bar"><h2>Recent tasks</h2><button type="button" id="activity-refresh">Refresh tasks</button></div>
       <p role="status" id="job-status"></p>
       <ul id="job-list" class="record-list"></ul>
-    </section>
-    <section data-view="prepared" hidden aria-label="Prepared drafts">
+      </div>
+      <div id="task-drafts" hidden aria-label="Prepared drafts">
       <p class="note">Review drafts here. Nothing is sent automatically.</p>
       <div class="section-bar"><h2>Drafts for this profile</h2><button type="button" id="prepared-refresh">Refresh drafts</button></div>
       <p id="prepared-status" role="status"></p>
       <div id="prepared-list" aria-label="Prepared results"></div>
-    </section>
-    <section data-view="apps" hidden>
-      <h2>Available for this profile</h2>
-      <p class="note">This inventory shows saved settings. It does not connect, send, or check credentials. See Gateway for process status.</p>
-      <label>Filter apps <input id="app-filter" type="search" maxlength="64" placeholder="Chat, speech, or tools"></label>
-      <p id="apps-summary" role="status"></p>
-      <ul id="app-inventory" class="record-list"></ul>
+      </div>
     </section>
     <section data-view="memory" hidden>
       <div class="surface">
@@ -412,7 +430,7 @@
         <details id="catalog">
           <summary>Find models on this provider</summary>
           <p class="note">Uses the saved provider and key. Does not send a chat message.</p>
-          <label id="catalog-vault" hidden>Vault passphrase <input id="catalog-pass" type="password" autocomplete="off"></label>
+          <button type="button" class="quiet" id="catalog-open-vault" data-panel="vault" hidden>Open Vault</button>
           <button id="load-models" type="button">Load models</button>
           <p id="catalog-status" role="status"></p>
           <label id="catalog-model-label" hidden>Available models <select id="catalog-model"></select></label>
@@ -492,6 +510,7 @@
       <div class="save" id="save"><p id="change-state">No unsaved changes</p><button type="button" id="discard" hidden>Discard changes</button><button class="primary">Save profile</button></div>
     </form>
     <section id="provider-section" hidden>
+      <button type="button" id="model-setup" class="quiet">Open model setup wizard</button>
       <details><summary>Add a custom provider</summary>
         <form id="provider">
           <label>Provider preset <select id="provider-preset"><option value="">Custom endpoint</option><option>OpenRouter</option><option>OpenAI</option><option>Anthropic</option><option>DeepSeek</option><option>Groq</option><option>Ollama (local)</option></select></label>
@@ -544,19 +563,21 @@
         <div class="section-intro"><h2>Chat access</h2><p id="chat-access-note"></p></div>
         <form id="chat-access-form">
           <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" required></label>
+          <label id="task-remember-row" class="flag" hidden><input type="checkbox" name="task_remember"> Also allow Run Task on this server</label>
+          <p id="task-remember-note" class="note" hidden>Applies to manual Tasks only. Does not authorize scheduled runs or new bot peers.</p>
           <label id="chat-remember-row" class="flag" hidden><input type="checkbox" name="remember"> Remember on this server</label>
-          <p id="chat-remember-note" class="note" hidden>Unlocks all profiles for signed-in portal owners. The server keeps a private unlock file.</p>
-          <div class="button-row"><button type="submit" class="primary">Unlock chat</button><button type="submit" class="quiet" id="chat-access-forget" hidden>Forget server unlock</button></div>
+          <p id="chat-remember-note" class="note" hidden>Allows chat and model discovery for signed-in portal owners. The server keeps a private unlock file.</p>
+          <div class="button-row"><button type="submit" class="primary">Unlock chat</button><button type="submit" class="quiet" id="chat-access-forget" hidden>Forget chat unlock</button><button type="submit" class="quiet" id="task-access-forget" hidden>Forget task unlock</button></div>
         </form>
         <p id="chat-access-status" role="status"></p>
       </div>
-      <div class="section-intro"><h2>Credential inventory</h2><p>Only credential names are shown.</p></div>
+      <div class="section-intro"><h2>Credential inventory</h2><p>Verify your Vault passphrase to check saved keys. Full values stay hidden.</p></div>
       <form id="credential-check">
         <label id="credential-unlock">Verify with vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
         <button>Check credential status</button>
       </form>
       <p id="credential-status" role="status"></p>
-      <div class="table-wrap"><table><caption>References for the selected profile</caption><thead><tr><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Value</th></tr></thead><tbody id="credential-rows"></tbody></table></div>
+      <div class="table-wrap"><table><caption>References for the selected profile</caption><thead><tr><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Value</th><th scope="col">Action</th></tr></thead><tbody id="credential-rows"></tbody></table></div>
       <div class="section-intro"><h2>Save a credential</h2></div>
       <p class="note">Keys stay hidden. Add fallback references in Model first.</p>
       <form id="secret">

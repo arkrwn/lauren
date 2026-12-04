@@ -370,3 +370,64 @@ Origin CA certificate authenticates this origin hop; visitors still receive the
 edge's public certificate. Authentication via the connector survives a Lauren
 restart as long as the identity-provider session is valid. Vault unlock remains
 tab-only and chat history remains opt-in; neither is the Access session.
+
+## Optional owner sign-in
+
+Lauren can add its own username/password gate. Keep the existing HTTPS
+loopback or verified Cloudflare Access boundary. This is a single owner for
+the whole workspace, **not** self-service multi-user registration or tenant
+isolation. Do not publish the login form outside the existing network or
+Access policy: the three-attempt lockout deliberately disables the account
+until local recovery.
+
+1. As the Lauren service user, create a canonical owner-only directory (mode
+   `0700`) outside the settings and backup tree. Generate one setup code in
+   that directory with `umask 077; openssl rand -hex 32 > owner-setup-code`.
+   Keep the code out of logs and chat.
+2. Add `--owner-accounts /absolute/private/directory --owner-bootstrap-key
+   /absolute/private/directory/owner-setup-code` to the existing portal
+   command. Keep all Access socket and TLS options. Open `/register` on the
+   same portal origin, paste the setup code, and choose a username and
+   password. Registration closes permanently once an owner exists.
+3. Remove the bootstrap argument and code file after enrollment, then restart
+   with `--owner-accounts` still present. Use `/login` or the usual portal
+   URL. Sessions last up to eight hours; logout revokes the current session.
+   When the optional flag is not set, existing portal authorization is unchanged.
+
+Passwords are salted and hashed, never stored as decryptable passwords.
+Three consecutive unsuccessful passwords for the owner disable the account
+and invalidate all sessions. Stop the portal and update the private
+`owners.sqlite3` database as the service owner, then restart:
+
+```sql
+UPDATE owner SET enabled=1, failed_attempts=0 WHERE id=1;
+```
+
+No browser route can unlock a disabled account. The next sign-in issues
+a new session; older sessions do not resume. Preserve the owner DB separately
+from profile backups, and do not publish the database.
+
+### Vault, manual tasks, and usage
+
+Portal authentication gives access to the workspace, not permission to
+inspect or edit credential values. **Vault → Check credential status**
+opens only a short masked preview, never the full saved value. Edits require
+the current Vault passphrase. Environment-managed credentials cannot be
+changed in the browser. Vault credential data remains in the existing
+authenticated encrypted Vault format, not in the owner SQLite database.
+
+To run a Vault-backed manual Task without typing a passphrase in Tasks,
+configure an operator-managed `LAUREN_VAULT_PASSWORD_FILE`, or enable
+**Also allow Run Task on this server** in Vault using the existing private
+`LAUREN_PORTAL_UNLOCK_DIR`. The latter is a separate explicit permission
+from Remember for Chat. It creates a mode-0600 host-local unlock file outside
+profile backups, affects all profiles that use this Vault, and can be revoked
+from Vault. It does not grant any peer access or enable scheduling. Consults
+still require both participating profiles to approve each other. Do not
+reuse the login password as your Vault passphrase.
+
+Overview's seven-day figures cover this profile's successful portal model
+replies since upgrade. Reports contain only daily aggregates, not chat
+text, prompts or credentials. Providers do not always return token usage;
+counts shown are reported totals, not billing. Task state counts are for
+recent jobs in the current portal process.
