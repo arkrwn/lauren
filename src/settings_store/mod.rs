@@ -1,16 +1,17 @@
 use anyhow::{Context, Result, bail, ensure};
-use lauren::config::{Config, Profile, VaultSettings};
+use lauren::config::{
+    Config, MAX_SETTINGS_BYTES, Profile, VaultSettings, host_only_credential, profile_name_valid,
+    read_settings_text,
+};
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
 use std::{
     ffi::OsString,
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 use toml_edit::{DocumentMut, Item, Table};
-
-const MAX: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Stale;
@@ -22,17 +23,7 @@ impl std::fmt::Display for Stale {
 impl std::error::Error for Stale {}
 
 fn read(path: &Path) -> Result<String> {
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(
-        meta.is_file() && meta.len() <= MAX,
-        "settings must be a regular file no larger than 1 MiB"
-    );
-    let mut raw = String::new();
-    fs::File::open(path)?
-        .take(MAX + 1)
-        .read_to_string(&mut raw)?;
-    ensure!((raw.len() as u64) <= MAX, "settings exceed 1 MiB");
-    Ok(raw)
+    read_settings_text(path)
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|v| format!("{v:02x}")).collect()
@@ -123,7 +114,10 @@ pub fn update_with_revision(
     let mut editable: DocumentMut = raw.parse()?;
     overlay(editable.as_table_mut(), before.as_table(), next.as_table());
     let pending = editable.to_string();
-    ensure!((pending.len() as u64) <= MAX, "settings exceed 1 MiB");
+    ensure!(
+        (pending.len() as u64) <= MAX_SETTINGS_BYTES,
+        "settings exceed 1 MiB"
+    );
     decode(&pending, path)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(pending.as_bytes())?;
@@ -136,13 +130,11 @@ pub fn update_with_revision(
     Ok(revision(&pending))
 }
 pub fn name_valid(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 48
-        && s.bytes()
-            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-'))
+    profile_name_valid(s)
 }
 pub fn key_valid(s: &str) -> bool {
-    !s.is_empty()
+    !host_only_credential(s)
+        && !s.is_empty()
         && s.len() <= 100
         && s.bytes()
             .all(|v| v.is_ascii_uppercase() || v.is_ascii_digit() || v == b'_')
@@ -166,7 +158,12 @@ pub fn new_profile(path: &Path, name: &str, rev: &str) -> Result<()> {
         "Profile name: use letters, digits, underscores or hyphens (up to 48)."
     );
     update(path, Some(rev), |cfg| {
-        ensure!(!cfg.profiles.contains_key(name), "Profile already exists.");
+        ensure!(
+            !cfg.profiles
+                .keys()
+                .any(|existing| existing.eq_ignore_ascii_case(name)),
+            "Profile already exists (names are case-insensitive for uniqueness)."
+        );
         let (provider, model) = cfg
             .profiles
             .get("personal")
@@ -209,6 +206,33 @@ pub fn path(path: PathBuf) -> Result<PathBuf> {
         .canonicalize()?;
     Ok(parent.join(original))
 }
+fn recover_existing_vault(file: &Path, passphrase: &[u8]) -> Result<()> {
+    update(file, None, |cfg| {
+        ensure!(cfg.vault.is_none(), "Vault already configured.");
+        let storage = file.with_file_name("secrets.vault");
+        // Recovery must authenticate the existing file; it never deletes or
+        // overwrites existing entries solely because TOML is missing a pointer.
+        lauren::vault::Vault::read(&storage, passphrase)
+            .context("Cannot authenticate the existing private vault.")?;
+        lauren::vault::Vault::update(&storage, passphrase, |vault| {
+            for (name, profile) in &cfg.profiles {
+                for reference in credential_refs(profile) {
+                    if vault.get(name, reference).is_none()
+                        && let Some(value) = environment_secret(reference)?
+                    {
+                        vault.set(name, reference, &value)?;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        cfg.vault = Some(VaultSettings {
+            path: "secrets.vault".into(),
+        });
+        Ok(())
+    })
+}
+
 pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let action = args.next().context("run lauren config --help")?;
     if action == "unlock-file" {
@@ -258,6 +282,22 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         );
         return Ok(());
     }
+    if action == "vault-recover" {
+        let mut file = crate::bootstrap::default_settings();
+        if let Some(flag) = args.next() {
+            ensure!(
+                flag == "--config",
+                "usage: lauren config vault-recover [--config PATH]"
+            );
+            file = args.next().context("--config needs a path")?.into();
+        }
+        ensure!(args.next().is_none(), "unexpected argument");
+        let file = path(file)?;
+        let pass = lauren::vault::prompt_hidden("Existing vault passphrase: ")?;
+        recover_existing_vault(&file, pass.as_bytes())?;
+        println!("Existing vault recovered. Restart any running gateway.");
+        return Ok(());
+    }
     if action == "vault-init" {
         let mut file = crate::bootstrap::default_settings();
         if let Some(arg) = args.next() {
@@ -280,7 +320,7 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             let storage = file.with_file_name("secrets.vault");
             ensure!(
                 !storage.exists(),
-                "unreferenced vault already exists; inspect the config first"
+                "unreferenced vault already exists; use lauren config vault-recover after confirming its origin"
             );
             lauren::vault::Vault::update(&storage, pass.as_bytes(), |vault| {
                 for (name, p) in &cfg.profiles {
@@ -361,6 +401,10 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
 }
 
 pub fn environment_secret(reference: &str) -> Result<Option<zeroize::Zeroizing<String>>> {
+    ensure!(
+        !host_only_credential(reference),
+        "Invalid profile credential reference."
+    );
     match std::env::var(reference) {
         Ok(value) => {
             let secret = zeroize::Zeroizing::new(value);
@@ -418,4 +462,73 @@ pub fn credential_refs(profile: &Profile) -> impl Iterator<Item = &str> {
                 .iter()
                 .filter_map(|s| s.token_env.as_deref()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creating_a_case_alias_does_not_create_profile_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let settings = home.join("lauren.toml");
+        let (rev, _) = snapshot(&settings).unwrap();
+        let before = fs::read(&settings).unwrap();
+        let err = new_profile(&settings, "PERSONAL", &rev).unwrap_err();
+        assert!(err.to_string().contains("case-insensitive"));
+        assert_eq!(fs::read(&settings).unwrap(), before);
+        let profiles = fs::read_dir(home.join("profiles"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(profiles, vec![OsString::from("personal")]);
+    }
+
+    #[test]
+    fn portal_environment_lookup_rejects_host_only_refs() {
+        for reference in [
+            "LAUREN_TELEGRAM_MANAGER_TOKEN",
+            "LAUREN_VAULT_PASSWORD_FILE",
+        ] {
+            assert!(!key_valid(reference));
+            assert!(
+                environment_secret(reference)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Invalid profile credential")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod vault_recovery_tests {
+    use super::*;
+    #[test]
+    fn recovery_requires_existing_passphrase_and_preserves_private_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let file = home.join("lauren.toml");
+        let storage = home.join("secrets.vault");
+        let pass = b"synthetic recovery passphrase";
+        lauren::vault::Vault::update(&storage, pass, |vault| {
+            vault.set("personal", "FIXTURE_RECOVERY", "synthetic entry")
+        })
+        .unwrap();
+        let previous = std::fs::read(&storage).unwrap();
+        assert!(recover_existing_vault(&file, b"incorrect passphrase").is_err());
+        assert_eq!(std::fs::read(&storage).unwrap(), previous);
+        assert!(snapshot(&file).unwrap().1.vault.is_none());
+        recover_existing_vault(&file, pass).unwrap();
+        assert!(snapshot(&file).unwrap().1.vault.is_some());
+        assert_eq!(
+            lauren::vault::Vault::read(&storage, pass)
+                .unwrap()
+                .get("personal", "FIXTURE_RECOVERY"),
+            Some("synthetic entry")
+        );
+    }
 }

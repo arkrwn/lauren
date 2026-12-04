@@ -6,16 +6,82 @@ function applyTheme(mode) {
   const light = mode === "light";
   document.documentElement.dataset.theme = light ? "light" : "dark";
   themeToggle.setAttribute("aria-pressed",String(light));
+  themeToggle.setAttribute("aria-label",light ? "Switch to dark mode" : "Switch to light mode");
   themeToggle.querySelector(".theme-symbol").textContent = light ? "☾" : "☀";
   themeToggle.querySelector(".theme-label").textContent = light ? "Dark mode" : "Light mode";
+  $("appearance-theme").value = light ? "light" : "dark";
 }
 let preferredTheme = "dark";
 try { preferredTheme = localStorage.getItem(themeStorage) || "dark"; } catch {}
 applyTheme(preferredTheme);
-themeToggle.onclick = () => {
-  const theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  applyTheme(theme);
-  try { localStorage.setItem(themeStorage,theme); } catch {}
+function saveTheme(value) {
+  const mode = value === "light" ? "light" : "dark";
+  applyTheme(mode);
+  try { localStorage.setItem(themeStorage,mode); } catch {}
+}
+themeToggle.onclick = () => saveTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+const appearanceStorage = "laurenAppearanceV1";
+const fontChoices = {
+  system: 'system-ui,-apple-system,"Segoe UI",sans-serif',
+  sans: 'Arial,sans-serif',
+  serif: 'Georgia,serif',
+  mono: 'ui-monospace,monospace'
+};
+const textSizes = new Set(["small","normal","medium","large","x-large"]);
+const defaultAppearance = {font:"system",size:"normal",custom:""};
+function fontName(value) {
+  return typeof value === "string" && value.length <= 64 && /^[\p{L}\p{M}\p{N} ._()'\-]+$/u.test(value) && value.trim().length > 0;
+}
+function cleanAppearance(value) {
+  const font = value?.font === "custom" && fontName(value?.custom) ? "custom"
+    : Object.hasOwn(fontChoices,value?.font) ? value.font : "system";
+  return {font,size:textSizes.has(value?.size) ? value.size : "normal",custom:font === "custom" ? value.custom.trim() : ""};
+}
+let appearance = defaultAppearance;
+try { appearance = cleanAppearance(JSON.parse(localStorage.getItem(appearanceStorage))); } catch {}
+function applyAppearance(value) {
+  const root = document.documentElement;
+  root.dataset.textSize = value.size;
+  if (value.font === "system") root.style.removeProperty("--ui-font-family");
+  else root.style.setProperty("--ui-font-family",value.font === "custom"
+    ? '"' + value.custom + '",' + fontChoices.system : fontChoices[value.font]);
+}
+function syncAppearanceForm() {
+  $("appearance-font").value = appearance.font;
+  $("appearance-size").value = appearance.size;
+  $("appearance-custom").value = appearance.custom;
+  $("appearance-custom-field").hidden = appearance.font !== "custom";
+}
+function saveAppearance(value,text) {
+  appearance = value;
+  applyAppearance(value);
+  syncAppearanceForm();
+  try {
+    localStorage.setItem(appearanceStorage,JSON.stringify(value));
+    $("appearance-status").textContent = text;
+  } catch {
+    $("appearance-status").textContent = "Applied for this tab. Browser storage is unavailable.";
+  }
+}
+applyAppearance(appearance);
+syncAppearanceForm();
+$("appearance-font").onchange = () => {
+  $("appearance-custom-field").hidden = $("appearance-font").value !== "custom";
+};
+$("appearance-form").onsubmit = event => {
+  event.preventDefault();
+  const font = $("appearance-font").value, size = $("appearance-size").value, custom = $("appearance-custom").value.trim();
+  if (font === "custom" && !fontName(custom)) {
+    $("appearance-status").textContent = "Enter the name of an installed font, up to 64 characters.";
+    $("appearance-custom").focus();
+    return;
+  }
+  saveTheme($("appearance-theme").value);
+  saveAppearance(cleanAppearance({font,size,custom}),"Appearance saved in this browser.");
+};
+$("appearance-reset").onclick = () => {
+  saveTheme("dark");
+  saveAppearance(defaultAppearance,"Default appearance restored.");
 };
 const accessProxy = document.documentElement.dataset.accessProxy === "true";
 const fragment = location.hash.slice(1);
@@ -44,11 +110,36 @@ const pages = {
   apps:["Operations","Apps","See which messaging, speech, and tools this profile is configured to use."],
   channels:["Operations","Channels","Configure the platforms and people that may reach this profile."],
   voice:["Operations","Voice","Connect a speech service for optional Live Mode."],
+  webhook:["Configuration","Webhook","Manage signed agent messages for this profile."],
   gateway:["Operations","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
-  advanced:["Operations","Tools & handoff","See configured tools and control which profiles may receive handoffs."]
+  advanced:["Operations","Tools & handoff","See configured tools and control which profiles may receive handoffs."],
+  appearance:["Settings","Appearance","Choose the font and text size that work for you."]
 };
+const settingsGroups = {
+  model:"profile",persona:"profile",vault:"profile",
+  apps:"connections",channels:"connections",gateway:"connections",webhook:"connections",voice:"connections",
+  memory:"data",advanced:"data",appearance:"appearance"
+};
+const settingsLabels = {profile:"Profile",connections:"Connections",data:"Data & tools",appearance:"Appearance"};
+function showSettingsNav(view) {
+  const group = settingsGroups[view];
+  const nav = $("settings-nav");
+  nav.hidden = !group;
+  for (const category of nav.querySelectorAll("[data-settings-group]")) {
+    category.setAttribute("aria-pressed",String(category.dataset.settingsGroup === group));
+  }
+  for (const list of nav.querySelectorAll("[data-settings-pages]")) {
+    list.hidden = list.dataset.settingsPages !== group;
+    for (const button of list.querySelectorAll("[data-panel]")) {
+      if (button.dataset.panel === view) button.setAttribute("aria-current","page");
+      else button.removeAttribute("aria-current");
+    }
+  }
+}
+
 function routeFromHash() {
   const value = location.hash.slice(1);
+  if (value === "settings") return "model";
   return Object.hasOwn(pages,value) ? value : "overview";
 }
 let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
@@ -152,15 +243,18 @@ function showPanel(view) {
     $("credential-rows").replaceChildren();
   }
   const [group,title,description] = pages[view];
-  $("page-group").textContent = group;
+  const settingsGroup = settingsGroups[view];
+  showSettingsNav(view);
+  $("page-group").textContent = settingsGroup ? "Settings · " + settingsLabels[settingsGroup] : group;
   $("page-title").textContent = title;
   $("page-description").textContent = description;
-  $("breadcrumb").textContent = title;
-  $("mobile-current").textContent = title;
+  $("breadcrumb").textContent = settingsGroup ? "Settings / " + title : title;
+  $("mobile-current").textContent = settingsGroup ? "Settings" : title;
   document.title = title + " · Lauren";
   for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
   for (const button of $("sections").querySelectorAll("button[data-panel]")) {
-    if (button.dataset.panel === view) button.setAttribute("aria-current","page");
+    const current = settingsGroup ? button.dataset.panel === "settings" : button.dataset.panel === view;
+    if (current) button.setAttribute("aria-current","page");
     else button.removeAttribute("aria-current");
   }
   $("save").hidden = !["model","persona","channels","advanced"].includes(view);
@@ -174,6 +268,7 @@ function showPanel(view) {
   }
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
+  if (view === "webhook" && selected) void webhookAction("status");
   if (view === "tasks" && selected) refreshTasks();
   if (view === "prepared" && selected) refreshPrepared();
   if (view === "chat" && selected) {
@@ -390,6 +485,7 @@ function action(form, handler) {
   });
 }
 function navigate(view, updateUrl = true) {
+  if (view === "settings") view = settingsGroups[panel] ? panel : "model";
   if (!selected || !Object.hasOwn(pages,view)) return;
   if (updateUrl && view !== panel) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
   showPanel(view);
@@ -1855,6 +1951,56 @@ action(referencesForm, async () => {
     if (name === selected) $("reference-status").textContent = error.message;
   }
 });
+let webhookRequest = 0;
+const webhookForm = $("webhook-form");
+function webhookButtons(state, busy) {
+  for (const button of webhookForm.querySelectorAll("[data-webhook-action]")) {
+    const action = button.dataset.webhookAction;
+    button.disabled = busy || (!state && action !== "status") ||
+      (action === "create_key" && state?.key_status !== "missing") ||
+      (["save","start"].includes(action) && state?.running) ||
+      (action === "start" && state?.key_status !== "ready") ||
+      (action === "stop" && !state?.running);
+  }
+  $("webhook-port").disabled = busy || !state || state.running;
+}
+async function webhookAction(action) {
+  const name = selected, serial = ++webhookRequest;
+  const input = $("webhook-port");
+  const takesPort = action === "start" || action === "save";
+  if (takesPort && !input.reportValidity()) return;
+  const port = takesPort ? input.valueAsNumber : undefined;
+  const message = $("webhook-status");
+  message.textContent = "";
+  if (action === "status") {
+    $("webhook-state").textContent = "Checking";
+    $("webhook-metadata").hidden = true;
+  }
+  webhookButtons(null,true);
+  try {
+    const state = await api("webhook/settings",{name,action,...(takesPort ? {port} : {})},AbortSignal.timeout(15000));
+    if (serial !== webhookRequest || selected !== name) return;
+    input.value = state.port;
+    $("webhook-state").textContent = state.running ? "Running locally" : "Stopped";
+    $("webhook-key-state").textContent = {ready:"Ready",missing:"Not created",invalid:"Needs server attention"}[state.key_status] || "Unavailable";
+    $("webhook-key-file").textContent = state.key_file || "Unavailable";
+    $("webhook-url").textContent = state.address || "";
+    $("webhook-url-row").hidden = !state.address;
+    $("webhook-metadata").hidden = false;
+    message.textContent = state.message;
+    webhookButtons(state,false);
+  } catch (error) {
+    if (serial !== webhookRequest || selected !== name) return;
+    $("webhook-state").textContent = "Check status";
+    message.textContent = error.message;
+    webhookButtons(null,false);
+  }
+}
+webhookForm.onsubmit = event => event.preventDefault();
+webhookForm.onclick = event => {
+  const action = event.target.closest("[data-webhook-action]")?.dataset.webhookAction;
+  if (action) void webhookAction(action);
+};
 let gatewayBusy = false;
 async function gatewayAction(command) {
   if (gatewayBusy) return;

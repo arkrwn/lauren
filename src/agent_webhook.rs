@@ -8,7 +8,7 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use ring::hmac;
 use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
@@ -33,7 +33,7 @@ const ROUTE: &str = "/v1/agent/message";
 const USAGE: &str = "Usage: lauren webhook PROFILE --key-file PATH [--config PATH] [--port PORT]";
 struct State {
     chat: AgentChat,
-    key: hmac::Key,
+    key_file: PathBuf,
     config: PathBuf,
     in_flight: Semaphore,
 }
@@ -66,7 +66,7 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
     }
     Some(bytes)
 }
-fn read_key(path: &Path) -> Result<hmac::Key> {
+pub(crate) fn read_key(path: &Path) -> Result<hmac::Key> {
     use rustix::fs::{Mode, OFlags, open};
     let fd = open(
         path,
@@ -78,6 +78,7 @@ fn read_key(path: &Path) -> Result<hmac::Key> {
     let meta = file.metadata()?;
     ensure!(
         meta.is_file()
+            && meta.nlink() == 1
             && meta.uid() == rustix::process::geteuid().as_raw()
             && meta.mode() & 0o077 == 0,
         "Webhook key file must be owner-only."
@@ -167,7 +168,10 @@ async fn handle(req: Request<Incoming>, state: Arc<State>) -> Response<Full<Byte
         return rejected(C::SERVICE_UNAVAILABLE, "Clock unavailable.");
     };
     let body = body.to_bytes();
-    if !authorized(&state.key, ts, id, sig, now, &body) {
+    let Ok(key) = read_key(&state.key_file) else {
+        return rejected(C::SERVICE_UNAVAILABLE, "Webhook signing key unavailable.");
+    };
+    if !authorized(&key, ts, id, sig, now, &body) {
         return rejected(C::UNAUTHORIZED, "Invalid webhook signature.");
     }
     let Ok(env) = serde_json::from_slice::<Envelope>(&body) else {
@@ -210,6 +214,7 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
         .filter(|n| crate::settings_store::name_valid(n))
         .context(USAGE)?;
     let (mut config, mut file, mut port) = (None, None, None);
+    let mut parent_pipe = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--key-file") if file.is_none() => {
@@ -218,6 +223,7 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             Some("--config") if config.is_none() => {
                 config = Some(PathBuf::from(args.next().context(USAGE)?))
             }
+            Some("--parent-pipe") if !parent_pipe => parent_pipe = true,
             Some("--port") if port.is_none() => {
                 port = Some(
                     args.next()
@@ -229,7 +235,21 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             _ => bail!(USAGE),
         }
     }
-    let key = read_key(&file.context(USAGE)?)?;
+    let key_file = file.context(USAGE)?;
+    if parent_pipe {
+        // Portal owns the pipe writer. EOF also stops this worker when the
+        // parent is killed before its async shutdown can run.
+        std::thread::Builder::new()
+            .name("webhook-parent-guard".into())
+            .spawn(|| {
+                let mut pipe = std::io::stdin().lock();
+                let mut bytes = [0_u8; 8];
+                while matches!(pipe.read(&mut bytes), Ok(n) if n > 0) {}
+                std::process::exit(0);
+            })
+            .context("Cannot supervise the portal parent.")?;
+    }
+    read_key(&key_file)?;
     let config = config
         .unwrap_or_else(crate::bootstrap::default_settings)
         .canonicalize()?;
@@ -237,17 +257,18 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.unwrap_or(35149))).await?;
     let state = Arc::new(State {
         chat,
-        key,
+        key_file,
         config,
         in_flight: Semaphore::new(1),
     });
     let limit = Arc::new(Semaphore::new(24));
     println!("http://{}{}", listener.local_addr()?, ROUTE);
     loop {
-        let Ok(slot) = limit.clone().acquire_owned().await else {
-            break;
-        };
         let (stream, _) = listener.accept().await?;
+        let Ok(slot) = limit.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         let state = state.clone();
         tokio::spawn(async move {
             let _slot = slot;
@@ -257,9 +278,12 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             });
             let connection = http1::Builder::new()
                 .keep_alive(false)
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(5))
+                .max_headers(32)
+                .max_buf_size(32_768)
                 .serve_connection(TokioIo::new(stream), service);
             let _ = tokio::time::timeout(Duration::from_secs(70), connection).await;
         });
     }
-    Ok(())
 }

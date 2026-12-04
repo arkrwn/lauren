@@ -23,6 +23,7 @@ pub struct VaultSettings {
 static VAULT: std::sync::OnceLock<crate::vault::Vault> = std::sync::OnceLock::new();
 
 pub fn credential(profile: &str, name: &str) -> Result<String> {
+    ensure!(env_name(name), "Invalid profile credential reference.");
     if let Some(vault) = VAULT.get() {
         return vault
             .get(profile, name)
@@ -350,7 +351,24 @@ fn persona_path(path: &Path) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn read_persona_file(root: &Path, path: &Path) -> Result<String> {
+fn trusted_owner_and_mode(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::geteuid().as_raw();
+    (metadata.uid() == uid || metadata.uid() == 0) && metadata.mode() & 0o022 == 0
+}
+
+fn check_prompt_directory(directory: &std::fs::File) -> Result<()> {
+    let metadata = directory
+        .metadata()
+        .context("cannot inspect prompt directory")?;
+    ensure!(
+        metadata.is_dir() && trusted_owner_and_mode(&metadata),
+        "prompt directory must be owned by Lauren's operator or root and cannot be writable by group/other"
+    );
+    Ok(())
+}
+
+fn read_trusted_markdown(root: &Path, path: &Path, max_bytes: usize) -> Result<String> {
     use rustix::fs::{Mode, OFlags, open, openat};
     use std::os::unix::fs::MetadataExt;
 
@@ -359,46 +377,55 @@ fn read_persona_file(root: &Path, path: &Path) -> Result<String> {
         .canonicalize()
         .context("settings directory unavailable")?;
     let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut parent =
-        open(&root, directory, Mode::empty()).context("cannot open settings directory")?;
+    let mut parent = std::fs::File::from(
+        open(&root, directory, Mode::empty()).context("cannot open settings directory")?,
+    );
+    check_prompt_directory(&parent)?;
     let mut parts = path.components().peekable();
     while let Some(Component::Normal(part)) = parts.next() {
         if parts.peek().is_some() {
-            parent = openat(&parent, part, directory, Mode::empty())
-                .context("persona parent must be a real local directory")?;
+            parent = std::fs::File::from(
+                openat(&parent, part, directory, Mode::empty())
+                    .context("prompt parent must be a real local directory")?,
+            );
+            check_prompt_directory(&parent)?;
             continue;
         }
-        // Nonblocking prevents an unexpected pipe from stalling startup. No
-        // instructions are read until the opened descriptor is validated.
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file = std::fs::File::from(
-            openat(&parent, part, flags, Mode::empty()).context("cannot open persona document")?,
+            openat(&parent, part, flags, Mode::empty()).context("cannot open Markdown document")?,
         );
-        let metadata = file.metadata().context("cannot inspect persona document")?;
+        let metadata = file
+            .metadata()
+            .context("cannot inspect Markdown document")?;
         ensure!(
             metadata.is_file() && metadata.nlink() == 1,
-            "persona document must be a regular Markdown file without hard links"
+            "prompt document must be a regular Markdown file without hard links"
         );
         ensure!(
-            metadata.len() <= MAX_PERSONA_BYTES as u64,
-            "persona document too large"
+            trusted_owner_and_mode(&metadata),
+            "prompt document must be owned by Lauren's operator or root and cannot be writable by group/other"
         );
-        let mut bytes = Vec::new();
-        file.take((MAX_PERSONA_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .context("cannot read persona document")?;
         ensure!(
-            bytes.len() <= MAX_PERSONA_BYTES,
-            "persona document too large"
+            metadata.len() <= max_bytes as u64,
+            "prompt document too large"
         );
-        let text = String::from_utf8(bytes).context("persona document is not UTF-8")?;
+        let mut text = String::new();
+        file.take(max_bytes as u64 + 1)
+            .read_to_string(&mut text)
+            .context("cannot read UTF-8 Markdown document")?;
+        ensure!(text.len() <= max_bytes, "prompt document too large");
         ensure!(
             !text.trim().is_empty() && !text.contains('\0'),
-            "persona document must contain Markdown text"
+            "prompt document must contain Markdown text"
         );
         return Ok(text);
     }
-    anyhow::bail!("expected a relative Markdown path")
+    bail!("expected a relative Markdown path")
+}
+
+fn read_persona_file(root: &Path, path: &Path) -> Result<String> {
+    read_trusted_markdown(root, path, MAX_PERSONA_BYTES)
 }
 
 pub fn endpoint(raw: &str) -> Result<Url> {
@@ -427,7 +454,26 @@ fn capability_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// These values authorize server management, not individual profile integrations.
+pub fn host_only_credential(name: &str) -> bool {
+    matches!(
+        name,
+        "LAUREN_TELEGRAM_MANAGER_TOKEN" | "LAUREN_VAULT_PASSWORD_FILE"
+    )
+}
+
+pub fn profile_name_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 fn env_name(name: &str) -> bool {
+    if host_only_credential(name) {
+        return false;
+    }
     let mut chars = name.bytes();
     chars
         .next()
@@ -435,14 +481,43 @@ fn env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
 }
 pub fn secret(name: &str) -> Result<String> {
+    ensure!(env_name(name), "Invalid profile credential reference.");
     let value =
         std::env::var(name).with_context(|| format!("missing environment variable {name}"))?;
     ensure!(!value.trim().is_empty(), "{name} is empty");
     Ok(value)
 }
+pub const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+
+/// Open once, then validate and read from the same descriptor.
+pub fn read_settings_text(path: &Path) -> Result<String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let file = std::fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_SETTINGS_BYTES,
+        "Settings must be a regular file no larger than 1 MiB."
+    );
+    ensure!(
+        trusted_owner_and_mode(&meta),
+        "Settings must be owned by Lauren's operator or root and cannot be writable by group/other."
+    );
+    let mut raw = String::new();
+    file.take(MAX_SETTINGS_BYTES + 1).read_to_string(&mut raw)?;
+    ensure!(
+        raw.len() as u64 <= MAX_SETTINGS_BYTES,
+        "Settings exceed 1 MiB."
+    );
+    Ok(raw)
+}
+
 impl Config {
-    pub fn load(path: &std::path::Path) -> Result<Self> {
-        let raw = std::fs::read_to_string(path).context("cannot read settings")?;
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = read_settings_text(path).context("cannot read settings")?;
         let mut cfg: Self = toml::from_str(&raw)
             .map_err(|e| anyhow::anyhow!("invalid settings TOML at byte range {:?}", e.span()))?;
         cfg.validate()?;
@@ -465,30 +540,12 @@ impl Config {
         let root = settings
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .canonicalize()
-            .context("skill directory unavailable")?;
+            .unwrap_or(Path::new("."));
         for profile in self.profiles.values_mut() {
             profile.loaded_skills.clear();
             for (name, file) in &profile.skill_files {
-                let path = root
-                    .join(file)
-                    .canonicalize()
-                    .context("configured skill unavailable")?;
-                ensure!(
-                    path.starts_with(&root) && path.is_file(),
-                    "skill file must stay within the settings directory"
-                );
-                let mut contents = String::new();
-                std::fs::File::open(&path)
-                    .context("cannot open skill file")?
-                    .take(4097)
-                    .read_to_string(&mut contents)
-                    .context("cannot read skill file")?;
-                ensure!(
-                    !contents.trim().is_empty() && contents.len() <= 4096,
-                    "skill file must contain 1–4096 bytes"
-                );
+                let contents = read_trusted_markdown(root, file, 4096)
+                    .context("cannot load configured skill file")?;
                 profile.loaded_skills.insert(name.clone(), contents);
             }
         }
@@ -505,13 +562,15 @@ impl Config {
         }
         let mut accounts = HashSet::new();
         let mut handsets = HashSet::new();
+        let mut profile_names = HashSet::new();
         for (name, p) in &self.profiles {
             ensure!(
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
-                "invalid profile name"
+                profile_name_valid(name),
+                "invalid profile name (maximum 48 characters)"
+            );
+            ensure!(
+                profile_names.insert(name.to_ascii_lowercase()),
+                "Profile names must be unique ignoring ASCII case."
             );
             let provider = self
                 .providers
@@ -553,6 +612,14 @@ impl Config {
                 }
             }
             p.builtin_tools.validate()?;
+            ensure!(
+                p.builtin_tools
+                    .web_search
+                    .as_ref()
+                    .and_then(|s| s.token_env.as_deref())
+                    .is_none_or(env_name),
+                "{name}: invalid web search token reference"
+            );
             ensure!(
                 p.handoff_peers.len() <= 16
                     && p.handoff_peers
@@ -727,6 +794,122 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_names_are_bounded_and_case_folded() {
+        let mut cfg: Config = toml::from_str(include_str!("../starter/lauren.toml")).unwrap();
+        cfg.validate().unwrap();
+        let p = cfg.profiles["personal"].clone();
+        cfg.profiles.insert("PERSONAL".into(), p.clone());
+        assert!(
+            cfg.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("ignoring ASCII case")
+        );
+        cfg.profiles.remove("PERSONAL");
+        cfg.profiles.insert("x".repeat(49), p);
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn host_only_secrets_are_not_profile_credentials() {
+        let mut cfg: Config = toml::from_str(include_str!("../starter/lauren.toml")).unwrap();
+        for reserved in [
+            "LAUREN_TELEGRAM_MANAGER_TOKEN",
+            "LAUREN_VAULT_PASSWORD_FILE",
+        ] {
+            cfg.profiles.get_mut("personal").unwrap().api_key_env = Some(reserved.into());
+            assert!(cfg.validate().is_err());
+            assert!(
+                credential("personal", reserved)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Invalid profile credential")
+            );
+            assert!(
+                secret(reserved)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Invalid profile credential")
+            );
+        }
+        cfg.profiles.get_mut("personal").unwrap().api_key_env = Some("OPENAI_API_KEY".into());
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn settings_reader_only_accepts_bounded_trusted_regular_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings");
+        std::fs::write(&file, "profile fixture").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_settings_text(&file).unwrap(), "profile fixture");
+        let alias = dir.path().join("alias");
+        symlink(&file, &alias).unwrap();
+        assert!(read_settings_text(&alias).is_err());
+        assert!(read_settings_text(dir.path()).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(read_settings_text(&file).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(MAX_SETTINGS_BYTES + 1)
+            .unwrap();
+        assert!(read_settings_text(&file).is_err());
+    }
+
+    #[test]
+    fn trusted_prompts_and_skills_reject_shared_write_paths() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("docs");
+        std::fs::create_dir(&nested).unwrap();
+        let markdown = nested.join("prompt.md");
+        std::fs::write(&markdown, "safe text fixture").unwrap();
+        let chmod = |path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        chmod(&nested, 0o755);
+        chmod(&markdown, 0o644);
+
+        let mut cfg: Config = toml::from_str(include_str!("../starter/lauren.toml")).unwrap();
+        let profile = cfg.profiles.get_mut("personal").unwrap();
+        profile.soul_file = Some("docs/prompt.md".into());
+        profile.rules_file = Some("docs/prompt.md".into());
+        profile.skill_files = BTreeMap::from([("trusted".into(), "docs/prompt.md".into())]);
+        let config = dir.path().join("lauren.toml");
+        std::fs::write(&config, toml::to_string(&cfg).unwrap()).unwrap();
+        chmod(&config, 0o644);
+        assert!(Config::load(&config).is_ok());
+
+        chmod(&markdown, 0o664);
+        let error = cfg
+            .profiles
+            .get_mut("personal")
+            .unwrap()
+            .load_persona_files(&config)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("writable by group/other"));
+        let error = cfg.load_skill_files(&config).unwrap_err();
+        assert!(format!("{error:#}").contains("writable by group/other"));
+        chmod(&markdown, 0o644);
+
+        chmod(&nested, 0o775);
+        assert!(cfg.load_skill_files(&config).is_err());
+        chmod(&nested, 0o755);
+        symlink(&markdown, nested.join("alias.md")).unwrap();
+        cfg.profiles
+            .get_mut("personal")
+            .unwrap()
+            .skill_files
+            .insert("trusted".into(), "docs/alias.md".into());
+        assert!(cfg.load_skill_files(&config).is_err());
+    }
+
     #[test]
     fn requires_secure_endpoints() {
         assert!(endpoint("http://example.test/v1").is_err());

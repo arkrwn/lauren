@@ -7,10 +7,11 @@ use crate::daemon::{Route, Runtime};
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::WhatsApp;
 use queue::{Queue, Turn};
+use rustix::fs::{Mode, OFlags, open, openat};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{IsTerminal, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    io::{ErrorKind, IsTerminal, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -29,64 +30,94 @@ fn now() -> Result<i64> {
 
 pub struct Account {
     directory: PathBuf,
+    dir: File,
     _lock: File,
+}
+
+fn private_file(dir: &File, name: &Path, access: OFlags) -> Result<File> {
+    let file = File::from(openat(
+        dir,
+        name,
+        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.uid() == rustix::process::geteuid().as_raw()
+            && meta.nlink() == 1
+            && meta.mode() & 0o077 == 0,
+        "WhatsApp state files must be private regular files owned by this user"
+    );
+    Ok(file)
+}
+
+fn check_state_files(path: &Path, dir: &File) -> Result<()> {
+    // Includes SQLite journal, WAL and shared-memory sidecars left after a stop.
+    for entry in fs::read_dir(path)? {
+        private_file(dir, Path::new(&entry?.file_name()), OFlags::RDONLY)
+            .context("Unsafe or inaccessible WhatsApp state file")?;
+    }
+    Ok(())
 }
 
 impl Account {
     pub fn open(parent: &Path, profile: &str, cfg: &WhatsApp) -> Result<Self> {
+        ensure!(
+            crate::settings_store::name_valid(profile)
+                && (5..=15).contains(&cfg.account.len())
+                && !cfg.account.starts_with('0')
+                && cfg.account.bytes().all(|c| c.is_ascii_digit()),
+            "Invalid WhatsApp profile or account"
+        );
         let directory = parent.join(format!(".lauren-whatsapp-{profile}-{}", cfg.account));
         match fs::DirBuilder::new().mode(0o700).create(&directory) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
             _ => {}
         }
-        let meta = fs::symlink_metadata(&directory)?;
+        let dir = File::from(open(
+            &directory,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let meta = dir.metadata()?;
         ensure!(
-            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
-            "WhatsApp state requires a private directory"
+            meta.is_dir()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0,
+            "WhatsApp state requires a private directory owned by this user"
         );
-        for entry in fs::read_dir(&directory)? {
-            ensure!(
-                entry?.file_type()?.is_file(),
-                "unexpected non-file in WhatsApp state"
-            );
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(directory.join("account.lock"))?;
+        let lock = private_file(
+            &dir,
+            Path::new("account.lock"),
+            OFlags::RDWR | OFlags::CREATE,
+        )?;
         lock.try_lock()
             .context("WhatsApp account is already in use")?;
+        check_state_files(&directory, &dir)?;
         Ok(Self {
             directory,
+            dir,
             _lock: lock,
         })
     }
 
-    fn state_file(&self, name: &str) -> Result<PathBuf> {
-        let path = self.directory.join(name);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        Ok(path)
+    fn state_file(&self, name: &str, create: bool) -> Result<PathBuf> {
+        let flags = OFlags::RDWR
+            | if create {
+                OFlags::CREATE
+            } else {
+                OFlags::empty()
+            };
+        check_state_files(&self.directory, &self.dir)?;
+        private_file(&self.dir, Path::new(name), flags)?;
+        Ok(self.directory.join(name))
     }
 
     pub async fn device_store(&self, cfg: &WhatsApp, must_be_paired: bool) -> Result<SqliteStore> {
-        let path = self.directory.join("device.sqlite");
-        if must_be_paired {
-            ensure!(
-                path.is_file(),
-                "pair the configured test handset with lauren whatsapp-pair first"
-            );
-        }
-        let path = self.state_file("device.sqlite")?;
+        let path = self
+            .state_file("device.sqlite", !must_be_paired)
+            .context("Check WhatsApp device state or pair the configured handset first")?;
         let db = SqliteStore::open(path.to_str().context("invalid device state path")?)
             .await
             .map_err(|_| anyhow::anyhow!("cannot open WhatsApp device state"))?;
@@ -358,7 +389,10 @@ pub async fn run(
     db: SqliteStore,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    let queue = Queue::open(&account.state_file("turns.sqlite")?, &cfg.allowed_users)?;
+    let queue = Queue::open(
+        &account.state_file("turns.sqlite", true)?,
+        &cfg.allowed_users,
+    )?;
     let handler = Handler(Arc::new(Mutex::new(Inbox {
         cfg,
         queue,
@@ -410,6 +444,27 @@ mod tests {
     };
 
     const PEER: &str = "15550101111";
+
+    #[test]
+    fn account_uses_private_state_files_and_preserves_existing_records() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let cfg = WhatsApp {
+            account: "15550102222".into(),
+            allowed_users: vec![PEER.into()],
+        };
+        let account = Account::open(home.path(), "fixture", &cfg)?;
+        let state = account.state_file("turns.sqlite", true)?;
+        assert_eq!(state.metadata()?.mode() & 0o777, 0o600);
+        fs::write(&state, b"local fixture record")?;
+        assert!(account.state_file("device.sqlite", false).is_err());
+        drop(account);
+        let reopened = Account::open(home.path(), "fixture", &cfg)?;
+        assert_eq!(
+            fs::read(reopened.state_file("turns.sqlite", false)?)?,
+            b"local fixture record"
+        );
+        Ok(())
+    }
 
     fn message(id: &str, timestamp: i64, from_me: bool) -> Event {
         let peer: Jid = format!("{PEER}@s.whatsapp.net").parse().unwrap();

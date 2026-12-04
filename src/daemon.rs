@@ -519,12 +519,14 @@ pub(crate) async fn run_inner(
             .clone()
             .map(|cfg| -> Result<_> {
                 let token = telegram_token(&name, &cfg)?;
-                let (bot, _) = token
-                    .split_once(':')
-                    .context("invalid Telegram token format")?;
-                let bot = bot
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("invalid Telegram bot ID"))?;
+                let bot = telegram_identity(
+                    &token,
+                    runtime
+                        .profile
+                        .telegram_link
+                        .as_ref()
+                        .map(|link| link.bot_id),
+                )?;
                 let receipts = Receipts::open(directory, bot)
                     .with_context(|| format!("{name}: cannot open Telegram receipt state"))?;
                 Ok((cfg, token, receipts))
@@ -632,6 +634,20 @@ pub(crate) fn telegram_token(profile: &str, cfg: &Telegram) -> Result<String> {
         "invalid Telegram token format"
     );
     Ok(token)
+}
+
+fn telegram_identity(token: &str, expected: Option<i64>) -> Result<u64> {
+    let (id, _) = token
+        .split_once(':')
+        .context("invalid Telegram token format")?;
+    let bot = id
+        .parse::<u64>()
+        .map_err(|_| anyhow::anyhow!("invalid Telegram bot ID"))?;
+    ensure!(
+        expected.is_none_or(|linked| u64::try_from(linked) == Ok(bot)),
+        "Telegram credential does not match the bot linked to this profile"
+    );
+    Ok(bot)
 }
 
 async fn telegram_call(http: &Client, api: &str, method: &str, body: Value) -> Result<Value> {
@@ -1436,3 +1452,19 @@ mod chat_acceptance {
 #[cfg(test)]
 #[path = "daemon_transport_tests.rs"]
 mod transport_tests;
+
+#[cfg(test)]
+mod telegram_identity_tests {
+    use super::telegram_identity;
+
+    #[test]
+    fn managed_credential_identity_is_required_but_manual_tokens_still_work() {
+        assert_eq!(telegram_identity("42:fixture", Some(42)).unwrap(), 42);
+        assert_eq!(telegram_identity("43:fixture", None).unwrap(), 43);
+        let error = telegram_identity("43:fixture", Some(42)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Telegram credential does not match the bot linked to this profile"
+        );
+    }
+}

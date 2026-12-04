@@ -55,7 +55,7 @@ pub fn show(command: Option<&str>) -> Result<()> {
             "Usage: lauren setup [--config PATH] [--port PORT] [--cert PEM --key PEM]\n\nCreate a starter profile if needed and start the local settings portal (default port 35148).\nExisting files are not overwritten. Then run lauren chat for a terminal test."
         }
         Some("config") => {
-            "Usage: lauren config set PROFILE [--provider NAME] [--model ID] [--key-ref NAME] [--config PATH]\n       lauren config vault-init [--config PATH]\n       lauren config unlock-file DEST [--config PATH]\n\nUpdate only the specified fields. Key references name environment or vault entries, not the secret itself. See lauren vault --help."
+            "Usage: lauren config set PROFILE [--provider NAME] [--model ID] [--key-ref NAME] [--config PATH]\n       lauren config vault-init [--config PATH]\n       lauren config vault-recover [--config PATH]\n       lauren config unlock-file DEST [--config PATH]\n\nUpdate only the specified fields. Key references name environment or vault entries, not the secret itself. See lauren vault --help."
         }
         Some("chat") => {
             "Usage: lauren chat [PROFILE] [--config PATH] [--no-context]\n       lauren chat --quick\n\nOpen a saved profile (default: personal), or start an unsaved OpenRouter chat.\n  --no-context  Don't attach saved memory or knowledge excerpts\nIn chat: /model shows the configured route; /reset clears the current session;\n/remember TEXT saves a note; /quit exits. Use /help for the full list."

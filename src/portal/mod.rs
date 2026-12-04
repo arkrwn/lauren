@@ -12,6 +12,7 @@ mod schedule_store;
 mod settings;
 mod telegram_connect;
 mod tls;
+mod webhook;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
@@ -35,6 +36,24 @@ use tokio::{
 };
 
 const PORT: u16 = 35148;
+// Launch the same process image even if the installed filename has been
+// atomically replaced while this portal is still running.
+fn managed_executable() -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(target_os = "linux")]
+    let executable = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let meta =
+        std::fs::metadata(&executable).context("Cannot inspect the running Lauren executable.")?;
+    let owner = rustix::process::geteuid().as_raw();
+    ensure!(
+        meta.is_file() && (meta.uid() == owner || meta.uid() == 0) && meta.mode() & 0o022 == 0,
+        "Lauren's executable must be a trusted regular file, not writable by group or others."
+    );
+    Ok(executable)
+}
+
 struct App {
     path: PathBuf,
     authority: String,
@@ -43,6 +62,7 @@ struct App {
     pairing: pairing::Pairing,
     telegram_connect: telegram_connect::Connect,
     gateway: gateway::Gateway,
+    webhooks: webhook::Webhooks,
     jobs: jobs::Jobs,
     offer_setup: bool,
 }
@@ -189,6 +209,7 @@ SHA-256: {}",
         pairing: Default::default(),
         telegram_connect: Default::default(),
         gateway: Default::default(),
+        webhooks: Default::default(),
         jobs: queued,
         offer_setup,
     });
@@ -216,7 +237,7 @@ SHA-256: {}",
         tokio::select! {
             result = &mut shutdown => {
                 result?;
-                tokio::join!(app.pairing.cancel(), app.gateway.shutdown());
+                tokio::join!(app.pairing.cancel(), app.gateway.shutdown(), app.webhooks.shutdown());
                 return Ok(());
             }
             connection = async {
@@ -550,6 +571,9 @@ impl App {
                 }
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
+        }
+        if route == "/api/webhook/settings" {
+            return self.webhooks.handle(&self.path, body).await;
         }
         if route == "/api/telegram/connect" {
             return self.telegram_connect.handle(&self.path, body).await;
