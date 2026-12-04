@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="la-access-") as directory:
             return response.status,response.read()
         finally:
             conn.close()
-    public = home / "public"; public.mkdir(mode=0o755)
+    public = home / "public"; public.mkdir(); public.chmod(0o755)
     unsafe = args.copy(); unsafe[unsafe.index(str(socket_path))] = str(public/"portal.sock")
     refused=subprocess.run(unsafe,env=env,capture_output=True,text=True,timeout=4)
     assert refused.returncode and "owner-only" in refused.stderr, refused.stderr
