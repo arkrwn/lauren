@@ -52,37 +52,42 @@
   </form>
 </dialog>
 <div class="shell">
-  <aside id="workspace-sidebar" class="sidebar" aria-label="Workspace sidebar">
-    <a href="/" class="brand" aria-label="Lauren overview" data-panel="overview">
-      <span class="brand-mark" aria-hidden="true">L</span>
-      <span><strong>Lauren</strong><small>Local workspace</small></span>
-    </a>
-    <div class="profile-area">
-      <p class="nav-caption">Profiles</p>
-      <nav id="profiles" aria-label="Profiles"></nav>
-      <details id="create-panel" hidden>
-        <summary>+ New profile</summary>
-        <form id="create" hidden>
-          <label>New profile <input name="name" required maxlength="48" placeholder="e.g. work"></label>
-          <button>Add profile</button>
-        </form>
-      </details>
-    </div>
-    <button type="button" id="mobile-menu" aria-controls="sections" aria-expanded="false" hidden>
-      <span>Menu</span><span id="mobile-current"></span><svg class="ui-icon menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-    </button>
+  <aside id="workspace-sidebar" class="sidebar" aria-label="Workspace dock">
     <nav id="sections" aria-label="Workspace pages" hidden>
-<div class="nav-group"><p>Workspace</p><button type="button" data-panel="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span class="nav-label">Overview</span></button><button type="button" data-panel="chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8 8 0 0 1-8 8H5l-3 2v-5a8 8 0 0 1 0-5 9.5 9.5 0 0 1 19 0Z"/></svg><span class="nav-label">Chat</span></button><button type="button" data-panel="tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10v4H7zM7 5H5v16h14V5h-2m-9 7 2 2 4-4m-6 8h8"/></svg><span class="nav-label">Tasks</span></button><button type="button" data-panel="prepared"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8m-8 4h5"/></svg><span class="nav-label">Prepared</span></button><button type="button" data-panel="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h10m4 0h2M10 4v6m4 4v6"/></svg><span class="nav-label">Settings</span></button></div>
-</nav>
+      <div class="nav-group">
+        <button type="button" data-panel="overview" aria-label="Overview" title="Overview"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 21.2 12 12 21.2 2.8 12zM12 8.6l3.4 3.4-3.4 3.4L8.6 12z"/></svg></button>
+        <button type="button" data-panel="chat" aria-label="Chat" title="Chat"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5ZM8 12h2l1.5-3 2 5 1-2H17"/></svg></button>
+        <button type="button" data-panel="tasks" aria-label="Tasks" title="Tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h7m4 0 2 2 3-4M4 13h7m4 0 2 2 3-4M4 19h7m4 0h5"/></svg></button>
+        <button type="button" data-panel="prepared" aria-label="Prepared" title="Prepared"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h13v12H5zM8 4h12v13M8 12h7m-7 4h4"/></svg></button>
+        <button type="button" data-panel="settings" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
+      </div>
+    </nav>
     <div class="sidebar-footer">
       <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
-      <span class="local-state"><span class="local-dot"></span> Local HTTPS only</span>
     </div>
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <div class="topbar-leading"><button type="button" id="sidebar-toggle" class="quiet icon-button" aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16m7-9-2 2 2 2"/></svg></button><p><span class="breadcrumb-root">Workspace <span class="crumb" aria-hidden="true">/</span></span> <strong id="breadcrumb">Overview</strong></p></div>
-      <span class="profile-badge" id="active-profile" hidden>Profile: <strong id="title">Profile settings</strong></span>
+      <div class="topbar-leading"><p><strong id="breadcrumb">Overview</strong></p></div>
+      <a href="/" class="brand" aria-label="Lauren overview" data-panel="overview">
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span><strong>Lauren</strong><small>Local workspace</small></span>
+      </a>
+      <details id="profile-picker" hidden>
+        <summary id="active-profile" class="profile-badge" aria-label="Switch profile"><span class="profile-symbol"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6zm-6 12a6 6 0 0 1 12 0"/></svg></span><strong id="title">Profile</strong><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg></summary>
+        <div class="profile-popover">
+          <p class="eyebrow">Profiles</p>
+          <nav id="profiles" aria-label="Profiles"></nav>
+          <details id="create-panel">
+            <summary><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> Create new profile</summary>
+            <form id="create">
+              <label>New profile <input name="name" required maxlength="48" placeholder="e.g. work"></label>
+              <button type="submit">Add profile</button>
+            </form>
+          </details>
+          <p id="profile-picker-status" class="note" role="status"></p>
+        </div>
+      </details>
     </header>
     <main id="main" tabindex="-1">
     <div class="page-heading">
@@ -134,43 +139,48 @@
     </section>
     <section data-view="chat" hidden>
       <div class="chat-layout">
-        <aside id="chat-sidebar" class="bot-sidebar" aria-label="Chat bots and threads">
-          <p class="eyebrow">Bots</p>
-          <nav id="chat-bots" class="chat-picker" aria-label="Chat bots"></nav>
-          <button type="button" id="chat-bots-more" class="quiet" aria-controls="chat-bots" aria-expanded="false" hidden>More</button>
-          <p id="conversations-label" class="eyebrow">Conversations</p>
-          <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
-          <div class="button-row chat-thread-actions">
-            <button type="button" id="chat-reset" class="quiet icon-button" aria-label="New chat" title="New chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-            <button type="button" id="chat-delete" class="quiet icon-button" aria-label="Delete chat" title="Delete chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>
-          </div>
-          <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
-          <p class="note chat-history-hint">Keeps a small, unencrypted copy in this tab only.</p>
-          <details id="chat-archive" class="surface">
-            <summary>Encrypted chat archive</summary>
-            <p class="note">Save an encrypted copy in this browser. Use a separate passphrase of at least 16 characters; it cannot be recovered.</p>
-            <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
-            <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+        <aside id="chat-sidebar" class="bot-sidebar" aria-label="Conversations" hidden>
+          <div class="conversation-heading">
+            <p id="conversations-label" class="eyebrow">Conversations</p>
             <div class="button-row chat-thread-actions">
-              <button type="button" id="archive-save">Save archive</button>
-              <button type="button" id="archive-restore" disabled>Restore archive</button>
-              <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
+              <button type="button" id="chat-reset" class="quiet icon-button" aria-label="New chat" title="New chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <button type="button" id="chat-delete" class="quiet icon-button" aria-label="Delete chat" title="Delete chat"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>
             </div>
-            <div class="archive-backup">
-              <button type="button" id="archive-export" disabled>Download encrypted backup</button>
-              <p class="note">Restore only to the same profile and model route. The backup stays in your browser.</p>
-              <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
-              <button type="button" id="archive-import" disabled>Import encrypted backup</button>
-            </div>
-            <p class="note" id="archive-status" role="status"></p>
+          </div>
+          <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
+          <details id="chat-storage">
+            <summary>Chat storage</summary>
+            <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats in this browser tab after reload</label>
+            <p class="note chat-history-hint">Keeps a small, unencrypted copy in this tab only.</p>
+            <details id="chat-archive" class="surface">
+              <summary>Encrypted chat archive</summary>
+              <p class="note">Save an encrypted copy in this browser. Use a separate passphrase of at least 16 characters; it cannot be recovered.</p>
+              <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
+              <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+              <div class="button-row chat-thread-actions">
+                <button type="button" id="archive-save">Save archive</button>
+                <button type="button" id="archive-restore" disabled>Restore archive</button>
+                <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
+              </div>
+              <div class="archive-backup">
+                <button type="button" id="archive-export" disabled>Download encrypted backup</button>
+                <p class="note">Restore only to the same profile and model route. The backup stays in your browser.</p>
+                <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
+                <button type="button" id="archive-import" disabled>Import encrypted backup</button>
+              </div>
+              <p class="note" id="archive-status" role="status"></p>
+            </details>
           </details>
         </aside>
         <div class="chat-stack">
-          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false" class="icon-button" aria-label="Bots &amp; chats" title="Bots &amp; chats"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14m3-9h5m-5 4h5"/></svg></button></div>
-          <nav class="channel-tabs" aria-label="Chat workspace">
-            <button type="button" id="conversation-tab" aria-pressed="true">Conversation</button>
-            <button type="button" id="activity-tab" aria-pressed="false">Handoffs</button>
-          </nav>
+          <div class="chat-toolbar">
+            <button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false" class="quiet icon-button" aria-label="Conversations" title="Conversations"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14m3-9h5m-5 4h5"/></svg></button>
+            <p id="chat-route" class="chat-route"></p>
+            <nav class="channel-tabs" aria-label="Chat workspace">
+              <button type="button" id="conversation-tab" class="quiet icon-button" aria-label="Conversation" title="Conversation" aria-pressed="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
+              <button type="button" id="activity-tab" class="quiet icon-button" aria-label="Handoffs" title="Handoffs" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/></svg></button>
+            </nav>
+          </div>
           <div id="conversation-panel">
             <div id="chat-transcript" tabindex="0" aria-label="Conversation transcript">
               <div id="chat-empty" class="empty-state"><strong>What’s on your mind?</strong><p>Message your bot, or type <kbd>/help</kbd>.</p></div>
