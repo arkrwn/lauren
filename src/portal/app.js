@@ -34,6 +34,7 @@ let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissin
 const chats = new Map();
 // Tab memory only: do not serialize vault unlocks with chat drafts or archives.
 const chatUnlocks = new Map();
+let showAllChatBots = false;
 let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
@@ -103,10 +104,13 @@ function showPanel(view) {
   if (view !== "channels") stopPreview();
   if (view !== "model") $("catalog-pass").value = "";
   panel = view;
+  document.body.dataset.workspaceView = view;
   if (view !== "chat") {
     window.laurenArchive?.clear();
     window.laurenVoice?.stop();
     $("chat-form").elements.passphrase.value = "";
+    $("chat-options").open = false;
+    setChatSidebar(false);
     handoffEpoch++;
   }
   if (view !== "tasks") {
@@ -145,7 +149,13 @@ function showPanel(view) {
   if (view === "gateway" && selected) gatewayAction("status");
   if (view === "tasks" && selected) refreshTasks();
   if (view === "prepared" && selected) refreshPrepared();
-  if (view === "chat" && selected && !$("activity-panel").hidden) refreshHandoffs();
+  if (view === "chat" && selected) {
+    if (!$("activity-panel").hidden) refreshHandoffs();
+    else {
+      const transcript = $("chat-transcript");
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+  }
 }
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
@@ -941,25 +951,90 @@ function currentThread(name) {
   const session = botChat(name);
   return session.threads.find(thread => thread.id === session.current);
 }
-function renderBots() {
-  $("chat-bots").replaceChildren();
-  $("job-target-select").replaceChildren();
-  for (const bot of botProfiles) {
+function setChatSidebar(open) {
+  $("chat-sidebar").classList.toggle("is-open",open);
+  $("chat-sidebar-toggle").setAttribute("aria-expanded",String(open));
+}
+$("chat-sidebar-toggle").onclick = event => setChatSidebar(event.currentTarget.getAttribute("aria-expanded") !== "true");
+$("chat-sidebar").addEventListener("keydown",event => {
+  if (event.key !== "Escape" || !$("chat-sidebar").classList.contains("is-open")) return;
+  setChatSidebar(false);
+  $("chat-sidebar-toggle").focus({preventScroll:true});
+});
+function renderChatBots() {
+  const list = $("chat-bots"), more = $("chat-bots-more");
+  const active = botProfiles.findIndex(bot => bot.name === selected);
+  const visible = showAllChatBots ? botProfiles :
+    active < 3 ? botProfiles.slice(0,3) : [...botProfiles.slice(0,2),botProfiles[active]];
+  list.replaceChildren();
+  for (const bot of visible) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = bot.name;
+    button.textContent = button.title = bot.name;
     button.setAttribute("aria-current",String(bot.name === selected));
     button.onclick = () => {
       if (bot.name === selected) return;
       if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
+      closeChatSidebarAfterSelect();
       openProfile(bot.name).catch(error => status(error.message,true));
     };
-    $("chat-bots").append(button);
-    if (bot.name !== selected) {
-      const option = document.createElement("option");
-      option.value = option.textContent = bot.name;
-      $("job-target-select").append(option);
-    }
+    list.append(button);
+  }
+  more.hidden = botProfiles.length <= 3;
+  more.textContent = showAllChatBots ? "Less" : "More (" + (botProfiles.length - 3) + ")";
+  more.setAttribute("aria-expanded",String(showAllChatBots));
+}
+$("chat-bots-more").onclick = () => {
+  showAllChatBots = !showAllChatBots;
+  renderChatBots();
+  if (showAllChatBots) $("chat-bots").children[3]?.focus();
+};
+function closeChatSidebarAfterSelect() {
+  if (!$("chat-sidebar").classList.contains("is-open")) return;
+  setChatSidebar(false);
+  if ($("chat-sidebar-toggle").getClientRects().length) $("chat-sidebar-toggle").focus({preventScroll:true});
+}
+function renderBots() {
+  renderChatBots();
+  $("job-target-select").replaceChildren();
+  for (const bot of botProfiles) if (bot.name !== selected) {
+    const option = document.createElement("option");
+    option.value = option.textContent = bot.name;
+    $("job-target-select").append(option);
+  }
+}
+function chooseConversation(id) {
+  const session = botChat(selected), thread = currentThread(selected);
+  if (thread.id === id || !session.threads.some(candidate => candidate.id === id)) return;
+  const form = $("chat-form");
+  thread.draft = form.elements.prompt.value;
+  window.laurenVoice?.stop();
+  session.current = id;
+  saveHistory(selected);
+  form.reset();
+  form.elements.prompt.value = currentThread(selected).draft || "";
+  renderChat();
+  if ($("chat-sidebar").classList.contains("is-open")) closeChatSidebarAfterSelect();
+  else $("conversation").querySelector('[aria-current="true"]')?.focus({preventScroll:true});
+}
+function renderConversations(session, thread) {
+  const list = $("conversation");
+  if (list.dataset.thread === thread.id && list.children.length === session.threads.length &&
+      session.threads.every((item,i) => list.children[i].firstElementChild?.dataset.threadId === item.id &&
+        list.children[i].firstElementChild?.textContent === item.title)) return;
+  const focusedId = document.activeElement?.dataset.threadId;
+  list.replaceChildren();
+  list.dataset.thread = thread.id;
+  for (const candidate of session.threads) {
+    const row = document.createElement("li"), button = document.createElement("button");
+    button.type = "button";
+    button.dataset.threadId = candidate.id;
+    button.textContent = button.title = candidate.title;
+    button.setAttribute("aria-current",String(candidate.id === thread.id));
+    button.onclick = () => chooseConversation(candidate.id);
+    row.append(button);
+    list.append(row);
+    if (focusedId === candidate.id) button.focus({preventScroll:true});
   }
 }
 function refreshChatUnlock() {
@@ -972,21 +1047,16 @@ $("chat-lock").onclick = () => {
   chatUnlocks.delete(selected);
   $("chat-form").elements.passphrase.value = "";
   refreshChatUnlock();
+  $("chat-options").open = false;
+  $("chat-form").elements.passphrase.focus({preventScroll:true});
   $("chat-status").textContent = "Provider key locked in this tab.";
 };
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
-  const picker = $("conversation"), lines = $("chat-lines");
+  const lines = $("chat-lines");
   $("keep-chat").checked = Boolean(session.keep);
   const button = $("chat-send");
-  picker.replaceChildren();
-  for (const candidate of session.threads) {
-    const option = document.createElement("option");
-    option.value = candidate.id;
-    option.textContent = candidate.title;
-    picker.append(option);
-  }
-  picker.value = thread.id;
+  renderConversations(session,thread);
   lines.replaceChildren();
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
   for (const [index,[prompt,reply]] of thread.turns.entries()) {
@@ -999,7 +1069,8 @@ function renderChat() {
     const row = appendRecord(lines,"Lauren",thread.partial);
     row.dataset.partial = "true";
   }
-  lines.scrollTop = lines.scrollHeight;
+  const transcript = $("chat-transcript");
+  transcript.scrollTop = transcript.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
   button.disabled = thread.pending;
   $("chat-lock").disabled = session.threads.some(chat => chat.pending);
@@ -1042,6 +1113,7 @@ function addEditAction(row,name,source,index) {
 function resetChat() {
   window.laurenVoice?.stop();
   const session = botChat(selected), thread = newThread();
+  currentThread(selected).draft = $("chat-form").elements.prompt.value;
   if (session.threads.length >= 12) {
     const last = session.threads.findLastIndex(candidate => !candidate.pending);
     if (last >= 0) session.threads.splice(last,1);
@@ -1052,6 +1124,8 @@ function resetChat() {
   saveHistory(selected);
   $("chat-form").reset();
   renderChat();
+  closeChatSidebarAfterSelect();
+  $("chat-form").elements.prompt.focus({preventScroll:true});
 }
 $("chat-delete").onclick = () => {
   const name = selected, session = botChat(name), thread = currentThread(name);
@@ -1063,15 +1137,8 @@ $("chat-delete").onclick = () => {
   saveHistory(name);
   $("chat-form").reset();
   renderChat();
-  $("conversation").focus({preventScroll:true});
+  $("conversation").querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   $("chat-status").textContent = "Conversation deleted from this tab.";
-};
-$("conversation").onchange = event => {
-  window.laurenVoice?.stop();
-  botChat(selected).current = event.target.value;
-  saveHistory(selected);
-  $("chat-form").reset();
-  renderChat();
 };
 function appendRecord(list, title, value, canCopy = false, formatted = false) {
   const row = document.createElement("li");
@@ -1129,6 +1196,7 @@ function handleCommand(command,name) {
   if (command === "/new") { resetChat(); return; }
   if (command === "/activity") { navigate("tasks"); return; }
   if (command === "/help") {
+    $("chat-options").open = true;
     $("chat-command-list").hidden = false;
     $("chat-command-list").open = true;
     return;
@@ -1186,6 +1254,8 @@ $("chat-form").onsubmit = async event => {
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
   form.elements.passphrase.value = "";
   form.elements.prompt.value = "";
+  thread.draft = "";
+  $("chat-options").open = false;
   thread.pending = true;
   thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
@@ -1198,8 +1268,12 @@ $("chat-form").onsubmit = async event => {
       thread.partial = value;
       if (name !== selected || currentThread(name) !== thread) return;
       const line = $("chat-lines").querySelector("[data-partial] p");
-      if (line) line.textContent = value;
-      else renderChat();
+      if (line) {
+        const viewport = $("chat-transcript");
+        const following = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 48;
+        line.textContent = value;
+        if (following) viewport.scrollTop = viewport.scrollHeight;
+      } else renderChat();
     },thread.abort.signal,usage=>recordUsage(thread,usage));
     if (passphrase) chatUnlocks.set(name, passphrase);
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
@@ -1211,7 +1285,8 @@ $("chat-form").onsubmit = async event => {
     thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
       : promptForUnlock ? "Draft kept. Unlock the provider key once for this tab, then send again."
       : "No complete reply. Your draft was kept. " + error.message;
-    if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = prompt;
+    if (!thread.draft) thread.draft = prompt;
+    if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = thread.draft;
   } finally {
     thread.pending = false;
     delete thread.abort;

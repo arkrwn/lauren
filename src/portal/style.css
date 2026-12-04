@@ -267,3 +267,66 @@ details,.empty-state{background:#201e21}
 .prepared-text pre{padding:.7rem .85rem;overflow:auto;background:var(--field);border-radius:10px}
 .prepared-text a{color:var(--accent)}
 .prepared-actions{margin-top:.65rem}
+
+/* Keep the transcript, navigation, and composer on independent scroll tracks. */
+body[data-workspace-view="chat"] .shell{height:100dvh;min-height:0;overflow:hidden}
+body[data-workspace-view="chat"] .workspace{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+body[data-workspace-view="chat"] main{display:flex;flex:1;flex-direction:column;min-height:0;padding-block:18px 14px;overflow:hidden}
+body[data-workspace-view="chat"] .page-heading{margin-bottom:12px}
+body[data-workspace-view="chat"] main > footer{display:none}
+[data-view="chat"]{flex:1;min-height:0}
+.chat-layout{height:100%;position:relative}
+.chat-layout .bot-sidebar{overflow-y:auto;overscroll-behavior:contain}
+#chat-sidebar-toggle{display:none}
+#chat-bots,.chat-picker{display:grid;gap:5px;list-style:none;padding:3px;margin:0;max-height:none;overflow:visible}
+.chat-picker button{width:100%;min-height:36px;text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:.4rem .6rem}
+#conversations-label{margin-top:16px}
+#chat-bots-more{width:100%;margin:5px 0 0;min-height:34px;color:var(--accent)}
+.chat-stack{display:grid;grid-template-rows:auto auto minmax(0,1fr);min-width:0;min-height:0}
+.chat-stack > .section-bar{margin-bottom:9px;align-items:center}
+.chat-stack > .section-bar p{margin-top:2px}
+.chat-stack #conversation-panel{display:flex;flex-direction:column;min-height:0;width:100%;margin:0 auto}
+#activity-panel,#chat-transcript{min-height:0;overflow:auto;overscroll-behavior:contain}
+#chat-transcript{flex:1;padding-right:4px;scrollbar-gutter:stable}
+#chat-lines{max-height:none;overflow:visible;margin-bottom:.55rem}
+#chat-composer{flex:none;background:var(--canvas);padding-block:7px env(safe-area-inset-bottom,0px)}
+#chat-form{margin-top:0;padding:9px 12px}
+#chat-form > label{margin:.2rem 0 .35rem}
+#chat-form textarea{min-height:44px;max-height:23dvh}
+#chat-status{margin:.25rem 0 0;font-size:.83rem;max-height:3em;overflow:auto}
+#chat-status:empty{display:none}
+.chat-compose-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#chat-options{position:relative;border:0;margin:0;padding:0;background:none}
+#chat-options > summary{padding:8px 9px;white-space:nowrap}
+.chat-options-panel{position:absolute;bottom:calc(100% + 8px);left:0;z-index:5;width:min(310px,calc(100vw - 58px));max-height:min(42dvh,300px);overflow:auto;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 30px #0006}
+.chat-options-panel label{margin:.35rem 0;font-size:.86rem}
+.chat-options-panel .button-row{justify-content:flex-start}
+#chat-command-list{margin:8px 0 0}
+
+@media(max-width:760px){
+  body[data-workspace-view="chat"] .shell{display:flex;flex-direction:column}
+  body[data-workspace-view="chat"] .sidebar{flex:none;max-height:34dvh;overflow:auto}
+  body[data-workspace-view="chat"] .brand,
+  body[data-workspace-view="chat"] .page-heading > p:last-child{display:none}
+  body[data-workspace-view="chat"] .topbar{min-height:33px;padding-block:3px}
+  body[data-workspace-view="chat"] .page-heading{margin-bottom:5px}
+  body[data-workspace-view="chat"] main{padding-block:8px}
+  .chat-layout{grid-template-columns:minmax(0,1fr);gap:0}
+  .chat-layout .bot-sidebar{display:none;position:absolute;z-index:6;inset:47px auto auto 0;width:min(290px,100%);max-height:min(57dvh,calc(100% - 53px));box-shadow:0 12px 36px #0008}
+  .chat-layout .bot-sidebar.is-open{display:block}
+  #chat-sidebar-toggle{display:block;min-height:36px;padding:.35rem .55rem;font-size:.84rem}
+  .chat-stack .channel-tabs button{min-height:36px;padding:.35rem .62rem}
+  #chat-form{padding:6px 9px}
+  #chat-form button{min-height:36px;padding:.4rem .55rem}
+}
+
+/* Shell surfaces separate by tone rather than mismatched horizontal rules. */
+.sidebar{padding-top:0;border:0;background:linear-gradient(180deg,#201f22,var(--sidebar) 38%,#19181b)}
+.sidebar .brand{min-height:var(--header-height);padding:0 6px}
+.profile-area{border:0;background:linear-gradient(180deg,#222125,transparent)}
+.topbar{border:0;background:linear-gradient(180deg,#201f22,#1b1a1d)}
+.chat-layout .bot-sidebar{border:0;background:linear-gradient(180deg,#211f23,#1b1a1d)}
+@media(max-width:760px){
+  .sidebar{padding-top:10px}
+  .sidebar .brand{min-height:0;padding:0 0 8px}
+}

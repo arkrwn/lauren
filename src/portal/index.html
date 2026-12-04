@@ -109,10 +109,12 @@
     </section>
     <section data-view="chat" hidden>
       <div class="chat-layout">
-        <aside class="bot-sidebar" aria-label="Chat bots and threads">
+        <aside id="chat-sidebar" class="bot-sidebar" aria-label="Chat bots and threads">
           <p class="eyebrow">Bots</p>
-          <nav id="chat-bots" aria-label="Chat bots"></nav>
-          <label>Conversation <select id="conversation" aria-label="Conversation"></select></label>
+          <nav id="chat-bots" class="chat-picker" aria-label="Chat bots"></nav>
+          <button type="button" id="chat-bots-more" class="quiet" aria-controls="chat-bots" aria-expanded="false" hidden>More</button>
+          <p id="conversations-label" class="eyebrow">Conversations</p>
+          <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
           <div class="button-row chat-thread-actions">
             <button type="button" id="chat-reset">New chat</button>
             <button type="button" id="chat-delete" class="quiet">Delete chat</button>
@@ -139,21 +141,15 @@
           </details>
         </aside>
         <div class="chat-stack">
-          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div></div>
+          <div class="section-intro section-bar"><div><h2 id="chat-bot-title">Conversation</h2><p id="chat-route"></p></div><button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false">Bots &amp; chats</button></div>
           <nav class="channel-tabs" aria-label="Chat workspace">
             <button type="button" id="conversation-tab" aria-pressed="true">Conversation</button>
             <button type="button" id="activity-tab" aria-pressed="false">Handoffs</button>
           </nav>
           <div id="conversation-panel">
-            <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>This chat is local. Your saved model receives only the message, up to six recent turns, and any context you opt into.</p></div>
-            <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
-            <form id="chat-form">
-              <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
-              <label class="flag"><input name="context" type="checkbox"> Include matching manual local references in this turn</label>
-              <label class="flag"><input name="knowledge" type="checkbox"> Search indexed knowledge for this turn</label>
-              <label id="chat-unlock" hidden>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"><span id="chat-unlock-note" class="note">Unlocks your saved provider key once for this tab. It does not encrypt chat messages.</span></label>
-              <div class="button-row"><button class="primary" id="chat-send">Send message</button><button type="button" id="chat-lock" hidden>Lock provider key</button><button type="button" id="chat-stop" hidden>Stop reply</button><button type="button" id="chat-help">Commands</button></div>
-            </form>
+            <div id="chat-transcript" tabindex="0" aria-label="Conversation transcript">
+              <div id="chat-empty" class="empty-state"><strong>Start a conversation</strong><p>This chat is local. Your saved model receives only the message, up to six recent turns, and any context you opt into.</p></div>
+              <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
             <section id="live-mode" class="surface" hidden aria-label="Live Mode">
               <div class="section-intro"><h3>Live Mode <span class="note">Experimental</span></h3>
               <p>Your microphone stays open until you stop. Only detected speech is sent to the configured transcription service. Model replies go to the configured speech service.</p></div>
@@ -163,10 +159,28 @@
                 <button type="button" id="live-stop" hidden>Stop Live Mode</button></div>
               <p id="live-status" role="status"></p>
             </section>
-            <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
-              <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
-            </details>
+            </div>
+            <div id="chat-composer">
+            <form id="chat-form">
+              <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
+              <label id="chat-unlock" hidden>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"><span id="chat-unlock-note" class="note">Unlocks your saved provider key once for this tab. It does not encrypt chat messages.</span></label>
+              <div class="chat-compose-actions">
+                <details id="chat-options">
+                  <summary>Chat options</summary>
+                  <div class="chat-options-panel">
+                    <label class="flag"><input name="context" type="checkbox"> Include matching manual local references in this turn</label>
+                    <label class="flag"><input name="knowledge" type="checkbox"> Search indexed knowledge for this turn</label>
+                    <div class="button-row"><button type="button" id="chat-lock" hidden>Lock provider key</button><button type="button" id="chat-help">Commands</button></div>
+                    <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
+                      <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
+                    </details>
+                  </div>
+                </details>
+                <div class="button-row"><button type="button" id="chat-stop" hidden>Stop reply</button><button class="primary" id="chat-send">Send message</button></div>
+              </div>
+            </form>
             <p id="chat-status" role="status"></p>
+            </div>
           </div>
           <div id="activity-panel" hidden>
             <p class="note">Looking for worker runs? <button type="button" data-panel="tasks">Open Tasks</button></p>
