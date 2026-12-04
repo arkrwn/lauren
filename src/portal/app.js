@@ -234,6 +234,7 @@ async function openProfile(name) {
     $("reference-create").open = false;
     referenceFilter = {query:"",kind:""};
     referencePage = 1;
+    for (const settings of document.querySelectorAll("[data-channel-access]")) settings.open = false;
     showPlatform("telegram");
   }
   if (selected !== name || revision !== result.revision) {
@@ -302,6 +303,9 @@ async function openProfile(name) {
     const element = profile.elements.namedItem(key);
     if (element.type === "checkbox") element.checked = value;
     else element.value = value;
+  }
+  if (!profile.elements.whatsapp_number.value && pairing?.name === name && (!pairing.done || pairing.linked)) {
+    profile.elements.whatsapp_number.value = pairing.account;
   }
   $("title").textContent = name;
   $("active-profile").hidden = false;
@@ -428,6 +432,8 @@ $("discard").onclick = () => {
 profile.addEventListener("input", event => {
   if (event.target.closest("#fallback-edit")) { fallbackDirty = true; updateDirty(); return; }
   if (event.target.closest("#catalog")) return;
+  // Before the channel is enabled, the handset number is only a pairing draft.
+  if (event.target === profile.elements.whatsapp_number && !profile.elements.whatsapp.checked) return;
   dirty = true;
   updateDirty();
   updateProviderNote();
@@ -860,6 +866,7 @@ function renderPairing() {
   const visible = pairingVisible(pairing);
   $("pair-info").textContent = visible ? pairing.message : "";
   $("pair").disabled = Boolean(pairing && !pairing.done);
+  profile.elements.whatsapp_number.readOnly = Boolean(visible && !pairing.done);
   $("cancel").hidden = !visible || pairing.starting || pairing.done;
   $("cancel").disabled = Boolean(visible && pairing.cancelling);
   if (!visible || pairing.done || pairing.cancelling) stopPreview();
@@ -884,6 +891,8 @@ async function poll(attempt) {
     } else if (result.done || !attempt.cancelling) {
       attempt.message = result.message;
       attempt.done = result.done;
+      attempt.linked = result.linked === true;
+      if (visible && attempt.linked) $("whatsapp-access").open = true;
     }
   } catch (error) {
     if (attempt !== pairing || attempt.done) return;
@@ -900,16 +909,19 @@ async function poll(attempt) {
 }
 $("pair").onclick = async () => {
   if (pairing && !pairing.done) return;
-  if (dirty || fallbackDirty) {
-    $("pair-info").textContent = "Save profile changes before linking WhatsApp.";
+  const input = profile.elements.whatsapp_number;
+  const account = input.value.trim();
+  if (!/^\+?[1-9][0-9]{4,14}$/.test(account)) {
+    $("pair-info").textContent = "Enter the handset number with its country code, digits only.";
+    input.focus();
     return;
   }
   clearTimeout(timer);
-  const attempt = {name:selected, starting:true, message:"Starting WhatsApp pairing…"};
+  const attempt = {name:selected, account, starting:true, message:"Starting WhatsApp pairing…"};
   pairing = attempt;
   renderPairing();
   try {
-    const result = await api("pair", {name:attempt.name}, AbortSignal.timeout(5000));
+    const result = await api("pair", {name:attempt.name, account}, AbortSignal.timeout(5000));
     attempt.message = result.message;
   } catch (error) {
     attempt.message = error.message;

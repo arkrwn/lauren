@@ -141,6 +141,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert call("profile", {"name":"personal"})["fallback"]["models"][0]["model"] == "fixture-backup"
             current = updated
             call("pair", {"name":"personal"}, want=400)
+            call("pair", {"name":"personal","account":"../not-a-number"}, want=400)
             call("create", {"name": "work", "revision": current["revision"]})
             assert "work" in cli("profiles")
             assert (home/"profiles"/"work"/"SOUL.md").is_file()
