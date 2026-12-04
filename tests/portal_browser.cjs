@@ -99,7 +99,18 @@ const settingsRoutes = {
   Channels:"operations", Gateway:"operations", Webhook:"operations", Voice:"operations",
   "Tools & handoff":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
 };
+const settingsModal = page => page.getByRole("dialog",{name:"Settings",exact:true});
+async function dismissSettings(page) {
+  const modal = settingsModal(page);
+  if (await modal.isVisible()) await modal.getByRole("button",{name:"Close settings"}).click();
+  await modal.waitFor({state:"hidden"});
+}
+async function workspacePage(page,name,options) {
+  await dismissSettings(page);
+  await page.locator("#sections").getByRole("button",{name,exact:true}).click(options);
+}
 async function settingsPage(page,name) {
+  await page.locator("#sections").waitFor();
   const group = settingsRoutes[name];
   const nav = page.locator("#settings-nav");
   if (!await nav.isVisible()) await page.locator("#sections").getByRole("button",{name:"Settings",exact:true}).click();
@@ -109,16 +120,19 @@ async function settingsPage(page,name) {
     const child = nav.locator('[data-settings-pages="' + group + '"]').getByRole("button",{name,exact:true});
     if (await child.getAttribute("aria-current") !== "page") await child.click();
   }
-  await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+  await settingsModal(page).locator("#settings-page-title").filter({hasText:new RegExp("^"+name+"$")}).waitFor();
   assert.equal(await nav.locator('[data-settings-group][aria-pressed="true"]').count(),1);
   assert.equal(await tab.getAttribute("aria-pressed"),"true",name+" keeps its parent category selected");
   assert.equal(await nav.locator("[data-settings-pages]:visible").count(),["appearance","data","account"].includes(group)?0:1);
 }
 async function pickProfile(page,name) {
+  const previousSetting = await settingsModal(page).isVisible() ? await page.locator("#settings-page-title").textContent() : null;
+  await dismissSettings(page);
   if (!await page.locator("#profiles").isVisible()) await page.locator("#active-profile").click();
   await page.locator("#profiles").getByRole("button",{name,exact:true}).click();
   await waitText(page.locator("#title"),name);
   await page.locator("#profiles").waitFor({state:"hidden"});
+  if (previousSetting) await settingsPage(page,previousSetting);
 }
 async function main() {
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -224,18 +238,36 @@ async function main() {
   await waitText(page.locator("#title"), "personal");
   await settingsPage(page,"Model");
   assert.equal(new URL(page.url()).hash,"#model");
-  await page.goBack();
+  const settingsTrigger = page.locator('#sections [data-panel="settings"]');
+  const modal = settingsModal(page);
+  assert.equal(await modal.locator("#settings-title").evaluate(el=>el === document.activeElement),true);
+  await page.locator('#sections [data-panel="overview"]').evaluate(el=>el.focus());
+  assert.equal(await modal.locator("#settings-title").evaluate(el=>el === document.activeElement),true,"workspace is inert while Settings is modal");
+  const draftModel = modal.getByLabel("Model ID",{exact:true});
+  const originalModel = await draftModel.inputValue();
+  await draftModel.fill("fixture-unsaved-modal-draft");
+  await page.keyboard.press("Escape");
+  await modal.waitFor({state:"hidden"});
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
+  assert.equal(await settingsTrigger.evaluate(el=>el === document.activeElement),true,"Escape restores focus to the opener");
   await page.goForward();
-  await page.getByRole("heading",{level:1,name:"Model"}).waitFor();
-  const topMenu = page.getByRole("navigation",{name:"Workspace pages"});
-  assert.deepEqual(await topMenu.getByRole("button").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Settings"]);
+  await modal.locator("#settings-page-title").filter({hasText:"Model"}).waitFor();
+  assert.equal(await draftModel.inputValue(),"fixture-unsaved-modal-draft","closing Settings does not discard edits");
+  await draftModel.fill(originalModel);
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#discard").click();
+  await waitText(page.locator("#change-state"),"No unsaved changes");
+  await page.goBack();
+  await modal.waitFor({state:"hidden"});
+  await page.goForward();
+  await modal.locator("#settings-page-title").filter({hasText:"Model"}).waitFor();
+  assert.deepEqual(await page.locator("#sections button").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Settings"]);
   const categories = page.getByRole("navigation",{name:"Settings categories"});
   assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance","Data Control","Account"]);
-  assert.match(await page.locator("#page-group").innerText(),/SETTINGS.*CONFIGURATIONS/i);
+  assert.equal(await categories.getByRole("button",{name:"Configurations"}).getAttribute("aria-pressed"),"true");
   const operations = categories.getByRole("button",{name:"Operations"});
   await operations.press("Enter");
-  await page.getByRole("heading",{level:1,name:"Channels"}).waitFor();
+  await modal.locator("#settings-page-title").filter({hasText:"Channels"}).waitFor();
   assert.equal(await operations.evaluate(el=>el===document.activeElement),true,"keyboard focus stays on the chosen category");
   const operationPages = page.getByRole("navigation",{name:"Operations pages"});
   assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff"]);
@@ -252,6 +284,13 @@ async function main() {
     }
   }
   await page.setViewportSize({width:1440,height:980});
+  await dismissSettings(page);
+  await profileTrigger.click();
+  await page.getByRole("button",{name:"Account settings",exact:true}).click();
+  await modal.locator("#settings-page-title").filter({hasText:"Account"}).waitFor();
+  await modal.getByRole("button",{name:"Sign out",exact:true}).waitFor();
+  await dismissSettings(page);
+  assert.equal(await profileTrigger.evaluate(el=>el === document.activeElement),true,"Account close restores focus to the profile picker");
   await settingsPage(page,"Model");
   if (process.env.LAUREN_TEST_SCREENSHOTS) {
     await settingsPage(page,"Webhook");
@@ -301,9 +340,9 @@ async function main() {
   assert.equal(await page.locator("#profile").getByLabel("Model ID",{exact:true}).inputValue(),"fixture-second");
   await settingsPage(page,"Memory & knowledge");
   await page.goto(origin+"/#apps");
-  await page.getByRole("heading",{level:1,name:"Channels",exact:true}).waitFor();
+  await modal.locator("#settings-page-title").filter({hasText:"Channels"}).waitFor();
   assert.equal(await page.locator("#app-inventory").count(),0);
-  await page.getByRole("button",{name:"Overview",exact:true}).click();
+  await workspacePage(page,"Overview");
   assert.equal(await startSetup.isVisible(),false,"configured profiles no longer show setup in Overview");
   await waitText(page.locator("#overview-task-count"),"0 complete");
   await settingsPage(page,"Memory & knowledge");
@@ -340,7 +379,7 @@ async function main() {
   await waitText(page.locator("#reference-page"),"Page 2 of 2");
   assert.equal(await page.locator("#reference-list li").count(),1);
   await waitText(page.locator("#reference-list"),"Fixture pager 0");
-  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await workspacePage(page,"Chat");
   assert.equal(await page.locator("#conversation").evaluate(el=>el.tagName),"UL","sessions are a vertical list, not a dropdown");
   const chatOptions = page.locator("#chat-options");
   const contextOption = page.getByLabel("Include matching manual local references in this turn");
@@ -376,8 +415,12 @@ async function main() {
   const chatWidth = () => page.locator("#conversation-panel").evaluate(el=>el.getBoundingClientRect().width);
   const openWidth = await chatWidth();
   await page.locator("#chat-sidebar-toggle").click();
-  assert(await chatWidth() > openWidth+170,"closing conversations gives the chat the full workspace");
-  assert(await chatWidth() > 1300,"composer follows the available width");
+  assert(await chatWidth() > openWidth+170,"closing conversations gives the chat more width");
+  const inspectorToggle = page.locator("#chat-inspector-toggle");
+  const inspectorWasOpen = await inspectorToggle.getAttribute("aria-expanded") === "true";
+  if (inspectorWasOpen) await inspectorToggle.click();
+  assert(await chatWidth() > 1300,"composer follows the available width when both side panels are closed");
+  if (inspectorWasOpen) await inspectorToggle.click();
   await page.locator("#chat-sidebar-toggle").click();
   if (process.env.LAUREN_TEST_SCREENSHOTS) {
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"chat-dock-desktop.png"),animations:"disabled"});
@@ -411,6 +454,7 @@ async function main() {
   await waitText(page.locator("#chat-access-status"),"Cannot unlock");
   await unlock.getByLabel("Vault passphrase").fill(fakePassphrase);
   await unlock.getByRole("button",{name:"Unlock chat"}).click();
+  await modal.waitFor({state:"hidden"});
   await page.getByRole("heading",{level:1,name:"Chat",exact:true}).waitFor();
   assert.equal(await promptInput.inputValue(),"browser test message","draft survives a trip to Vault and back");
   fs.writeFileSync(passwordFile,fakePassphrase);
@@ -436,7 +480,7 @@ async function main() {
   await page.getByLabel("Message",{exact:true}).fill("/usage");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"1 replied turns");
-  await page.getByRole("button",{name:"Tasks",exact:true}).click({timeout:4000});
+  await workspacePage(page,"Tasks",{timeout:4000});
   await waitText(page.locator("#page-title"),"Tasks");
   await waitText(page.locator("#job-list"),"No jobs yet");
   await page.getByText("Run a worker or consult another bot").click();
@@ -470,7 +514,7 @@ async function main() {
   await waitText(draft,"Dismissed");
   await draft.getByRole("button",{name:"Return to review",exact:true}).click();
   await waitText(draft,"Needs review");
-  await page.getByRole("button",{name:"Tasks",exact:true}).click();
+  await workspacePage(page,"Tasks");
 
   await page.getByLabel("Task to share").fill("Browser stop running worker");
   assert.equal(await page.locator('#job-form input[type="password"]').count(),0);
@@ -515,11 +559,11 @@ async function main() {
   assert(!(await page.locator("#job-list").innerText()).includes("Browser stop running worker"));
   await pickProfile(page,"personal");
   await waitText(runningJob,"cancelled");
-  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await workspacePage(page,"Chat");
   await page.getByLabel("Message",{exact:true}).fill("/activity");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#page-title"),"Tasks");
-  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await workspacePage(page,"Chat");
   await page.getByRole("button",{name:"New chat",exact:true}).click();
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await settingsPage(page,"Gateway");
@@ -658,8 +702,10 @@ async function main() {
   await page.setViewportSize({width:360,height:800});
   const mobileNav = async name => {
     if (settingsRoutes[name]) await settingsPage(page,name);
-    else await page.locator("#sections").getByRole("button",{name,exact:true}).click();
-    await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+    else {
+      await workspacePage(page,name);
+      await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
+    }
   };
   assert.equal(await page.locator("#sections [data-panel]").count(),4,"Only Settings appears in the main menu");
   await mobileNav("Appearance");
@@ -695,7 +741,7 @@ async function main() {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
     assert(await page.locator("#theme-toggle").isVisible());
-    const overflowControls = await page.evaluate(() => [...document.querySelectorAll("main button:not([hidden])")].filter(el=>{
+    const overflowControls = await page.evaluate(() => [...document.querySelectorAll("main button:not([hidden]), #settings-content button:not([hidden])")].filter(el=>{
       const r=el.getBoundingClientRect();
       return r.width && r.height && (r.left < -1 || r.right > innerWidth+1);
     }).map(el=>el.textContent));
@@ -755,8 +801,9 @@ async function main() {
   await connect.getByLabel("API key",{exact:true}).fill(fakeKey);
   await connect.getByLabel("Vault passphrase",{exact:true}).fill(fakePassphrase);
   await connect.getByRole("button",{name:"Save and open chat"}).click();
+  await connect.waitFor({state:"hidden"});
+  await modal.waitFor({state:"hidden"});
   await page.getByRole("heading",{level:1,name:"Chat",exact:true}).waitFor();
-  assert.equal(await connect.isVisible(),false);
   assert(await page.getByLabel("Message",{exact:true}).evaluate(el=>el === document.activeElement));
   await page.getByLabel("Message",{exact:true}).fill("Browser streaming proof");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -777,12 +824,12 @@ async function main() {
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"51 input · 12 output");
   await waitText(page.locator("#chat-status"),"Not a billing total.");
-  await page.getByRole("button",{name:"Overview",exact:true}).click();
+  await workspacePage(page,"Overview");
   await waitText(page.locator("#overview-tokens"),"63");
   assert.equal(await page.locator("#overview-trend meter").count(),7);
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-usage-mobile.png"),animations:"disabled"});
-  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await workspacePage(page,"Chat");
 
   const beforeEdit = chatCalls, originalThread = await currentChat();
   const latestPrompt = page.locator('#chat-lines li[data-role="You"]').last();
@@ -937,7 +984,7 @@ async function main() {
 
   assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith("laurenArchiveV1:")).length),0);
   await temporaryHistory.uncheck();
-  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await workspacePage(page,"Chat");
   await showSidebar();
   const conversations = page.locator("#conversation");
   const originalConversation = await currentChat();
@@ -1024,7 +1071,7 @@ async function main() {
   assert.equal(check.status,0,check.stderr);
   console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, Webhook Settings, encrypted local archive, and virtual-mic Live Mode passed.");
 }
-main().catch(error => {console.error(error.message); process.exitCode=1;}).finally(async () => {
+main().catch(error => {console.error(error.stack || error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();
   if (proc && proc.exitCode === null) {
     await new Promise(resolve => {

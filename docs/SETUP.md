@@ -71,22 +71,28 @@ generated certificate, stop the portal, move the old private
 `portal-tls/` directory aside, and run `lauren portal --init-cert` again.
 Reissue trust only for the replacement certificate.
 
-## Browser chat history
+## Chat workspace and browser history
 
-The portal does not save chat transcripts to the server. **Keep chats in this
-browser tab after reload** is optional and stores a limited, unencrypted copy
-in that tab. **Delete chat** removes only the selected conversation and its
+The prompt stays in the center of the chat column and grows while you type.
+Type `/` for local command suggestions. **Bot details** opens the profile photo,
+model state, channel setup links, and recent assistant and task activity. Channel
+badges show saved configuration, not live gateway health. Optional profile
+photos are kept in the current browser and are not uploaded or synced.
+
+The portal does not save chat transcripts to the server. By default, a limited,
+unencrypted copy survives reload in the current browser tab. To disable this,
+open **Settings → Data Control** and turn on **Temporary mode for this profile**. **Delete chat** removes only the selected conversation and its
 retained copy after confirmation. It does not erase profile memory or messages
 already delivered to a provider or channel.
 
-**Encrypted chat archive** separately saves a manual snapshot of up to six
+In **Settings → Data Control**, **Encrypted chat backup** saves a manual snapshot of up to six
 non-empty conversations, with up to twelve completed turns each. It requires a
 separate passphrase of at least 16 characters (no recovery). The browser saves
 only ciphertext, never the passphrase, and sends neither to Lauren's server.
 Restore uses the same browser origin, profile, model route and passphrase.
 It restores into the active tab, replacing existing chats only after
 confirmation. Restoration turns off unencrypted tab retention for that profile.
-Delete the archive separately if you no longer want that copy. **Download encrypted backup** creates a
+Delete the archive separately if you no longer want that copy. **Export encrypted backup** creates a
 separately encrypted file from the saved snapshot. Keep the file and its
 passphrase somewhere safe. To move it to another browser or installation,
 select the same profile name and model route, choose the backup file, enter
@@ -95,7 +101,7 @@ new encrypted local archive; **Restore archive** separately opens the chats.
 Neither the backup file nor its passphrase is uploaded. To replace an archive
 protected by a different passphrase, export or remove that archive first.
 
-In **Activity & handoffs**, the profile that started a task can use **Stop
+In **Tasks → Runs**, the profile that started a task can use **Stop
 task** while it is running. Lauren stops waiting locally and discards any
 late result. A provider that already received the request may still finish
 or bill for it.
@@ -161,10 +167,11 @@ gateway, schedule, or channel. Never send a Vault passphrase in chat.
 
 ## Settings and appearance
 
-Open **Settings** from the sidebar. **Configurations** contains Model, Persona,
-Vault, and Memory & knowledge. **Operations** contains Channels, Apps,
-Gateway, Webhook, Voice, and Tools & handoff.
-Older direct links to individual pages still work.
+Open **Settings** from the dock to see its dialog without leaving Chat or
+other workspace pages. Close it with **Close settings** or Escape.
+**Configurations** contains Model, Persona, Vault, and Memory & knowledge.
+**Operations** contains Channels, Gateway, Webhook, Voice, and Tools & handoff.
+Older direct links to individual settings still open the corresponding section.
 
 Under **Appearance**, choose a theme and font, or type the name of an
 installed font, and set the reading size to Small, Normal, Medium, Large, or X-Large.
@@ -368,8 +375,8 @@ manager so the socket file is cleaned up even after an unclean termination.
 The connector must verify the origin's certificate and hostname. A Cloudflare
 Origin CA certificate authenticates this origin hop; visitors still receive the
 edge's public certificate. Authentication via the connector survives a Lauren
-restart as long as the identity-provider session is valid. Vault unlock remains
-tab-only and chat history remains opt-in; neither is the Access session.
+restart as long as the identity-provider session is valid. Local tab chat
+history and temporary Vault access are separate from the Access session.
 
 ## Optional owner sign-in
 
