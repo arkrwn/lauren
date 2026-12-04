@@ -19,31 +19,6 @@ function saveTheme(value) {
   try { localStorage.setItem(themeStorage,mode); } catch {}
 }
 themeToggle.onclick = () => saveTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
-const sidebarToggle = $("sidebar-toggle");
-const sidebarStorage = "laurenSidebarV1";
-function setWorkspaceSidebar(collapsed) {
-  document.documentElement.dataset.sidebar = collapsed ? "collapsed" : "expanded";
-  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
-  sidebarToggle.setAttribute("aria-label",label);
-  sidebarToggle.title = label;
-}
-let startCollapsed = false;
-try { startCollapsed = localStorage.getItem(sidebarStorage) === "collapsed"; } catch {}
-setWorkspaceSidebar(startCollapsed);
-for (const item of $("sections").querySelectorAll("button[data-panel]")) {
-  const label = item.querySelector(".nav-label")?.textContent.trim();
-  if (label) {
-    item.setAttribute("aria-label",label);
-    item.title = label;
-  }
-}
-sidebarToggle.onclick = () => {
-  document.documentElement.dataset.sidebarAnimate = "true";
-  const collapsed = sidebarToggle.getAttribute("aria-expanded") === "true";
-  setWorkspaceSidebar(collapsed);
-  try { localStorage.setItem(sidebarStorage,collapsed ? "collapsed" : "expanded"); } catch {}
-};
 const appearanceStorage = "laurenAppearanceV1";
 const fontChoices = {
   system: 'system-ui,-apple-system,"Segoe UI",sans-serif',
@@ -124,7 +99,7 @@ function portalHeaders() {
 }
 const pages = {
   overview:["Workspace","Overview","Model, Vault, and channel status."],
-  chat:["Workspace","Chat","Choose a bot and start a chat."],
+  chat:["Workspace","Chat","Open a conversation."],
   tasks:["Workspace","Tasks","Work in progress and scheduled runs."],
   prepared:["Workspace","Prepared","Drafts ready for review."],
   memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
@@ -176,7 +151,6 @@ let telegramFlow = null, telegramTimer = null;
 const chats = new Map();
 // Tab memory only: do not serialize vault unlocks with chat drafts or archives.
 const chatUnlocks = new Map();
-let showAllChatBots = false;
 let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 function status(text, isError = false) {
@@ -251,7 +225,7 @@ function showPanel(view) {
     window.laurenArchive?.clear();
     window.laurenVoice?.stop();
     $("chat-options").open = false;
-    setChatSidebar(false);
+    if (!wideChat.matches) setChatSidebar(false);
     handoffEpoch++;
   }
   if (view !== "tasks") {
@@ -275,7 +249,6 @@ function showPanel(view) {
   $("page-description").textContent = description;
   $("page-help").open = false;
   $("breadcrumb").textContent = settingsGroup ? "Settings / " + title : title;
-  $("mobile-current").textContent = settingsGroup ? "Settings" : title;
   document.title = title + " · Lauren";
   for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
   for (const button of $("sections").querySelectorAll("button[data-panel]")) {
@@ -314,16 +287,21 @@ async function list(preferred) {
   revision = result.revision;
   $("profiles").replaceChildren();
   botProfiles = result.profiles;
-  $("create").hidden = false;
-  $("create-panel").hidden = false;
   for (const item of result.profiles) {
     const button = document.createElement("button");
     button.textContent = item.name;
     button.dataset.name = item.name;
     button.title = item.name;
-    button.onclick = () => {
+    button.type = "button";
+    button.onclick = async () => {
+      if (item.name === selected) { closeProfiles(true); return; }
       if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
-      openProfile(item.name).catch(e => status(e.message, true));
+      const focusWasInside = profilePicker.contains(document.activeElement);
+      $("profile-picker-status").textContent = "";
+      try {
+        await openProfile(item.name);
+        closeProfiles(focusWasInside && profilePicker.contains(document.activeElement));
+      } catch (e) { $("profile-picker-status").textContent = e.message; }
     };
     $("profiles").append(button);
   }
@@ -361,6 +339,7 @@ async function openProfile(name) {
     showPlatform("telegram");
   }
   if (selected !== name || revision !== result.revision) {
+    if (selected && selected !== name) currentThread(selected).draft = $("chat-form").elements.prompt.value;
     window.laurenVoice?.stop();
     $("chat-form").reset();
     $("job-form").reset();
@@ -392,7 +371,7 @@ async function openProfile(name) {
   $("gateway-unlock").hidden = !activeVault;
   $("job-unlock").hidden = !activeVault;
   $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
-  $("chat-bot-title").textContent = name;
+  $("chat-route").title = $("chat-route").textContent;
   const summary = botProfiles.find(bot => bot.name === name);
   if (summary) Object.assign(summary,{model:result.settings.model,provider:result.settings.provider,
     telegram:result.settings.telegram,slack:result.settings.slack,whatsapp:result.settings.whatsapp});
@@ -445,7 +424,8 @@ async function openProfile(name) {
     profile.elements.whatsapp_number.value = pairing.account;
   }
   $("title").textContent = name;
-  $("active-profile").hidden = false;
+  $("active-profile").setAttribute("aria-label", "Switch profile: " + name);
+  $("profile-picker").hidden = false;
   $("welcome").textContent = name === "personal" ? "Your personal workspace" : name;
   $("overview-model").textContent = result.settings.model;
   $("overview-provider").textContent = result.settings.provider;
@@ -461,8 +441,8 @@ async function openProfile(name) {
     addRow($("tools-info"),[type,entries.join(", ") || "None"]);
   for (const button of $("profiles").querySelectorAll("button")) button.setAttribute("aria-current", String(button.dataset.name === name));
   $("sections").hidden = false;
-  $("mobile-menu").hidden = false;
   profile.hidden = false;
+  $("chat-form").elements.prompt.value = currentThread(name).draft || "";
   window.laurenVoice?.configure(result.speech);
   loadApps(result);
   dirty = false;
@@ -522,18 +502,28 @@ function navigate(view, updateUrl = true, preserveFocus = false) {
   scheduleTelegram(telegramFlow);
   if (!preserveFocus) $("main").focus({preventScroll:true});
   window.scrollTo(0,0);
-  mobileMenu(false);
+  closeProfiles();
 }
-function mobileMenu(open) {
-  $("mobile-menu").setAttribute("aria-expanded",String(open));
-  $("sections").classList.toggle("is-open",open);
+const profilePicker = $("profile-picker");
+function closeProfiles(restoreFocus = false) {
+  if (!profilePicker.open) return;
+  profilePicker.open = false;
+  $("create-panel").open = false;
+  if (restoreFocus) $("active-profile").focus({preventScroll:true});
 }
-$("mobile-menu").onclick = () => mobileMenu($("mobile-menu").getAttribute("aria-expanded") !== "true");
-$("sections").addEventListener("keydown", event => {
-  if (event.key === "Escape" && $("mobile-menu").getAttribute("aria-expanded") === "true") {
-    mobileMenu(false);
-    $("mobile-menu").focus();
+profilePicker.addEventListener("toggle", () => {
+  if (!profilePicker.open) {
+    $("create-panel").open = false;
+    $("profile-picker-status").textContent = "";
   }
+});
+profilePicker.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !profilePicker.open) return;
+  event.preventDefault();
+  closeProfiles(true);
+});
+document.addEventListener("click", event => {
+  if (!profilePicker.contains(event.target)) closeProfiles();
 });
 document.addEventListener("click", event => {
   const target = event.target.closest("[data-panel]");
@@ -593,12 +583,15 @@ action(profile, async () => {
 });
 action($("create"), async () => {
   if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
+  $("profile-picker-status").textContent = "";
   const name = $("create").elements.namedItem("name").value.trim();
-  const result = await api("create",{name, revision});
-  $("create").reset();
-  $("create-panel").open = false;
-  await list(name);
-  status(result.message);
+  try {
+    const result = await api("create",{name, revision});
+    await list(name);
+    $("create").reset();
+    closeProfiles(profilePicker.contains(document.activeElement));
+    status(result.message);
+  } catch (error) { $("profile-picker-status").textContent = error.message; }
 });
 action($("provider"), async () => {
   if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
@@ -1282,54 +1275,28 @@ function currentThread(name) {
   const session = botChat(name);
   return session.threads.find(thread => thread.id === session.current);
 }
+const wideChat = window.matchMedia("(min-width: 961px)");
 function setChatSidebar(open) {
-  if (open) {
-    $("chat-options").open = false;
-  }
+  if (open) $("chat-options").open = false;
+  $("chat-sidebar").hidden = !open;
   $("chat-sidebar").classList.toggle("is-open",open);
+  $("chat-sidebar").parentElement.classList.toggle("has-sidebar",open);
   $("chat-sidebar-toggle").setAttribute("aria-expanded",String(open));
 }
+setChatSidebar(wideChat.matches);
+wideChat.addEventListener("change", event => setChatSidebar(event.matches));
 $("chat-sidebar-toggle").onclick = event => setChatSidebar(event.currentTarget.getAttribute("aria-expanded") !== "true");
 $("chat-sidebar").addEventListener("keydown",event => {
-  if (event.key !== "Escape" || !$("chat-sidebar").classList.contains("is-open")) return;
+  if (event.key !== "Escape" || $("chat-sidebar").hidden) return;
   setChatSidebar(false);
   $("chat-sidebar-toggle").focus({preventScroll:true});
 });
-function renderChatBots() {
-  const list = $("chat-bots"), more = $("chat-bots-more");
-  const active = botProfiles.findIndex(bot => bot.name === selected);
-  const visible = showAllChatBots ? botProfiles :
-    active < 3 ? botProfiles.slice(0,3) : [...botProfiles.slice(0,2),botProfiles[active]];
-  list.replaceChildren();
-  for (const bot of visible) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = button.title = bot.name;
-    button.setAttribute("aria-current",String(bot.name === selected));
-    button.onclick = () => {
-      if (bot.name === selected) return;
-      if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
-      closeChatSidebarAfterSelect();
-      openProfile(bot.name).catch(error => status(error.message,true));
-    };
-    list.append(button);
-  }
-  more.hidden = botProfiles.length <= 3;
-  more.textContent = showAllChatBots ? "Less" : "More (" + (botProfiles.length - 3) + ")";
-  more.setAttribute("aria-expanded",String(showAllChatBots));
-}
-$("chat-bots-more").onclick = () => {
-  showAllChatBots = !showAllChatBots;
-  renderChatBots();
-  if (showAllChatBots) $("chat-bots").children[3]?.focus();
-};
 function closeChatSidebarAfterSelect() {
-  if (!$("chat-sidebar").classList.contains("is-open")) return;
+  if (wideChat.matches || $("chat-sidebar").hidden) return;
   setChatSidebar(false);
-  if ($("chat-sidebar-toggle").getClientRects().length) $("chat-sidebar-toggle").focus({preventScroll:true});
+  $("chat-sidebar-toggle").focus({preventScroll:true});
 }
 function renderBots() {
-  renderChatBots();
   $("job-target-select").replaceChildren();
   for (const bot of botProfiles) if (bot.name !== selected) {
     const option = document.createElement("option");
@@ -1348,7 +1315,7 @@ function chooseConversation(id) {
   form.reset();
   form.elements.prompt.value = currentThread(selected).draft || "";
   renderChat();
-  if ($("chat-sidebar").classList.contains("is-open")) closeChatSidebarAfterSelect();
+  if (!wideChat.matches && !$("chat-sidebar").hidden) closeChatSidebarAfterSelect();
   else $("conversation").querySelector('[aria-current="true"]')?.focus({preventScroll:true});
 }
 function renderConversations(session, thread) {

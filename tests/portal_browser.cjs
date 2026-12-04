@@ -102,11 +102,7 @@ const settingsRoutes = {
 async function settingsPage(page,name) {
   const group = settingsRoutes[name];
   const nav = page.locator("#settings-nav");
-  if (!await nav.isVisible()) {
-    const menu = page.locator("#mobile-menu");
-    if (await menu.isVisible() && await menu.getAttribute("aria-expanded") !== "true") await menu.click();
-    await page.locator("#sections").getByRole("button",{name:"Settings",exact:true}).click();
-  }
+  if (!await nav.isVisible()) await page.locator("#sections").getByRole("button",{name:"Settings",exact:true}).click();
   const tab = nav.locator('[data-settings-group="' + group + '"]');
   if (await tab.getAttribute("aria-pressed") !== "true") await tab.click();
   if (group !== "appearance") {
@@ -117,6 +113,12 @@ async function settingsPage(page,name) {
   assert.equal(await nav.locator('[data-settings-group][aria-pressed="true"]').count(),1);
   assert.equal(await tab.getAttribute("aria-pressed"),"true",name+" keeps its parent category selected");
   assert.equal(await nav.locator("[data-settings-pages]:visible").count(),group==="appearance"?0:1);
+}
+async function pickProfile(page,name) {
+  if (!await page.locator("#profiles").isVisible()) await page.locator("#active-profile").click();
+  await page.locator("#profiles").getByRole("button",{name,exact:true}).click();
+  await waitText(page.locator("#title"),name);
+  await page.locator("#profiles").waitFor({state:"hidden"});
 }
 async function main() {
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
@@ -175,16 +177,18 @@ async function main() {
   assert.equal(await wizard.isVisible(),false);
   assert(await startSetup.evaluate(element => element === document.activeElement));
   await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
-  assert.equal(await page.locator('#sections [aria-current="page"]').innerText(),"Overview");
+  assert.equal(await page.locator('#sections [aria-current="page"]').getAttribute("aria-label"),"Overview");
   const shell = await page.evaluate(() => {
-    const brand = document.querySelector(".sidebar .brand").getBoundingClientRect();
+    const brand = document.querySelector(".topbar .brand").getBoundingClientRect();
     const top = document.querySelector(".topbar").getBoundingClientRect();
-    const border = (sel,side) => getComputedStyle(document.querySelector(sel))["border"+side+"Width"];
-    return {aligned:Math.abs((brand.top+brand.bottom)-(top.top+top.bottom)) < 2,
-       lines:[border(".sidebar","Right"),border(".topbar","Bottom"),border(".profile-area","Top"),border(".profile-area","Bottom")]};
+    const dock = document.querySelector("#sections").getBoundingClientRect();
+    const profile = document.querySelector("#active-profile").getBoundingClientRect();
+    return {centered:Math.abs(brand.left+brand.width/2-top.width/2)<1,
+      dockCentered:Math.abs(dock.top+dock.height/2-innerHeight/2)<1,
+      profileRight:profile.right>innerWidth-45};
   });
-  assert(shell.aligned,"brand and breadcrumb share a vertical center");
-  assert.deepEqual(shell.lines,["0px","0px","0px","0px"],"shell uses surface tones rather than divider lines");
+  assert(shell.centered && shell.dockCentered && shell.profileRight,"desktop centers the brand and vertical dock independently");
+  assert.equal(await page.locator("#workspace-sidebar #profiles").count(),0);
   const lightToggle = page.getByRole("button",{name:"Switch to light mode",exact:true});
   await lightToggle.click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
@@ -205,21 +209,18 @@ async function main() {
   await page.emulateMedia({reducedMotion:"no-preference"});
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true,animations:"disabled"});
-  const workspaceRail = page.locator("#workspace-sidebar");
-  await page.getByRole("button",{name:"Collapse sidebar",exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector("#workspace-sidebar").getBoundingClientRect().width<=75);
-  assert(await page.getByRole("navigation",{name:"Workspace pages"}).getByRole("button",{name:"Chat",exact:true}).isVisible());
-  await page.reload();
-  await page.getByRole("button",{name:"Expand sidebar",exact:true}).waitFor();
-  await page.waitForFunction(()=>document.querySelector("#workspace-sidebar").getBoundingClientRect().width<=75);
-  assert(await workspaceRail.evaluate(el=>el.getBoundingClientRect().width<=75));
-  await page.getByRole("button",{name:"Expand sidebar",exact:true}).click();
-  await page.getByRole("button",{name:"Collapse sidebar",exact:true}).waitFor();
-  await page.getByText("+ New profile",{exact:true}).click();
+  const profileTrigger = page.locator("#active-profile");
+  await profileTrigger.click();
+  await page.locator("#profiles button").first().focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#profiles").isVisible(),false);
+  assert(await profileTrigger.evaluate(el=>el===document.activeElement));
+  await profileTrigger.click();
+  await page.getByText("Create new profile",{exact:true}).click();
   await page.getByLabel("New profile").fill("work");
   await page.getByRole("button",{name:"Add profile"}).click();
   await waitText(page.locator("#title"), "work");
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(page.locator("#title"), "personal");
   await settingsPage(page,"Model");
   assert.equal(new URL(page.url()).hash,"#model");
@@ -228,7 +229,7 @@ async function main() {
   await page.goForward();
   await page.getByRole("heading",{level:1,name:"Model"}).waitFor();
   const topMenu = page.getByRole("navigation",{name:"Workspace pages"});
-  assert.deepEqual(await topMenu.getByRole("button").allTextContents(),["Overview","Chat","Tasks","Prepared","Settings"]);
+  assert.deepEqual(await topMenu.getByRole("button").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Prepared","Settings"]);
   const categories = page.getByRole("navigation",{name:"Settings categories"});
   assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance"]);
   assert.match(await page.locator("#page-group").innerText(),/SETTINGS.*CONFIGURATIONS/i);
@@ -362,13 +363,19 @@ async function main() {
     assert(geometry.viewport - geometry.bottom <= 112,"composer stays near the bottom, not halfway up a tall mobile viewport");
   };
   await assertStickyComposer();
-  await page.evaluate(() => { window.realBots=botProfiles; botProfiles=[...botProfiles,...Array.from({length:8},(_,i)=>({name:"fixture-bot-"+i}))]; renderChatBots(); });
-  assert.equal(await page.locator("#chat-bots button").count(),3);
-  await page.getByRole("button",{name:"More (7)",exact:true}).click();
-  assert.equal(await page.locator("#chat-bots button").count(),10);
-  await page.getByRole("button",{name:"Less",exact:true}).click();
-  assert.equal(await page.locator("#chat-bots button").count(),3);
-  await page.evaluate(() => { botProfiles=window.realBots; delete window.realBots; renderChatBots(); });
+  assert.equal(await page.locator("#chat-bots").count(),0,"profiles are not duplicated in Chat");
+  const chatWidth = () => page.locator("#conversation-panel").evaluate(el=>el.getBoundingClientRect().width);
+  const openWidth = await chatWidth();
+  await page.locator("#chat-sidebar-toggle").click();
+  assert(await chatWidth() > openWidth+170,"closing conversations gives the chat the full workspace");
+  assert(await chatWidth() > 1300,"composer follows the available width");
+  await page.locator("#chat-sidebar-toggle").click();
+  if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"chat-dock-desktop.png"),animations:"disabled"});
+    await profileTrigger.click();
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"profile-dock-desktop.png"),animations:"disabled"});
+    await page.keyboard.press("Escape");
+  }
   const promptInput = page.getByLabel("Message", {exact:true});
   assert.equal(await page.locator('#chat-form input[type="password"]').count(),0,"the composer never carries credentials");
   assert.equal(await page.locator("#chat-provider-access").isVisible(),false,"a server-managed Vault needs no button in chat");
@@ -403,10 +410,12 @@ async function main() {
   await firstReply.getByRole("button",{name:"Copy reply",exact:true}).click({timeout:3000});
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"Browser fixture chat reply");
   await waitText(firstReply.getByRole("status"),"Copied");
-  await page.locator("#chat-bots").getByRole("button",{name:"work",exact:true}).click();
-  await waitText(page.locator("#chat-bot-title"),"work");
+  await promptInput.fill("This draft stays in my profile");
+  await pickProfile(page,"work");
   assert.equal(await page.locator("#chat-lines li").count(),0);
-  await page.locator("#chat-bots").getByRole("button",{name:"personal",exact:true}).click();
+  assert.equal(await promptInput.inputValue(),"");
+  await pickProfile(page,"personal");
+  assert.equal(await promptInput.inputValue(),"This draft stays in my profile");
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
   await page.getByLabel("Message",{exact:true}).fill("/usage");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -425,10 +434,10 @@ async function main() {
   await waitText(draft,"Browser fixture chat reply");
   await draft.getByRole("button",{name:"Copy draft",exact:true}).click();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"Browser fixture chat reply");
-  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await pickProfile(page,"work");
   await waitText(page.locator("#prepared-status"),"No prepared drafts");
   assert.equal(await draft.count(),0);
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(draft,"Browser fixture chat reply");
 
   await draft.getByRole("button",{name:"Mark reviewed",exact:true}).click();
@@ -477,10 +486,10 @@ async function main() {
   assert.equal(await planRows.filter({hasText:"cancelled"}).count(),2);
 
 
-  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await pickProfile(page,"work");
   await waitText(page.locator("#job-list"),"No jobs yet");
   assert(!(await page.locator("#job-list").innerText()).includes("Browser stop running worker"));
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(runningJob,"cancelled");
   await page.getByRole("button",{name:"Chat",exact:true}).click();
   await page.getByLabel("Message",{exact:true}).fill("/activity");
@@ -530,7 +539,7 @@ async function main() {
   await page.getByLabel("Allowed user IDs",{exact:true}).first().fill("1717");
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
-  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await pickProfile(page,"work");
   await waitText(page.locator("#title"), "work");
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
   let telegramStage = 0, managed = false;
@@ -553,9 +562,9 @@ async function main() {
     managed = true;
     return route.fulfill({json:{stage:"linked",username:"lauren_fixturebot"}});
   });
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(page.locator("#title"),"personal");
-  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await pickProfile(page,"work");
   await waitText(page.locator("#title"),"work");
   await page.getByRole("button",{name:"Connect Telegram",exact:true}).click();
   await page.getByRole("link",{name:"Open Telegram and tap Start"}).waitFor();
@@ -594,11 +603,11 @@ async function main() {
   await page.locator("#qr:visible").waitFor();
   await settingsPage(page,"Model");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(page.locator("#title"),"personal");
   await settingsPage(page,"Channels");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
-  await page.locator("#profiles").getByRole("button",{name:"work",exact:true}).click();
+  await pickProfile(page,"work");
   await waitText(page.locator("#title"),"work");
   await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
   await page.locator("#qr:visible").waitFor({timeout:3000});
@@ -625,12 +634,8 @@ async function main() {
   await page.setViewportSize({width:360,height:800});
   const mobileNav = async name => {
     if (settingsRoutes[name]) await settingsPage(page,name);
-    else {
-      await page.locator("#mobile-menu").click();
-      await page.locator("#sections").getByRole("button",{name,exact:true}).click();
-    }
+    else await page.locator("#sections").getByRole("button",{name,exact:true}).click();
     await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
-    assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
   };
   assert.equal(await page.locator("#sections [data-panel]").count(),5,"Only Settings appears in the main menu");
   await mobileNav("Appearance");
@@ -679,19 +684,33 @@ async function main() {
       assert.equal(await page.locator("#conversation").isVisible(),false);
     }
   }
-  await page.locator("#mobile-menu").click();
-  await page.locator('#sections [data-panel="chat"]').focus();
+  await mobileNav("Chat");
+  for (const width of [320,390,760,820,960,961,1024,2048]) {
+    await page.setViewportSize({width,height:830});
+    const geometry = await page.evaluate(() => {
+      const area = selector => document.querySelector(selector).getBoundingClientRect();
+      const brand=area(".topbar .brand"), dock=area("#sections"), send=area("#chat-send"), theme=area("#theme-toggle");
+      return {overflow:document.documentElement.scrollWidth>innerWidth,
+        center:Math.abs(brand.left+brand.width/2-innerWidth/2)<1,
+        themeOverlap:Math.min(theme.right,dock.right)>Math.max(theme.left,dock.left) &&
+          Math.min(theme.bottom,dock.bottom)>Math.max(theme.top,dock.top),
+        sendAboveDock:innerWidth>760 || send.bottom<=dock.top};
+    });
+    assert.deepEqual(geometry,{overflow:false,center:true,themeOverlap:false,sendAboveDock:true},width+"px dock geometry");
+  }
+  await page.setViewportSize({width:360,height:800});
+  await profileTrigger.click();
+  const picker = page.locator(".profile-popover");
+  const pickerBox = await picker.boundingBox();
+  assert(pickerBox.x>=0 && pickerBox.x+pickerBox.width<=360);
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
-  assert(await page.locator("#mobile-menu").evaluate(el => el === document.activeElement));
+  assert.equal(await picker.isVisible(),false);
   if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"chat-dock-mobile.png"),animations:"disabled"});
     await mobileNav("Overview");
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-mobile.png"),fullPage:true});
     await mobileNav("Memory & knowledge");
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"memory-mobile.png"),fullPage:true});
-    await page.locator("#mobile-menu").click();
-    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"navigation-mobile.png")});
-    await page.locator("#mobile-menu").click();
   }
   await mobileNav("Overview");
   await page.emulateMedia({reducedMotion:"reduce"});
@@ -766,10 +785,16 @@ async function main() {
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
 
 
+  const openChatStorage = async () => {
+    await showSidebar();
+    const storage = page.locator("#chat-storage");
+    if (!await storage.evaluate(el=>el.open)) await storage.locator("summary").first().click();
+  };
+  await openChatStorage();
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).check({timeout:3000});
   await page.reload();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
-  await showSidebar();
+  await openChatStorage();
   const archivePassword = "fixture separate archive password";
   const archive = page.locator("#chat-archive");
   await archive.getByText("Encrypted chat archive",{exact:true}).click({timeout:3000});
@@ -796,9 +821,9 @@ async function main() {
   const archiveProfile = await page.locator("#title").innerText();
   const otherArchiveProfile = archiveProfile === "work" ? "personal" : "work";
   await archive.getByLabel("Archive passphrase").fill("profile switch clears this");
-  await page.locator("#chat-bots").getByRole("button",{name:otherArchiveProfile,exact:true}).click();
+  await pickProfile(page,otherArchiveProfile);
   await waitText(page.locator("#title"),otherArchiveProfile);
-  await showSidebar();
+  await openChatStorage();
   assert.equal(await archive.getByLabel("Archive passphrase").inputValue(),"");
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
   await archive.getByLabel("Encrypted backup file").setInputFiles(downloadedPath);
@@ -807,14 +832,14 @@ async function main() {
   await waitText(archive.getByRole("status"),"Could not open");
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isDisabled());
 
-  await page.locator("#chat-bots").getByRole("button",{name:archiveProfile,exact:true}).click();
+  await pickProfile(page,archiveProfile);
   await waitText(page.locator("#title"),archiveProfile);
-  await showSidebar();
+  await openChatStorage();
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isEnabled());
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).uncheck();
   await page.reload();
   await page.locator("#conversation button").first().waitFor({state:"attached"});
-  await showSidebar();
+  await openChatStorage();
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await archive.getByText("Encrypted chat archive",{exact:true}).click();
   await archive.getByLabel("Archive passphrase").fill("fixture incorrect passphrase");
@@ -873,9 +898,9 @@ async function main() {
   const originalConversation = await currentChat();
   await page.getByRole("button",{name:"New chat",exact:true}).click();
   const newConversation = await currentChat();
-  await showSidebar();
+  await openChatStorage();
   await conversations.locator("button[data-thread-id=\""+originalConversation+"\"]").click();
-  await showSidebar();
+  await openChatStorage();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
   const deleteConversation = page.getByRole("button",{name:"Delete chat",exact:true});
   page.once("dialog", dialog => dialog.dismiss());
@@ -886,7 +911,7 @@ async function main() {
   assert.equal(await currentChat(),newConversation);
   await page.reload();
   await conversations.locator("button").first().waitFor({state:"attached"});
-  await showSidebar();
+  await openChatStorage();
   assert.deepEqual(await conversations.locator("button").evaluateAll(buttons=>buttons.map(button=>button.dataset.threadId)),[newConversation]);
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await page.getByRole("checkbox",{name:"Keep chats in this browser tab after reload"}).uncheck();
@@ -908,7 +933,7 @@ async function main() {
   await waitText(skillRow,"Enabled");
   await skillRow.getByRole("button",{name:"Disable"}).click();
   await waitText(skillRow,"Disabled");
-  await page.locator("#profiles").getByRole("button",{name:"personal",exact:true}).click();
+  await pickProfile(page,"personal");
   await waitText(page.locator("#title"),"personal");
   assert.equal(await skillRow.count(),0);
 
