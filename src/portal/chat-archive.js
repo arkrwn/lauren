@@ -15,7 +15,7 @@
   }
   function sameContext(start) {
     const now = context();
-    return panel === "chat" && now?.state === start.state && now.key === start.key && now.route === start.route;
+    return panel === "data-control" && now?.state === start.state && now.key === start.key && now.route === start.route;
   }
   function emptyInputs() { pass.value = repeat.value = file.value = ""; }
   function sync() {
@@ -31,11 +31,12 @@
       catch { available = false; }
     }
     const pending = ctx?.state.threads.some(thread=>thread.pending);
+    const hasChats = ctx?.state.threads.some(thread=>thread.turns.length);
     $("archive-repeat-row").hidden = exists;
     $("archive-save").disabled = !available || working || pending;
     $("archive-restore").disabled = !available || working || pending || !exists;
     $("archive-delete").disabled = !available || working || !exists;
-    $("archive-export").disabled = !available || working || !exists;
+    $("archive-export").disabled = !available || working || pending || (!exists && !hasChats);
     $("archive-import").disabled = !available || working || !file.files.length;
   }
   function b64(data) {
@@ -86,20 +87,20 @@
   }
   function snapshot(ctx) {
     const threads = ctx.state.threads.filter(t=>t.turns.length > 0);
-    // Keep the active thread in a bounded archive even when it is older than the six most recent.
+    // Backups use the same bounded set of conversations and turns as Chat.
     threads.sort((a,b)=>Number(b.id === ctx.state.current)-Number(a.id === ctx.state.current));
-    return {route:ctx.route,current:ctx.state.current,threads:threads.slice(0,6).map(t=>({
-      title:t.title,id:t.id,count:t.count,turns:t.turns.slice(-12)
+    return {route:ctx.route,current:ctx.state.current,threads:threads.slice(0,12).map(t=>({
+      title:t.title,id:t.id,count:t.count,turns:t.turns.slice(-40)
     }))};
   }
   function restoredThreads(value) {
-    if (!Array.isArray(value?.threads) || !value.threads.length || value.threads.length > 6) throw Error("Invalid encrypted chat archive.");
+    if (!Array.isArray(value?.threads) || !value.threads.length || value.threads.length > 12) throw Error("Invalid encrypted chat archive.");
     const ids = new Set();
     return value.threads.map(t=>{
       if (typeof t?.id !== "string" || !/^[a-f\d-]{36}$/.test(t.id) || ids.has(t.id) ||
           typeof t.title !== "string" || t.title.length > 128 ||
           !Number.isSafeInteger(t.count) || t.count < 1 ||
-          !Array.isArray(t.turns) || !t.turns.length || t.turns.length > 12 ||
+          !Array.isArray(t.turns) || !t.turns.length || t.turns.length > 40 ||
           t.turns.some(turn=>!Array.isArray(turn) || turn.length !== 2 || turn.some(m=>typeof m !== "string"))) {
         throw Error("Invalid encrypted chat archive.");
       }
@@ -122,8 +123,13 @@
     localStorage.setItem(ctx.key,raw);
     return "Encrypted archive saved in this browser.";
   }
-  async function download(ctx,password) {
-    const original = localStorage.getItem(ctx.key), data = await open(ctx,password,original);
+  async function download(ctx,password,confirmation) {
+    if (password.length < 16) throw Error("Use an archive passphrase of at least 16 characters.");
+    const original = localStorage.getItem(ctx.key);
+    if (original === null && password !== confirmation) throw Error("Repeat the same archive passphrase.");
+    if (original !== null) await open(ctx,password,original);
+    const live = snapshot(ctx);
+    const data = live.threads.length ? live : await open(ctx,password,original);
     if (data?.route !== ctx.route) throw Error("This archive belongs to a different model route for this profile.");
     restoredThreads(data);
     const raw = await seal(portable(ctx),password,data);
@@ -169,8 +175,8 @@
     ctx.state.threads = threads;
     ctx.state.current = threads.some(t=>t.id === data.current) ? data.current : threads[0].id;
     // Do not copy decrypted archive data into optional plaintext tab retention.
-    ctx.state.keep = false;
-    forgetHistory(ctx.name);
+    setTemporaryHistory(ctx.name);
+    $("chat-private-history").checked = true;
     $("chat-form").reset();
     renderChat();
     return "Encrypted archive restored into this tab. Unencrypted retention is off.";

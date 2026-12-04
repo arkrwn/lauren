@@ -725,3 +725,43 @@ body[data-workspace-view="chat"] .page-heading{
 .usage-trend meter{width:100%;height:8px;accent-color:var(--accent)}
 .usage-trend meter::-webkit-meter-bar{background:var(--raised);border:0}
 .usage-trend meter::-webkit-meter-optimum-value{background:var(--accent)}
+
+/* Settings: symmetric desktop navigation, compact explanatory help. */
+#settings-nav .settings-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
+.settings-subnav[data-settings-pages="operations"]{grid-template-columns:repeat(5,minmax(0,1fr))}
+.info-heading{display:flex;align-items:center;gap:5px;min-width:0}
+.info-tip.icon-button{position:relative;width:30px;min-height:32px;border:0;background:transparent;color:var(--muted)}
+.info-tip::after{
+  content:attr(data-tip);display:none;position:absolute;z-index:18;top:calc(100% + 4px);left:0;
+  width:max-content;max-width:min(43ch,68vw);padding:8px 10px;border:1px solid var(--edge);
+  border-radius:10px;box-shadow:var(--shadow);background:var(--surface);color:var(--ink);
+  font-size:.77rem;font-weight:450;line-height:1.45;text-align:left;white-space:normal;pointer-events:none
+}
+.info-tip:is(:hover,:focus-visible,.is-open)::after{display:block}
+.data-control{display:grid;gap:10px}
+.data-control .surface{margin:0}
+.data-control #chat-archive{margin:0}
+[data-view="memory"]{display:grid;gap:12px}
+[data-view="memory"]>.surface{margin:0}
+@media(max-width:760px){
+  #settings-nav .settings-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .settings-subnav[data-settings-pages="operations"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:420px){
+  #settings-nav .settings-tabs,.settings-subnav[data-settings-pages="operations"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #settings-nav .settings-tabs button:last-child,.settings-subnav[data-settings-pages="operations"] button:last-child{grid-column:1/-1}
+}
+
+/* Slash suggestions are local and keep focus in the composer. */
+#chat-composer{position:relative}
+.slash-picker{
+  position:absolute;bottom:100%;left:0;z-index:8;
+  width:min(300px,100%);max-height:42dvh;overflow:auto;
+  border:1px solid var(--edge);border-radius:13px;
+  background:var(--surface);box-shadow:var(--shadow);padding:4px
+}
+#slash-options{margin:0;padding:0;list-style:none}
+#slash-options li{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer}
+#slash-options li:is([aria-selected="true"],:hover){background:var(--action);color:var(--ink)}
+#slash-options span{color:var(--muted);font-size:.77rem}
+@media(pointer:coarse){#slash-options li{min-height:40px}}

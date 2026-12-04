@@ -99,7 +99,8 @@
               <button type="submit">Add profile</button>
             </form>
           </details>
-          <button id="owner-logout" type="button" class="quiet" hidden>Sign out of Lauren</button>
+          <button id="account-link" type="button" class="quiet" data-panel="account">Account settings</button>
+          <button id="owner-logout" type="button" class="quiet">Sign out</button>
           <p id="profile-picker-status" class="note" role="status"></p>
         </div>
       </details>
@@ -117,6 +118,8 @@
         <button type="button" data-settings-group="configurations" data-panel="model" aria-controls="settings-configurations">Configurations</button>
         <button type="button" data-settings-group="operations" data-panel="channels" aria-controls="settings-operations">Operations</button>
         <button type="button" data-settings-group="appearance" data-panel="appearance" aria-controls="appearance-panel">Appearance</button>
+        <button type="button" data-settings-group="data" data-panel="data-control">Data Control</button>
+        <button type="button" data-settings-group="account" data-panel="account">Account</button>
       </nav>
       <nav id="settings-configurations" class="settings-subnav" aria-label="Configurations pages" data-settings-pages="configurations" hidden>
         <button type="button" data-panel="model">Model</button>
@@ -167,29 +170,6 @@
             </div>
           </div>
           <ul id="conversation" class="chat-picker" aria-labelledby="conversations-label"></ul>
-          <details id="chat-storage">
-            <summary>Chat storage</summary>
-            <label class="flag"><input id="keep-chat" type="checkbox"> Keep chats when refreshing this tab</label>
-            <p class="note chat-history-hint">Saves a small, unencrypted copy until you close this tab. It does not sync to other tabs or devices.</p>
-            <details id="chat-archive" class="surface">
-              <summary>Encrypted chat archive</summary>
-              <p class="note">Save an encrypted copy in this browser. Use a separate passphrase of at least 16 characters; it cannot be recovered.</p>
-              <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
-              <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
-              <div class="button-row chat-thread-actions">
-                <button type="button" id="archive-save">Save archive</button>
-                <button type="button" id="archive-restore" disabled>Restore archive</button>
-                <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
-              </div>
-              <div class="archive-backup">
-                <button type="button" id="archive-export" disabled>Download encrypted backup</button>
-                <p class="note">Restore only to the same profile and model route. The backup stays in your browser.</p>
-                <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
-                <button type="button" id="archive-import" disabled>Import encrypted backup</button>
-              </div>
-              <p class="note" id="archive-status" role="status"></p>
-            </details>
-          </details>
         </aside>
         <div class="chat-stack">
           <div class="chat-toolbar">
@@ -215,9 +195,11 @@
             </section>
             </div>
             <div id="chat-composer">
+              <p id="chat-history-alert" class="note" role="status" hidden>Browser storage is unavailable. New changes may not survive refresh.</p>
               <div id="chat-provider-access" class="provider-access" hidden><span>Provider needs access</span><button type="button" class="quiet" data-panel="vault">Open Vault</button></div>
+            <div id="slash-picker" class="slash-picker" hidden><ul id="slash-options" role="listbox" aria-label="Slash commands"></ul></div>
             <form id="chat-form">
-              <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
+              <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…" aria-autocomplete="list" aria-controls="slash-options" aria-expanded="false"></textarea></label>
               <div class="chat-compose-actions">
                 <details id="chat-options">
                   <summary class="quiet icon-button" aria-label="Chat options" title="Chat options"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-5 2v4"/></svg></summary>
@@ -306,7 +288,7 @@
     <section data-view="memory" hidden>
       <div class="surface">
         <h2>Automatic memory</h2>
-        <p class="note">Optional, per profile. Relevant facts and assumptions go to the model. Local memory is not encrypted.</p>
+        <p class="note" data-setting-help>Facts and assumptions stay separate. Relevant items go to the model; local memory is unencrypted.</p>
         <label class="flag"><input id="automatic-memory-toggle" type="checkbox" disabled> Recall and learn from local chat</label>
         <button id="automatic-memory-clear" type="button" disabled>Clear automatic memory</button>
         <p id="automatic-memory-status" role="status"></p>
@@ -314,7 +296,7 @@
       </div>
       <div class="surface">
         <h2>Indexed knowledge</h2>
-        <p class="note">Index Markdown from this profile’s knowledge folder. Search here or opt in per message.</p>
+        <p class="note" data-setting-help>Indexes profile Markdown. Search here or opt in from Chat.</p>
         <p id="knowledge-folder" class="note"></p>
         <form id="indexed-knowledge">
           <label>Search indexed documents <input name="query" type="search" maxlength="256"></label>
@@ -324,7 +306,7 @@
         <p id="knowledge-status" role="status"></p>
         <details class="surface">
           <summary>Optional local Knowledge models</summary>
-          <p class="note">Optional local services. Embeddings receive excerpts and queries; reranking receives candidates and the query.</p>
+          <p class="note" data-setting-help>Embeddings receive excerpts and queries. Reranking receives candidates and the query.</p>
           <form id="knowledge-models">
             <fieldset>
               <legend>Embeddings</legend>
@@ -345,7 +327,7 @@
         <ul id="knowledge-results" class="record-list"></ul>
       </div>
       <div class="section-intro"><h2>Profile library</h2></div>
-      <p class="note">Private to this profile. Enable references in Chat to send matching excerpts to the model.</p>
+      <p class="note" data-setting-help>Enable references in Chat to send matching excerpts from this profile.</p>
       <p class="note" id="reference-folders"></p>
       <details id="reference-create" class="surface"><summary>Add a reference</summary>
       <form id="references-form">
@@ -454,7 +436,7 @@
         <label>RULES.md path <input name="rules_file" placeholder="profiles/personal/RULES.md"></label>
         <p class="note">Use paths relative to the Lauren config folder. Edit the documents in your own editor.</p>
       </section>
-      <section data-view="channels" hidden><div class="section-intro"><h2>Channel setup</h2><p>Link the platforms you use. Channel settings control who Lauren may answer.</p></div>
+      <section data-view="channels" hidden><div class="section-intro"><h2>Channel setup</h2><p data-setting-help>Link first, then choose who Lauren can answer.</p></div>
         <nav class="channel-tabs" id="channel-tabs" aria-label="Messaging platforms">
           <button type="button" data-channel="telegram" aria-pressed="true">Telegram</button>
           <button type="button" data-channel="slack" aria-pressed="false">Slack</button>
@@ -489,7 +471,7 @@
         </fieldset>
         <fieldset data-platform="whatsapp" hidden><legend>WhatsApp</legend>
           <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel" autocomplete="off"></label>
-          <p class="note">Scan with WhatsApp → Linked devices. You don't need to save or enable replies first.</p>
+          <p class="note" data-setting-help>Scan from WhatsApp → Linked devices. No need to enable replies first.</p>
           <button id="pair" type="button">Show linking QR</button>
           <button id="cancel" type="button" hidden>Cancel pairing</button>
           <p id="pair-info" role="status"></p>
@@ -587,6 +569,47 @@
         <label id="confirm">Confirm new passphrase <input type="password" name="confirm" autocomplete="off"></label>
         <button class="primary">Save secret</button>
       </form>
+    </section>
+    <section data-view="data-control" class="data-control" hidden aria-label="Data Control">
+      <div class="surface">
+        <div class="info-heading"><h2>Chat history</h2><button type="button" class="info-tip icon-button" aria-label="About chat history" data-tip="Chat and unsent drafts survive reload in this tab by default. They do not sync to other devices.">ⓘ</button></div>
+        <label class="flag"><input id="chat-private-history" type="checkbox"> Temporary mode for this profile</label>
+        <p id="chat-data-status" role="status"></p>
+      </div>
+            <details id="chat-archive" class="surface">
+              <summary>Encrypted chat backup</summary>
+              <p class="note">Save opens an encrypted backup in this browser. Use a separate passphrase of at least 16 characters.</p>
+              <label>Archive passphrase <input id="archive-pass" type="password" maxlength="256" autocomplete="new-password"></label>
+              <label id="archive-repeat-row">Repeat passphrase <input id="archive-repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+              <div class="button-row chat-thread-actions">
+                <button type="button" id="archive-save">Save archive</button>
+                <button type="button" id="archive-restore" disabled>Restore archive</button>
+                <button type="button" id="archive-delete" class="quiet" disabled>Delete archive</button>
+              </div>
+              <div class="archive-backup">
+                <button type="button" id="archive-export" disabled>Export encrypted backup</button>
+                <p class="note">Restore to the same profile and model route.</p>
+                <label>Encrypted backup file <input id="archive-file" type="file" accept=".json,application/json"></label>
+                <button type="button" id="archive-import" disabled>Import encrypted backup</button>
+              </div>
+              <p class="note" id="archive-status" role="status"></p>
+            </details>
+      <div class="surface">
+        <div class="info-heading"><h2>Profile configuration</h2><button type="button" class="info-tip icon-button" aria-label="About profile configuration files" data-tip="Transfers saved profile settings and credential references, not API keys, messages, or linked device data.">ⓘ</button></div>
+        <div class="button-row"><button id="profile-export" type="button">Export profile configuration</button></div>
+        <label>Configuration file <input id="profile-import-file" type="file" accept=".json,application/json"></label>
+        <div class="button-row"><button id="profile-import-preview" type="button" disabled>Preview import</button><button id="profile-import-apply" type="button" class="primary" hidden>Apply to this profile</button></div>
+        <ul class="record-list" id="profile-import-diff" aria-label="Configuration changes" hidden></ul>
+        <p id="profile-data-status" role="status"></p>
+      </div>
+    </section>
+    <section data-view="account" class="data-control" hidden aria-label="Account settings">
+      <div class="surface">
+        <div class="info-heading"><h2>Sign-in</h2><button type="button" class="info-tip icon-button" aria-label="About account sign-in" data-tip="Cloudflare Access is separate from Lauren's optional owner account.">ⓘ</button></div>
+        <p id="account-mode"></p>
+        <div class="button-row"><button type="button" id="account-signout">Sign out</button></div>
+        <p id="account-status" role="status"></p>
+      </div>
     </section>
     <footer>Lauren runs on this computer. Restart the managed gateway after editing channel settings or credentials.</footer>
     </main>
