@@ -17,10 +17,12 @@
     <div class="brand-mark" aria-hidden="true">L</div>
     <p class="eyebrow">Lauren · Private workspace</p>
     <h1 id="owner-heading" tabindex="-1">Sign in</h1>
+    <p id="owner-entry-info" class="note"></p>
     <form id="owner-form">
-      <label>Username <input name="username" type="text" maxlength="64" autocomplete="username" spellcheck="false" required></label>
+      <label>Username <input name="username" type="text" maxlength="48" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
       <label>Password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
-      <label id="owner-setup-code" hidden>Owner setup code <input name="setup_code" type="password" maxlength="64" autocomplete="off"></label>
+      <label id="owner-repeat-row" hidden>Confirm password <input name="repeat" type="password" maxlength="256" autocomplete="new-password" disabled></label>
+      <label id="owner-setup-code" hidden>Owner setup code <input name="setup_code" type="password" maxlength="64" autocomplete="off" disabled></label>
       <label id="owner-code-row" hidden>Authenticator code (if enabled) <input name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}"></label>
       <button id="owner-submit" type="submit" class="primary">Sign in</button>
     </form>
@@ -45,7 +47,10 @@
         <li><span aria-hidden="true">⌂</span><div><strong>Keep profiles separate</strong><p>Your settings, memory and knowledge stay with the profile you choose.</p></div></li>
         <li><span aria-hidden="true">◎</span><div><strong>Stay in control</strong><p>Keep model keys encrypted. Connect other apps when you want them.</p></div></li>
       </ul>
-      <div class="setup-actions"><button class="primary" id="setup-next" type="button">Choose a model</button></div>
+      <div class="setup-actions">
+        <button class="quiet" id="setup-account" type="button">Sign-in &amp; security</button>
+        <button class="primary" id="setup-next" type="button">Choose a model</button>
+      </div>
     </section>
     <section id="setup-model" class="setup-stage" hidden>
       <p class="eyebrow">Connect a model</p>
@@ -78,13 +83,17 @@
         <button type="button" data-panel="settings" aria-haspopup="dialog" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
       </div>
     </nav>
-    <div class="sidebar-footer">
-      <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
-    </div>
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <div class="topbar-leading"><p><strong id="breadcrumb">Overview</strong></p></div>
+      <div class="topbar-leading">
+        <div class="topbar-actions" aria-label="Workspace controls">
+          <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
+          <button id="owner-logout" type="button" class="quiet icon-button" aria-label="Sign out" title="Sign out" hidden><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5H5v14h6m1-7h8m-4-4 4 4-4 4"/></svg></button>
+        </div>
+        <p><strong id="breadcrumb">Overview</strong></p>
+        <p id="topbar-action-status" role="status" hidden></p>
+      </div>
       <a href="/" class="brand" aria-label="Lauren overview" data-panel="overview">
         <span class="brand-mark" aria-hidden="true">L</span>
         <span><strong>Lauren</strong><small>Local workspace</small></span>
@@ -102,7 +111,6 @@
             </form>
           </details>
           <button id="account-link" type="button" class="quiet" data-panel="account" aria-haspopup="dialog">Account settings</button>
-          <button id="owner-logout" type="button" class="quiet">Sign out</button>
           <p id="profile-picker-status" class="note" role="status"></p>
         </div>
       </details>
@@ -177,7 +185,18 @@
             </div>
             <div id="chat-composer">
               <p id="chat-history-alert" class="note" role="status" hidden>Browser storage is unavailable. New changes may not survive refresh.</p>
-              <div id="chat-provider-access" class="provider-access" hidden><span>Provider needs access</span><button type="button" class="quiet" data-panel="vault">Open Vault</button></div>
+              <div id="chat-provider-access" class="provider-access" hidden>
+                <span id="chat-provider-message"></span>
+                <button type="button" id="chat-access-open" class="quiet" aria-expanded="false" aria-controls="chat-inline-unlock">Unlock model access</button>
+                <button type="button" id="chat-access-credentials" class="quiet" data-panel="vault" hidden>Manage credentials</button>
+                <form id="chat-inline-unlock" hidden>
+                  <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" maxlength="4096" required></label>
+                  <label id="chat-inline-remember" class="flag" hidden><input name="remember" type="checkbox"> Remember on this server</label>
+                  <p id="chat-inline-notice" class="note" hidden>The server keeps a private unlock file so signed-in owners can use model keys after reload. You can remove it in Vault.</p>
+                  <div class="button-row"><button type="submit" class="primary">Unlock model access</button><button type="button" id="chat-access-cancel" class="quiet">Cancel</button></div>
+                  <p id="chat-inline-error" role="status"></p>
+                </form>
+              </div>
             <div id="slash-picker" class="slash-picker" hidden><ul id="slash-options" role="listbox" aria-label="Slash commands"></ul></div>
             <form id="chat-form">
               <label><span class="sr-only">Message</span><textarea name="prompt" rows="1" maxlength="8192" required placeholder="Message Lauren…" aria-autocomplete="list" aria-controls="slash-options" aria-expanded="false"></textarea></label>
@@ -228,6 +247,12 @@
             <h3 id="bot-inspector-channels-title">Channels</h3>
             <ul id="bot-inspector-channels"></ul>
             <p class="note">Saved configuration, not live status.</p>
+          </section>
+          <section id="bot-inspector-whatsapp" class="bot-inspector-section" aria-labelledby="bot-inspector-whatsapp-title" hidden>
+            <h3 id="bot-inspector-whatsapp-title">WhatsApp sessions</h3>
+            <p id="bot-inspector-whatsapp-status" class="note">No recent sessions.</p>
+            <ul id="bot-inspector-whatsapp-list" hidden></ul>
+            <p class="note">Approved contacts only. Message bodies aren’t shown or imported into Chat.</p>
           </section>
           <section class="bot-inspector-section" aria-labelledby="bot-inspector-activity-title">
             <h3 id="bot-inspector-activity-title">Recent activity</h3>
@@ -438,7 +463,6 @@
       <div class="section-intro section-bar"><h2>Messaging runtime</h2><span class="state-badge" id="gateway-state">Checking</span></div>
       <p class="note">Manages this dashboard’s gateway for all configured profiles. Link WhatsApp and save credentials first.</p>
       <form id="gateway-form">
-        <label id="gateway-unlock">Vault passphrase for start or restart <input name="passphrase" type="password" autocomplete="off"></label>
         <div class="button-row">
           <button type="button" data-action="status">Refresh status</button>
           <button type="button" data-action="start" class="primary">Start gateway</button>
@@ -447,6 +471,17 @@
         </div>
       </form>
       <p id="gateway-status" role="status"></p>
+      <dialog id="gateway-unlock" class="action-dialog" aria-labelledby="gateway-unlock-title">
+        <form id="gateway-unlock-form">
+          <h3 id="gateway-unlock-title">Unlock for gateway</h3>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" autocomplete="off" required></label>
+          <p id="gateway-unlock-status" role="status"></p>
+          <div class="button-row">
+            <button type="button" id="gateway-unlock-cancel" class="quiet">Cancel</button>
+            <button type="submit" class="primary" id="gateway-unlock-confirm">Unlock and start</button>
+          </div>
+        </form>
+      </dialog>
       <div class="table-wrap"><table><caption>Configured channels by profile</caption><thead><tr><th scope="col">Profile</th><th scope="col">Telegram</th><th scope="col">Slack</th><th scope="col">WhatsApp</th></tr></thead><tbody id="gateway-profiles"></tbody></table></div>
     </section>
     <form id="profile" hidden novalidate>
@@ -516,15 +551,16 @@
         </fieldset>
         <fieldset data-platform="whatsapp" hidden><legend>WhatsApp</legend>
           <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel" autocomplete="off"></label>
-          <p class="note" data-setting-help>Scan from WhatsApp → Linked devices. No need to enable replies first.</p>
+          <p id="whatsapp-link-state" role="status">Not linked.</p>
+          <p class="note" data-setting-help>Scan from WhatsApp → Linked devices. A local link can be kept with replies paused.</p>
           <button id="pair" type="button">Show linking QR</button>
           <button id="cancel" type="button" hidden>Cancel pairing</button>
           <p id="pair-info" role="status"></p>
           <img id="qr" alt="WhatsApp linked-device QR code" width="248" height="248" hidden>
           <details id="whatsapp-access" data-channel-access><summary>Channel settings</summary>
-            <label class="flag"><input type="checkbox" name="whatsapp"> Enable WhatsApp</label>
-            <label>Allowed contacts, separated by commas <input name="whatsapp_users"></label>
-            <p class="note">Add the contacts Lauren can answer, enable WhatsApp, and save. Then start or restart the messaging gateway.</p>
+            <label>Allowed contacts, separated by commas <input name="whatsapp_users" inputmode="tel" aria-describedby="whatsapp-next"></label>
+            <label class="flag"><input type="checkbox" name="whatsapp" aria-describedby="whatsapp-next"> Enable WhatsApp replies</label>
+            <p class="note" id="whatsapp-next">Keep replies off to save without contacts. To test replies, add and send from a different WhatsApp number, then enable replies, save, and start or restart Gateway.</p>
           </details>
         </fieldset>
       </section>
@@ -652,7 +688,35 @@
       <div class="surface">
         <div class="info-heading"><h2>Sign-in</h2><button type="button" class="info-tip icon-button" aria-label="About account sign-in" data-tip="Cloudflare Access is separate from Lauren's optional owner account.">ⓘ</button></div>
         <p id="account-mode"></p>
-        <div class="button-row"><button type="button" id="account-signout">Sign out</button></div>
+        <div id="account-owner-guide" hidden>
+          <h3>Add an owner login</h3>
+          <p>Model setup and Vault do not create a Lauren login. A host operator can add one owner account for this workspace, with a private setup code.</p>
+          <details>
+            <summary>Host setup instructions</summary>
+            <p>On the host, run this as the same operating system user that runs Lauren. Use a new private directory outside Lauren settings and profile backups:</p>
+            <pre><code>owner="$HOME/.config/lauren-owner"
+(umask 077
+ mkdir -p -- "$(dirname -- "$owner")" &amp;&amp;
+ mkdir -m 700 -- "$owner" &amp;&amp;
+ openssl rand -hex 32 &gt; "$owner/owner-setup-code" &amp;&amp;
+ openssl rand -hex 32 &gt; "$owner/owner-totp-key")</code></pre>
+            <p>Append these options to your existing Lauren portal command and keep all HTTPS and Cloudflare Access options:</p>
+            <pre><code>--owner-accounts "$owner" \
+--owner-bootstrap-key "$owner/owner-setup-code" \
+--owner-totp-key "$owner/owner-totp-key"</code></pre>
+            <p>For passkeys, also add <code>--owner-passkeys</code> when the origin has its matching TLS certificate and key configured.</p>
+            <p>Restart Lauren, open this portal, and register using the private setup code. Once you can sign in, remove the bootstrap argument and setup-code file, then restart with owner accounts still enabled. Keep the authenticator key private and backed up separately. Do not share either key or reuse your Vault passphrase.</p>
+          </details>
+        </div>
+        <div id="account-owner-next" hidden>
+          <p>Make sure you can sign in before adding an authenticator or a passkey. Your model and Vault settings are separate.</p>
+          <p id="account-totp-host-note" hidden>Authenticator apps require a private <code>--owner-totp-key</code> on the host.</p>
+          <p id="account-passkey-host-note" hidden>Passkeys require <code>--owner-passkeys</code> and a TLS certificate for this exact origin on the host.</p>
+        </div>
+        <div class="button-row">
+          <button type="button" id="account-model-setup" class="primary" hidden>Continue to model setup</button>
+          <button type="button" id="account-signout">Sign out</button>
+        </div>
         <p id="account-status" role="status"></p>
       </div>
       <form id="account-password-form" class="surface" hidden>

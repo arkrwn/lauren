@@ -533,6 +533,9 @@ button:not(.primary,.quiet):disabled{filter:saturate(.65)}
 #chat-form #chat-options[open]>summary,#chat-form #chat-options>summary:hover{background:var(--raised)}
 #chat-composer .provider-access{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:.8rem;margin:0 0 5px;padding:3px 8px;border-radius:9px;background:var(--surface)}
 .provider-access button{min-height:30px}
+#chat-inline-unlock{flex:1 0 100%;display:grid;gap:6px;margin:2px 0 6px}
+#chat-inline-unlock[hidden]{display:none}
+#chat-inline-error:empty{display:none}
 .vault-access{margin-bottom:16px}
 #chat-empty kbd{color:var(--accent);font-size:.88em}
 @media(pointer:coarse){
@@ -888,6 +891,9 @@ body[data-workspace-view="chat"] .page-heading{
 #bot-inspector-channels li span,#bot-inspector-tasks li{color:var(--dim);font-size:.77rem}
 #bot-inspector-tasks li{display:grid;padding-block:4px;gap:2px;overflow-wrap:anywhere}
 #bot-inspector-tasks li strong{color:var(--ink);font-weight:560}
+#bot-inspector-whatsapp-status:empty{display:none}
+#bot-inspector-whatsapp-list li{display:grid;gap:2px;padding-block:4px;color:var(--dim);font-size:.77rem}
+#bot-inspector-whatsapp-list strong{color:var(--ink);font-weight:560}
 #chat-inspector button.quiet:not(.icon-button){font-size:.79rem;padding:4px 7px;min-height:32px}
 #bot-inspector-channels li button{padding-inline-start:0;text-align:left}
 .bot-inspector-section:last-child>button{justify-self:start}
@@ -904,4 +910,24 @@ body[data-workspace-view="chat"] .page-heading{
 }
 @media(prefers-reduced-motion:no-preference){
   #chat-inspector:not([hidden]){animation:lauren-panel-in 160ms ease-out}
+}
+
+/* Top bar actions and one-time Gateway authorization. */
+.topbar-leading{display:flex;align-items:center;gap:11px}
+.topbar-actions{display:flex;align-items:center;gap:3px;flex:none}
+.topbar-actions :is(#theme-toggle,#owner-logout){display:grid;place-items:center;margin:0;width:38px;height:38px;min-height:38px;padding:0;border-radius:11px}
+.topbar-actions #owner-logout[hidden]{display:none}
+.topbar-actions #owner-logout svg{height:19px;width:19px}
+.topbar-leading #topbar-action-status:not([hidden]){position:absolute;inset:100% auto auto 8px;z-index:15;background:var(--surface);border-radius:10px;padding:6px 9px;white-space:normal}
+.action-dialog{
+  color:inherit;background:var(--surface);border:1px solid var(--edge);
+  border-radius:16px;box-shadow:0 24px 85px #0006;width:min(390px,calc(100vw - 28px));padding:16px
+}
+.action-dialog h3{margin-bottom:.65rem}
+.action-dialog::backdrop{background:#111017b3}
+.action-dialog .button-row{justify-content:flex-end}
+@media(max-width:620px){
+ .topbar-leading>p:not(#topbar-action-status){display:none}
+ .topbar-actions{gap:1px}
+ .topbar-actions :is(#theme-toggle,#owner-logout){width:36px;min-height:44px}
 }

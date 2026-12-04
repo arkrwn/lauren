@@ -46,16 +46,22 @@ const {createInterface} = require("node:readline");
     await page.waitForFunction(()=>document.querySelector("#title").textContent==="personal");
     for(const [width,height] of [[390,844],[768,1024],[820,1180],[1024,768],[1440,900]]) {
       await page.setViewportSize({width,height});
+      // A fresh navigation runs matchMedia against this viewport before we
+      // click. The full Chromium suite separately exercises live resizing.
+      await page.reload();
+      await page.waitForFunction(()=>document.querySelector("#title").textContent==="personal" &&
+        document.body.dataset.workspaceView==="chat");
       const geometry=await page.evaluate(()=>{
         const box=document.querySelector("#chat-send").getBoundingClientRect();
         return [box.width>0,box.bottom<=innerHeight,document.documentElement.scrollWidth<=innerWidth,location.hash];
       });
       assert.deepEqual(geometry.slice(0,3),[true,true,true],`composer stays in view at ${width}×${height}`);
-      const nav=page.getByRole("button",{name:"Bots & chats",exact:true});
+      const nav=page.getByRole("button",{name:"Conversations",exact:true});
       if(width<=1040){
+        if ((await nav.getAttribute("aria-expanded")) !== "true") await nav.click();
+        await page.locator("#conversation").waitFor();
         await nav.click();
-        assert(await page.getByRole("list",{name:"Conversations"}).isVisible());
-        await nav.click();
+        await page.locator("#conversation").waitFor({state:"hidden"});
       }
     }
     await page.reload();

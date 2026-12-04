@@ -177,6 +177,7 @@ async function api(route, body = {}, signal) {
     if (ownerAccounts && data.code === "owner_session_required") goToOwnerLogin();
     const error = Error(data.error || "Settings request failed.");
     error.status = response.status;
+    error.code = data.code;
     throw error;
   }
   return data;
@@ -228,6 +229,7 @@ function stopPreview() {
   $("qr").hidden = true;
 }
 function showPanel(view) {
+  if (view !== "chat") stopInspectorWhatsApp();
   const settingsGroup = settingsGroups[view];
   const previousWorkspace = workspacePanel;
   const previousPanel = panel;
@@ -252,7 +254,7 @@ function showPanel(view) {
     clearTimeout(taskTimer);
     taskEpoch++;
   }
-  if (view !== "gateway") $("gateway-form").elements.passphrase.value = "";
+  if (view !== "gateway") closeGatewayUnlock();
   if (view !== "vault") {
     $("secret").reset();
     $("credential-check").reset();
@@ -315,11 +317,14 @@ function showPanel(view) {
     $("account-mode").textContent = ownerAccounts ? "Lauren owner session active."
       : accessProxy ? "Signed in with Cloudflare Access. Lauren owner login isn’t enabled here."
       : "Using the local private session. Lauren owner login isn’t enabled here.";
+    $("account-owner-guide").hidden = ownerAccounts;
+    $("account-owner-next").hidden = !ownerAccounts;
     if (ownerAccounts) refreshAccountSecurity();
   } else clearAccountSecrets();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "chat" && selected) {
     renderBotInspector();
+    refreshInspectorWhatsApp();
     if (!$("chat-inspector").hidden) void refreshBotInspectorTasks();
     if (!$("activity-panel").hidden) refreshHandoffs();
     else {
@@ -337,6 +342,7 @@ async function list(preferred) {
   revision = result.revision;
   $("profiles").replaceChildren();
   botProfiles = result.profiles;
+  $("owner-logout").hidden = false;
   for (const item of result.profiles) {
     const button = document.createElement("button");
     button.textContent = item.name;
@@ -359,7 +365,9 @@ async function list(preferred) {
   let recent;
   try { recent = sessionStorage.getItem("laurenActiveV1:" + historyScope); } catch {}
   await openProfile(preferred || result.profiles.find(bot=>bot.name===recent)?.name || result.profiles[0].name);
-  if (result.offer_setup && selected === "personal") {
+  const offerFirstModel = Boolean(result.offer_setup && selected === "personal");
+  $("account-model-setup").hidden = !offerFirstModel;
+  if (offerFirstModel) {
     $("get-started").hidden = false;
     $("overview-setup").hidden = false;
   }
@@ -381,7 +389,7 @@ async function openProfile(name) {
     $("references-form").reset();
     $("reference-key").hidden = true;
     $("reference-list").replaceChildren();
-    $("gateway-form").reset();
+    closeGatewayUnlock();
     $("secret").reset();
     $("reference-filter").reset();
     $("reference-create").open = false;
@@ -426,11 +434,12 @@ async function openProfile(name) {
   $("gateway-unlock").hidden = !activeVault;
   $("chat-route").textContent = result.settings.model + " · " + result.settings.provider;
   $("chat-route").title = $("chat-route").textContent;
+  whatsappLocal = {profile:name, enabled:result.settings.whatsapp, ...(result.whatsapp_link || {state:"none"})};
   const summary = botProfiles.find(bot => bot.name === name);
   if (summary) Object.assign(summary,{model:result.settings.model,provider:result.settings.provider,
-    telegram:result.settings.telegram,slack:result.settings.slack,whatsapp:result.settings.whatsapp});
-  $("gateway-profiles").replaceChildren();
-  for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>bot[c] ? "Configured" : "Off")]);
+    telegram:result.settings.telegram,slack:result.settings.slack,whatsapp:result.settings.whatsapp,
+    whatsappLink:whatsappLocal.state});
+  renderWhatsAppSummary();
   $("credential-unlock").hidden = !activeVault;
   renderProviderAccess();
 
@@ -478,8 +487,9 @@ async function openProfile(name) {
     if (element.type === "checkbox") element.checked = value;
     else element.value = value;
   }
-  if (!profile.elements.whatsapp_number.value && pairing?.name === name && (!pairing.done || pairing.linked)) {
-    profile.elements.whatsapp_number.value = pairing.account;
+  if (!profile.elements.whatsapp_number.value) {
+    if (whatsappLocal.state === "linked") profile.elements.whatsapp_number.value = whatsappLocal.account;
+    else if (pairing?.name === name && (!pairing.done || pairing.linked)) profile.elements.whatsapp_number.value = pairing.account;
   }
   $("title").textContent = name;
   $("active-profile").setAttribute("aria-label", "Switch profile: " + name);
@@ -488,8 +498,7 @@ async function openProfile(name) {
   $("overview-model").textContent = result.settings.model;
   $("overview-provider").textContent = result.settings.provider;
   $("overview-vault").textContent = result.vault ? "Configured" : "Not configured";
-  $("overview-channels").textContent = ["telegram","slack","whatsapp"].filter(c => result.settings[c])
-    .map(c => ({telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"})[c]).join(", ") || "None";
+
   $("confirm").hidden = result.vault;
   $("vault").hidden = true;
   renderFallback(result.fallback);
@@ -506,7 +515,7 @@ async function openProfile(name) {
   $("overview-setup").hidden = !needsSetup;
   $("get-started").hidden = !needsSetup;
   $("overview-insight").textContent = needsSetup ? "Connect a model to start using this profile."
-    : providerUnlockMode === "manual" && !chatUnlocks.has(name) ? "Model configured. Enable provider access in Vault to run it."
+    : providerUnlockMode === "manual" && !chatUnlocks.has(name) ? "Model configured. Unlock model access from Chat when needed."
     : "Your model and recent activity at a glance.";
   dirty = false;
   updateDirty();
@@ -643,6 +652,7 @@ function action(form, handler) {
   });
 }
 function navigate(view, updateUrl = true, preserveFocus = false, opener = null) {
+  if (view !== "chat" && inlineScope) closeInlineUnlock();
   if (view === "settings") view = lastSettingsPage;
   if (view === "tasks" && updateUrl && !settingsDialog.open) taskView = "runs";
   if (!selected || !Object.hasOwn(pages,view)) return;
@@ -723,6 +733,9 @@ function showPlatform(name) {
     button.setAttribute("aria-pressed", String(button.dataset.channel === name));
   }
   for (const fieldset of document.querySelectorAll("[data-platform]")) fieldset.hidden = fieldset.dataset.platform !== name;
+  if (name === "whatsapp" && whatsappLocal.profile === selected && whatsappLocal.state === "linked") {
+    $("whatsapp-access").open = true;
+  }
   renderPairing();
   scheduleTelegram(telegramFlow);
 }
@@ -743,6 +756,7 @@ $("discard").onclick = () => {
 profile.addEventListener("input", event => {
   if (event.target.closest("#fallback-edit")) { fallbackDirty = true; updateDirty(); return; }
   if (event.target.closest("#catalog")) return;
+  if (["whatsapp","whatsapp_number","whatsapp_users"].includes(event.target.name)) renderPairing();
   // Before the channel is enabled, the handset number is only a pairing draft.
   if (event.target === profile.elements.whatsapp_number && !profile.elements.whatsapp.checked) return;
   dirty = true;
@@ -868,6 +882,15 @@ function openSetupWizard() {
 $("get-started").onclick = openSetupWizard;
 $("model-setup").onclick = openSetupWizard;
 $("setup-next").onclick = () => setupStage(true);
+$("setup-account").onclick = () => {
+  if (setupBusy) return;
+  wizard.close();
+  navigate("account", true, false, $("get-started"));
+};
+$("account-model-setup").onclick = () => {
+  navigate("overview");
+  openSetupWizard();
+};
 $("setup-back").onclick = () => setupStage(false);
 $("setup-close").onclick = () => wizard.close();
 wizard.addEventListener("cancel", event => { if (setupBusy) event.preventDefault(); });
@@ -1041,6 +1064,7 @@ action($("chat-access-form"), async event => {
   const thread = currentThread(name);
   thread.error = "";
   thread.accessFailed = false;
+  thread.accessIssue = "";
   navigate("chat");
   renderChat();
   $("chat-form").elements.prompt.focus({preventScroll:true});
@@ -1366,10 +1390,54 @@ $("telegram-save-button").onclick = () => { if (telegramFlow) void telegramReque
 $("telegram-link-passphrase").addEventListener("keydown", event => {
   if (event.key === "Enter") { event.preventDefault(); $("telegram-save-button").click(); }
 });
+let whatsappLocal = {profile:"",state:"none",enabled:false};
+function waNumber(value) { return value.trim().replace(/^\+/, ""); }
+function renderWhatsAppSetup() {
+  const local = whatsappLocal.profile === selected ? whatsappLocal : {state:"none",enabled:false};
+  const account = waNumber(profile.elements.whatsapp_number.value);
+  const sameLink = local.state === "linked" && local.account === account;
+  const contacts = profile.elements.whatsapp_users.value.split(",").map(waNumber).filter(Boolean);
+  const ready = contacts.length > 0 && contacts.length <= 256
+    && contacts.every(number => /^[1-9][0-9]{4,14}$/.test(number) && account !== number);
+  const toggle = profile.elements.whatsapp;
+  toggle.disabled = !toggle.checked && (!ready || (!sameLink && !local.enabled));
+  $("whatsapp-link-state").textContent = sameLink
+    ? (local.enabled ? "Linked locally · Replies configured" : "Linked locally · Replies paused")
+    : local.state === "multiple" ? "Multiple local links found. Enter a handset number to check which link to use."
+    : local.state === "unverified" ? "Replies configured · Local link unverified"
+    : "No local link verified for this handset.";
+  $("pair").textContent = sameLink || local.state === "multiple" ? "Check existing link" : "Show linking QR";
+  $("whatsapp-next").textContent = ready
+    ? "Enable replies and save, then start or restart Gateway. Send your test message from an allowed contact, not the linked handset."
+    : "Replies can stay off without contacts. Add a different WhatsApp number to enable replies; the linked handset cannot be its own allowed contact.";
+}
+function renderWhatsAppSummary() {
+  $("gateway-profiles").replaceChildren();
+  for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>{
+    if (c === "whatsapp" && bot.whatsappLink === "linked" && !bot.whatsapp) return "Linked · Replies paused";
+    if (c === "whatsapp" && bot.whatsappLink === "unverified") return "Configured · Link unverified";
+    return bot[c] ? "Configured" : "Off";
+  })]);
+  const active = botProfiles.find(bot=>bot.name===selected);
+  const channels = ["telegram","slack","whatsapp"].filter(c => active?.[c])
+    .map(c => ({telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"})[c]);
+  if (whatsappLocal.state === "linked" && !whatsappLocal.enabled) channels.push("WhatsApp (linked, replies paused)");
+  $("overview-channels").textContent = channels.join(", ") || "None";
+}
+function rememberWhatsAppLink(attempt) {
+  if (attempt.name !== selected) return;
+  if (whatsappLocal.profile !== selected) whatsappLocal = {profile:selected,enabled:false};
+  whatsappLocal = {...whatsappLocal,state:"linked",account:waNumber(attempt.account)};
+  const active = botProfiles.find(bot=>bot.name===selected);
+  if (active) active.whatsappLink = "linked";
+  renderWhatsAppSummary();
+  if (pairingVisible(attempt)) $("whatsapp-access").open = true;
+}
 function pairingVisible(attempt) {
   return attempt && selected === attempt.name && panel === "channels" && platform === "whatsapp";
 }
 function renderPairing() {
+  renderWhatsAppSetup();
   const visible = pairingVisible(pairing);
   $("pair-info").textContent = visible ? pairing.message : "";
   $("pair").disabled = Boolean(pairing && !pairing.done);
@@ -1399,7 +1467,7 @@ async function poll(attempt) {
       attempt.message = result.message;
       attempt.done = result.done;
       attempt.linked = result.linked === true;
-      if (visible && attempt.linked) $("whatsapp-access").open = true;
+      if (attempt.linked) rememberWhatsAppLink(attempt);
     }
   } catch (error) {
     if (attempt !== pairing || attempt.done) return;
@@ -1430,6 +1498,9 @@ $("pair").onclick = async () => {
   try {
     const result = await api("pair", {name:attempt.name, account}, AbortSignal.timeout(5000));
     attempt.message = result.message;
+    attempt.done = result.done === true;
+    attempt.linked = result.linked === true;
+    if (attempt.linked) rememberWhatsAppLink(attempt);
   } catch (error) {
     attempt.message = error.message;
     attempt.done = true;
@@ -1569,13 +1640,76 @@ function renderConversations(session, thread) {
     if (focusedId === candidate.id) button.focus({preventScroll:true});
   }
 }
+const inlineUnlock = $("chat-inline-unlock");
+let inlineScope = null;
+function closeInlineUnlock() {
+  inlineScope = null;
+  inlineUnlock.reset();
+  inlineUnlock.hidden = true;
+  $("chat-inline-error").textContent = "";
+  $("chat-access-open").setAttribute("aria-expanded","false");
+}
+function openInlineUnlock() {
+  if ($("chat-access-open").hidden) return;
+  inlineScope = {name:selected,revision,thread:currentThread(selected)};
+  inlineUnlock.hidden = false;
+  $("chat-access-open").setAttribute("aria-expanded","true");
+  inlineUnlock.elements.passphrase.focus({preventScroll:true});
+}
 function refreshChatUnlock() {
-  const unlocked = chatUnlocks.has(selected);
-  const blocked = providerUnlockMode === "manual" && !unlocked;
-  $("chat-provider-access").hidden = !blocked && !currentThread(selected).accessFailed;
+  const unlocked = chatUnlocks.has(selected), thread = currentThread(selected);
+  const issue = thread.accessRevision === revision ? thread.accessIssue : "";
+  const missing = providerKeyMissing || issue === "missing";
+  const blocked = !missing && ((providerUnlockMode === "manual" && !unlocked) || issue === "locked");
+  $("chat-provider-access").hidden = !missing && !blocked;
+  $("chat-provider-message").textContent = missing ? "The selected model route needs a saved credential."
+    : "Unlock model access to use saved keys.";
+  $("chat-access-credentials").hidden = !missing;
+  $("chat-access-open").hidden = !blocked;
+  $("chat-inline-remember").hidden = $("chat-inline-notice").hidden = !providerCanRemember;
+  if (!blocked || (inlineScope && (inlineScope.name !== selected || inlineScope.revision !== revision ||
+      inlineScope.thread !== thread))) closeInlineUnlock();
   $("chat-lock").hidden = !unlocked;
   renderBotInspectorChatActivity();
 }
+$("chat-access-open").onclick = () => {
+  if (inlineUnlock.hidden) openInlineUnlock();
+  else closeInlineUnlock();
+};
+$("chat-access-cancel").onclick = () => {
+  closeInlineUnlock();
+  $("chat-access-open").focus({preventScroll:true});
+};
+action(inlineUnlock, async () => {
+  const scope = inlineScope;
+  if (!scope) return;
+  const passphrase = inlineUnlock.elements.passphrase.value;
+  inlineUnlock.elements.passphrase.value = "";
+  const remember = providerCanRemember && inlineUnlock.elements.remember.checked;
+  const current = () => inlineScope === scope && panel === "chat" && selected === scope.name &&
+    revision === scope.revision && currentThread(selected) === scope.thread;
+  $("chat-inline-error").textContent = "Checking access…";
+  try {
+    const result = await api("chat/access",{name:scope.name,revision:scope.revision,passphrase,remember});
+    // Remember was an explicit server action even if the user navigated while saving.
+    if (!current()) return;
+    providerRemembered = Boolean(result.chat_unlock_remembered);
+    providerUnlockMode = result.provider_unlock || providerUnlockMode;
+    if (remember) chatUnlocks.clear();
+    else chatUnlocks.set(scope.name,passphrase);
+    scope.thread.accessIssue = "";
+    scope.thread.accessFailed = false;
+    scope.thread.error = scope.thread.draft ? "Model access unlocked. Your draft is ready to send." : "Model access unlocked.";
+    closeInlineUnlock();
+    renderProviderAccess();
+    renderChat();
+    $("chat-form").elements.prompt.focus({preventScroll:true});
+  } catch(error) {
+    if (!current()) return;
+    $("chat-inline-error").textContent = error.message;
+    inlineUnlock.elements.passphrase.focus({preventScroll:true});
+  }
+});
 $("chat-lock").onclick = () => {
   if (botChat(selected).threads.some(chat => chat.pending)) return;
   chatUnlocks.delete(selected);
@@ -1876,10 +2010,13 @@ $("chat-form").onsubmit = async event => {
     return;
   }
   const passphrase = providerUnlockMode === "ready" ? "" : chatUnlocks.get(name) || "";
-  if (providerUnlockMode === "manual" && !passphrase) {
+  if (providerKeyMissing || (providerUnlockMode === "manual" && !passphrase)) {
     thread.draft = form.elements.prompt.value;
-    $("chat-status").textContent = "Draft kept. Set up provider access in Vault.";
+    thread.error = providerKeyMissing ? "Draft kept. Save a key for the selected model."
+      : "Draft kept. Unlock model access here, then send it.";
+    $("chat-status").textContent = thread.error;
     refreshChatUnlock();
+    if (!providerKeyMissing) openInlineUnlock();
     saveHistory(name);
     return;
   }
@@ -1897,6 +2034,7 @@ $("chat-form").onsubmit = async event => {
   if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
   renderChat();
   thread.accessFailed = false;
+  thread.accessIssue = "";
   try {
     const reply = await streamChat(body,value => {
       thread.partial = value;
@@ -1913,10 +2051,16 @@ $("chat-form").onsubmit = async event => {
     thread.count++;
     if (chats.has(name)) saveHistory(name);
   } catch(error) {
-    thread.accessFailed = ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server.","Save the selected route credential in Vault."].includes(error.message);
-    if (thread.accessFailed) chatUnlocks.delete(name);
+    const missing = error.message === "Save the selected route credential in Vault.";
+    const locked = ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server."].includes(error.message);
+    thread.accessIssue = missing ? "missing" : locked ? "locked" : "";
+    thread.accessRevision = body.revision;
+    thread.accessFailed = missing || locked;
+    // A missing key does not make an already verified passphrase invalid.
+    if (locked && chatUnlocks.get(name) === passphrase) chatUnlocks.delete(name);
     thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
-      : thread.accessFailed ? "Draft kept. Check provider access in Vault."
+      : missing ? "Draft kept. Save a key for the selected model."
+      : locked ? "Draft kept. Unlock model access here, then send it."
       : "No complete reply. Your draft was kept. " + error.message;
     if (!thread.draft) thread.draft = prompt;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = thread.draft;
@@ -2389,26 +2533,39 @@ webhookForm.onclick = event => {
   if (action) void webhookAction(action);
 };
 let gatewayBusy = false;
-async function gatewayAction(command) {
+let gatewayPrompt = null;
+const gatewayUnlock = $("gateway-unlock"), gatewayUnlockForm = $("gateway-unlock-form");
+function closeGatewayUnlock() {
+  gatewayPrompt = null;
+  gatewayUnlockForm.reset();
+  $("gateway-unlock-status").textContent = "";
+  if (gatewayUnlock.open) gatewayUnlock.close();
+}
+function requestGatewayUnlock(command, name, replyRevision, opener) {
+  if (panel !== "gateway" || name !== selected || revision !== replyRevision) return;
+  gatewayPrompt = {command,name,revision:replyRevision,opener};
+  $("gateway-unlock-title").textContent = command === "restart" ? "Unlock to restart gateway" : "Unlock to start gateway";
+  $("gateway-unlock-confirm").textContent = command === "restart" ? "Unlock and restart" : "Unlock and start";
+  if (!gatewayUnlock.open) gatewayUnlock.showModal();
+  gatewayUnlockForm.elements.passphrase.focus();
+}
+async function gatewayAction(command, passphrase = "", pending = null, opener = null) {
   if (gatewayBusy) return;
-  const form = $("gateway-form");
-  const controls = form.querySelectorAll("button");
-  const changing = command === "start" || command === "restart";
-  const message = $("gateway-status");
-  if (changing && (dirty || fallbackDirty)) {
-    message.textContent = "Save or discard settings changes first.";
+  const name = selected, replyRevision = revision;
+  if (pending && (panel !== "gateway" || pending.name !== name || pending.revision !== replyRevision)) {
+    closeGatewayUnlock();
     return;
   }
+  const controls = document.querySelectorAll("#gateway-form button,#gateway-unlock-confirm,#gateway-unlock-cancel");
+  const message = $("gateway-status");
   gatewayBusy = true;
-  controls.forEach(b => b.disabled = true);
-  message.textContent = "Checking gateway…";
+  controls.forEach(button => button.disabled = true);
+  message.textContent = command === "status" ? "Checking gateway…" : "Applying gateway action…";
   try {
-    const payload = {action:command,revision};
-    if (changing) {
-      payload.passphrase = form.elements.passphrase.value;
-      form.elements.passphrase.value = "";
-    }
+    const payload = {action:command,revision:replyRevision};
+    if (passphrase) payload.passphrase = passphrase;
     const result = await api("gateway",payload,AbortSignal.timeout(30000));
+    if (pending) closeGatewayUnlock();
     $("gateway-state").textContent = result.state[0].toUpperCase() + result.state.slice(1);
     $("gateway-state").dataset.state = result.state;
     message.textContent = result.message;
@@ -2417,22 +2574,53 @@ async function gatewayAction(command) {
       $("gateway-state").textContent = "Unknown";
       $("gateway-state").dataset.state = "unknown";
     }
-    message.textContent = error.message;
-  }
-  finally {
-    controls.forEach(b => b.disabled = false);
+    if (error.code === "gateway_vault_required" && !pending) {
+      message.textContent = "Confirm Vault access to continue.";
+      requestGatewayUnlock(command,name,replyRevision,opener);
+    } else if (pending && gatewayUnlock.open) {
+      $("gateway-unlock-status").textContent = error.message;
+    } else {
+      message.textContent = error.message;
+    }
+  } finally {
+    passphrase = "";
+    controls.forEach(button => button.disabled = false);
+    if (pending && !gatewayUnlock.open && panel === "gateway") pending.opener?.focus();
     gatewayBusy = false;
   }
 }
 $("gateway-form").onclick = event => {
-  if (event.target.dataset.action) gatewayAction(event.target.dataset.action);
+  const button = event.target.closest("button[data-action]");
+  if (button) void gatewayAction(button.dataset.action,"",null,button);
 };
 $("gateway-form").onsubmit = event => event.preventDefault();
+gatewayUnlockForm.onsubmit = event => {
+  event.preventDefault();
+  if (gatewayBusy || !gatewayPrompt) return;
+  const passphrase = gatewayUnlockForm.elements.passphrase.value;
+  gatewayUnlockForm.reset();
+  $("gateway-unlock-status").textContent = "";
+  void gatewayAction(gatewayPrompt.command,passphrase,gatewayPrompt);
+};
+$("gateway-unlock-cancel").onclick = () => {
+  const opener = gatewayPrompt?.opener;
+  closeGatewayUnlock();
+  $("gateway-status").textContent = "Gateway action cancelled.";
+  opener?.focus();
+};
+gatewayUnlock.addEventListener("cancel",event => {
+  event.preventDefault();
+  if (!gatewayBusy) $("gateway-unlock-cancel").click();
+});
 const ownerForm = $("owner-form");
 let registrationOpen = false, registeringOwner = false, ownerTotpAvailable = false, ownerPasskeyAvailable = false;
 function clearBrowserSession() {
   browserSessionClosing = true;
   document.body.dataset.accountReady = "false";
+  clearAccountSecrets();
+  ownerForm.reset();
+  closeGatewayUnlock();
+  closeInlineUnlock();
   chatUnlocks.clear();
   window.laurenArchive?.clear();
   window.laurenVoice?.stop();
@@ -2454,14 +2642,21 @@ function ownerMode(register, replaceUrl = false) {
   $("owner-submit").textContent = registeringOwner ? "Register owner" : "Sign in";
   $("owner-mode").textContent = registeringOwner ? "Back to sign in" : "Register owner";
   $("owner-mode").hidden = !registrationOpen;
+  $("owner-entry-info").textContent = registeringOwner
+    ? "Create the one owner login for this workspace. Use the private setup code from your host operator and a password of at least 15 characters."
+    : accessProxy ? "Use your Lauren owner login after Cloudflare Access." : "Use your Lauren owner login.";
   $("owner-setup-code").hidden = !registeringOwner;
-  ownerForm.elements.setup_code.required = registeringOwner;
+  $("owner-repeat-row").hidden = !registeringOwner;
+  for (const field of [ownerForm.elements.setup_code,ownerForm.elements.repeat]) {
+    field.required = registeringOwner;
+    field.disabled = !registeringOwner;
+  }
   $("owner-code-row").hidden = registeringOwner || !ownerTotpAvailable;
   $("owner-passkey-signin").hidden = registeringOwner || !ownerPasskeyAvailable || !passkeySupported();
   ownerForm.elements.code.value = "";
   ownerForm.elements.password.minLength = registeringOwner ? 15 : 1;
   ownerForm.elements.password.autocomplete = registeringOwner ? "new-password" : "current-password";
-  ownerForm.elements.password.value = ownerForm.elements.setup_code.value = "";
+  ownerForm.elements.password.value = ownerForm.elements.setup_code.value = ownerForm.elements.repeat.value = "";
   if (replaceUrl) history.replaceState(null,"",registeringOwner ? "/register" : "/login");
 }
 async function ownerEntry() {
@@ -2472,11 +2667,14 @@ async function ownerEntry() {
     if (location.pathname === "/login" || location.pathname === "/register") history.replaceState(null,"","/"+location.hash);
     await list();
     document.body.dataset.accountReady = "true";
+    if (panel === "account") $("settings-title").focus({preventScroll:true});
     $("owner-logout").hidden = false;
     return;
   }
-  registrationOpen = info.registration_open;
-  ownerMode(location.pathname === "/register",true);
+  registrationOpen = Boolean(info.registration_open);
+  // A fresh, explicitly staged deployment already has its one-time setup
+  // code. Direct visitors should see registration before the model wizard.
+  ownerMode(registrationOpen && location.pathname !== "/login",true);
   $("owner-entry").hidden = false;
   $("owner-heading").focus();
 }
@@ -2486,17 +2684,24 @@ $("owner-mode").onclick = () => {
   $("owner-heading").focus();
 };
 action(ownerForm, async () => {
-  const endpoint = registeringOwner ? "register" : "login";
+  const isRegistration = registeringOwner;
+  const endpoint = isRegistration ? "register" : "login";
   const fields = ownerForm.elements;
+  if (isRegistration && fields.repeat.value !== fields.password.value) {
+    $("owner-status").textContent = "Passwords do not match. Confirm the new owner password.";
+    fields.repeat.value = "";
+    fields.repeat.focus();
+    return;
+  }
   const data = {username:fields.username.value,password:fields.password.value};
   if (registeringOwner) data.setup_code = fields.setup_code.value;
   else if (ownerTotpAvailable) data.code=fields.code.value;
-  fields.password.value = fields.setup_code.value = fields.code.value = "";
+  fields.password.value = fields.setup_code.value = fields.code.value = fields.repeat.value = "";
   $("owner-status").textContent = "";
   try {
     const result = await api("account/"+endpoint,data);
     if (!result.authenticated) throw Error("Could not sign in.");
-    location.replace("/");
+    location.replace(isRegistration ? "/#account" : "/");
   } catch(error) { $("owner-status").textContent = error.message; }
 });
 const accountPasswordForm = $("account-password-form"), accountTotpForm = $("account-totp-form"), accountPasskeyForm = $("account-passkey-form");
@@ -2526,6 +2731,8 @@ async function refreshAccountSecurity() {
     if (epoch !== accountSecurityEpoch || panel !== "account") return;
     if (!info.authenticated) { goToOwnerLogin(); return; }
     $("account-password-form").hidden = false;
+    $("account-totp-host-note").hidden = Boolean(info.totp_available);
+    $("account-passkey-host-note").hidden = Boolean(info.passkey_available);
     $("account-totp-form").hidden = !info.totp_available;
     accountTotpActive = Boolean(info.totp_enabled);
     accountPasskeyForm.hidden = !info.passkey_available;
@@ -2642,7 +2849,8 @@ async function signOut() {
     clearBrowserSession();
     location.replace(accessProxy ? "/cdn-cgi/access/logout" : ownerAccounts ? "/login" : "/");
   } catch (error) {
-    $("profile-picker-status").textContent = error.message;
+    $("topbar-action-status").hidden = false;
+    $("topbar-action-status").textContent = error.message;
     $("account-status").textContent = error.message;
   }
 }
@@ -2680,6 +2888,7 @@ const defaultBotInspector = window.matchMedia("(min-width: 1180px)");
 const botInspector = $("chat-inspector");
 const botInspectorToggle = $("chat-inspector-toggle");
 let inspectorPhotoKey = "", inspectorPhotoUrl = "", inspectorPhotoChange = 0, inspectorTaskEpoch = 0;
+let whatsappInspectorTimer = null, whatsappInspectorRequest = null;
 const inspectorChannels = {telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"};
 const inspectorTaskStates = {running:"Running",scheduled:"Scheduled",complete:"Complete",failed:"Failed",stopped:"Stopped",canceled:"Canceled",cancelled:"Cancelled"};
 function setBotInspector(open, focus = false) {
@@ -2692,8 +2901,12 @@ function setBotInspector(open, focus = false) {
   botInspectorToggle.setAttribute("aria-expanded",String(open));
   if (open && selected) {
     renderBotInspector();
+    refreshInspectorWhatsApp();
     void refreshBotInspectorTasks();
-  } else ++inspectorTaskEpoch;
+  } else {
+    ++inspectorTaskEpoch;
+    stopInspectorWhatsApp();
+  }
   if (focus) (open ? $("bot-inspector-close") : botInspectorToggle).focus({preventScroll:true});
 }
 setBotInspector(defaultBotInspector.matches);
@@ -2841,6 +3054,79 @@ function renderBotInspector() {
   }
   renderBotInspectorChatActivity();
 }
+const inspectorWhatsAppStates = {
+  waiting:["Waiting for reply window","Until"],
+  queued:["Reply queued","Queued since"],
+  follow_up:["Follow-up window open","Until"],
+  owner_replied:["Owner reply observed","Observed"],
+  reply_attempted:["Bot reply attempted","Attempted"],
+  observed:["Message observed","Observed"]
+};
+function stopInspectorWhatsApp() {
+  clearTimeout(whatsappInspectorTimer);
+  whatsappInspectorTimer = null;
+  whatsappInspectorRequest?.abort();
+  whatsappInspectorRequest = null;
+}
+function refreshInspectorWhatsApp() {
+  stopInspectorWhatsApp();
+  const name = selected;
+  const section = $("bot-inspector-whatsapp"), list = $("bot-inspector-whatsapp-list");
+  const status = $("bot-inspector-whatsapp-status");
+  const enabled = name && botProfiles.some(bot => bot.name === name && bot.whatsapp);
+  section.hidden = !enabled;
+  if (!enabled || panel !== "chat" || botInspector.hidden || document.hidden) return;
+  list.replaceChildren();
+  list.hidden = true;
+  status.textContent = "Checking recent sessions…";
+  void poll();
+  async function poll() {
+    if (name !== selected || panel !== "chat" || botInspector.hidden || document.hidden) return;
+    const request = new AbortController();
+    whatsappInspectorRequest = request;
+    const timeout = setTimeout(() => request.abort(),8000);
+    const isCurrent = () => whatsappInspectorRequest === request && selected === name &&
+      panel === "chat" && !botInspector.hidden && !document.hidden;
+    try {
+      const data = await api("chat/whatsapp-activity",{name},request.signal);
+      if (!isCurrent()) return;
+      section.hidden = !data.enabled;
+      list.replaceChildren();
+      for (const session of data.sessions.slice(0,5)) {
+        if (!/^\d{4}$/.test(session.contact_suffix) || !Object.hasOwn(inspectorWhatsAppStates,session.state)) continue;
+        const date = new Date(session.at * 1000);
+        if (!Number.isFinite(date.getTime())) continue;
+        const [label,prefix] = inspectorWhatsAppStates[session.state];
+        const row = document.createElement("li"), contact = document.createElement("strong");
+        const detail = document.createElement("span"), stamp = document.createElement("time");
+        contact.textContent = "•••• " + session.contact_suffix;
+        stamp.dateTime = date.toISOString();
+        stamp.textContent = prefix + " " + date.toLocaleString();
+        detail.append(label," · ",stamp);
+        row.append(contact,detail);
+        list.append(row);
+      }
+      list.hidden = !list.childElementCount;
+      status.textContent = list.hidden ? "No recent sessions." : "";
+    } catch {
+      if (isCurrent()) {
+        list.replaceChildren();
+        list.hidden = true;
+        status.textContent = "WhatsApp activity unavailable.";
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (isCurrent()) {
+        whatsappInspectorRequest = null;
+        whatsappInspectorTimer = setTimeout(poll,15000);
+      }
+    }
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopInspectorWhatsApp();
+  else if (panel === "chat" && !botInspector.hidden) refreshInspectorWhatsApp();
+});
 function renderBotInspectorChatActivity() {
   if (!selected || botInspector.hidden) return;
   const session = botChat(selected);

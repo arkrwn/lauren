@@ -317,12 +317,19 @@ with tempfile.TemporaryDirectory() as tmp:
             call("secret", profile_payload(kind="telegram",secret="123:syntheticBotToken",passphrase=passphrase))
             def gateway(action, want=200):
                 return call("gateway", {"action":action,"revision":call("profile",{"name":"personal"})["revision"],"passphrase":passphrase},want=want)
-            assert gateway("start")["state"] == "running"
+            # Host-managed unlock needs no form passphrase.
+            assert call("gateway", {"action":"start","revision":profile_payload()["revision"]})["state"] == "running"
+            assert gateway("status")["state"] == "running"
+            # A stale host file must offer manual auth without stopping the running child.
+            password_file.write_text("fixture stale host unlock")
+            blocked = call("gateway", {"action":"restart","revision":profile_payload()["revision"]}, want=400)
+            assert blocked["code"] == "gateway_vault_required", blocked
             assert gateway("status")["state"] == "running"
             call("gateway", {"action":"restart","revision":profile_payload()["revision"],"passphrase":"invalid"}, want=400)
             assert gateway("status")["state"] == "running"
             assert gateway("restart")["state"] == "running"
             assert gateway("stop")["state"] == "stopped"
+            password_file.write_text(passphrase)
         finally:
             proc.terminate()
             proc.wait(timeout=12)

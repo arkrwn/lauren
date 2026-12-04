@@ -60,6 +60,21 @@ struct TurnContext {
     memory_epoch: Option<i64>,
 }
 
+#[derive(Debug)]
+enum CredentialAccessError {
+    Missing,
+    Locked,
+}
+impl std::fmt::Display for CredentialAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "Save the selected route credential in Vault.",
+            Self::Locked => "The vault is locked.",
+        })
+    }
+}
+impl std::error::Error for CredentialAccessError {}
+
 pub(super) fn needs_provider_key(profile: &lauren::config::Profile) -> bool {
     profile.api_key_env.is_some()
         || profile.fallback.as_ref().is_some_and(|fallback| {
@@ -197,9 +212,9 @@ pub async fn run(
         Some(v) => v
             .get(&turn.name, reference)
             .map(str::to_owned)
-            .context("Save the selected route credential in Vault."),
-        None if cfg.vault.is_some() => anyhow::bail!("The vault is locked."),
-        None => secret(reference).context("Save the selected route credential in Vault."),
+            .ok_or_else(|| CredentialAccessError::Missing.into()),
+        None if cfg.vault.is_some() => Err(CredentialAccessError::Locked.into()),
+        None => secret(reference).context(CredentialAccessError::Missing),
     };
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -238,6 +253,7 @@ pub async fn run(
     }).await
         .context("The model turn timed out.")?
         .map_err(|e| {
+            if e.is::<CredentialAccessError>() { return e; }
             if matches!(e.downcast_ref::<lauren::provider::ServiceError>(), Some(lauren::provider::ServiceError::Http(code)) if *code == reqwest::StatusCode::UNAUTHORIZED || *code == reqwest::StatusCode::FORBIDDEN) {
                 anyhow::anyhow!("The provider rejected its credential. Check Vault and model access.")
             } else { anyhow::anyhow!("Model request failed. Check the provider, model ID and credential.") }

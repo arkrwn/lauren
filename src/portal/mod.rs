@@ -70,6 +70,7 @@ struct App {
     jobs: jobs::Jobs,
     offer_setup: bool,
     accounts: Option<Arc<PortalAccounts>>,
+    vault_checks: Arc<Semaphore>,
 }
 enum Authorization {
     Local {
@@ -295,6 +296,7 @@ SHA-256: {}",
         jobs: queued,
         offer_setup,
         accounts,
+        vault_checks: Arc::new(Semaphore::new(2)),
     });
     if app.accounts.is_some() {
         println!("{}/", app.origin);
@@ -443,16 +445,34 @@ fn error(code: StatusCode, message: &str) -> Reply {
 impl App {
     async fn handle(&self, req: Request<Incoming>) -> Reply {
         let header = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
-        if header("host") != Some(&*self.authority)
-            || req.uri().authority().is_some()
-            || req.uri().query().is_some()
-        {
+        let proxy = matches!(self.auth, Authorization::AccessProxy);
+        if header("host") != Some(&*self.authority) || req.uri().authority().is_some() {
             return error(
                 StatusCode::FORBIDDEN,
-                "Open the private 127.0.0.1 URL printed by Lauren.",
+                if proxy {
+                    "Open the configured HTTPS URL and sign in through Cloudflare Access."
+                } else {
+                    "Open the private 127.0.0.1 URL printed by Lauren."
+                },
             );
         }
-        let proxy = matches!(self.auth, Authorization::AccessProxy);
+        // Access returns the browser here after deleting its session cookie.
+        // Serve only a fixed public sign-in link, not the application or any
+        // API. No query input is reflected or used to choose a destination.
+        if proxy
+            && req.method() == hyper::Method::GET
+            && req.uri().path() == "/"
+            && req.uri().query() == Some("__cf_access_message=logged_out")
+        {
+            return respond(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out · Lauren</title><h1>Signed out</h1><p><a href="/">Sign in to Lauren</a></p></html>"#,
+            );
+        }
+        if req.uri().query().is_some() {
+            return error(StatusCode::FORBIDDEN, "This URL is not available.");
+        }
         if proxy && !access::has_assertion(header("cf-access-jwt-assertion")) {
             return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
         }
@@ -647,6 +667,23 @@ impl App {
                 Err(error_value) => error(StatusCode::BAD_REQUEST, &error_value.to_string()),
             };
         }
+        if route == "/api/chat/whatsapp-activity" {
+            let Some(name) = body["name"].as_str().map(str::to_owned) else {
+                return error(StatusCode::BAD_REQUEST, "Choose a profile.");
+            };
+            let path = self.path.clone();
+            return match tokio::task::spawn_blocking(move || {
+                crate::whatsapp::recent_activity(&path, &name)
+            })
+            .await
+            {
+                Ok(Ok(activity)) => data(StatusCode::OK, json!(activity)),
+                _ => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "WhatsApp activity unavailable.",
+                ),
+            };
+        }
         if route == "/api/chat/stream" {
             return match serde_json::from_value(body) {
                 Ok(turn) => streaming_reply(self.path.clone(), turn),
@@ -715,6 +752,10 @@ impl App {
             };
             return match result {
                 Ok(result) => data(StatusCode::OK, result),
+                Err(e) if route == "/api/gateway" && e.is::<gateway::VaultRequired>() => data(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error":e.to_string(),"code":"gateway_vault_required"}),
+                ),
                 Err(e) if e.is::<settings_store::Stale>() => {
                     error(StatusCode::CONFLICT, &e.to_string())
                 }
@@ -756,7 +797,28 @@ impl App {
         }
         let file = self.path.clone();
         let offer_setup = self.offer_setup && route == "/api/profiles";
-        match tokio::task::spawn_blocking(move || settings::dispatch(&route, &file, body)).await {
+        let vault_check = if matches!(
+            route.as_str(),
+            "/api/chat/access" | "/api/credentials" | "/api/secret" | "/api/setup/model"
+        ) {
+            match self.vault_checks.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    return error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Vault is busy. Try again shortly.",
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        match tokio::task::spawn_blocking(move || {
+            let _vault_check = vault_check;
+            settings::dispatch(&route, &file, body)
+        })
+        .await
+        {
             Ok(result) => match result {
                 Ok(mut v) => {
                     if offer_setup {

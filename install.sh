@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-version=${1:-v0.1.0}
+version=${1:-v0.0.4}
 case "$version" in *[!v0-9.]*)
     printf >&2 'Invalid version.\n'
     exit 2 ;;
@@ -30,6 +30,11 @@ staged=''
 trap 'rm -rf "$work"; if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
 trap 'exit 1' HUP INT TERM
 download() {
+    if [ -n "${LAUREN_RELEASE_DIR:-}" ]; then
+        # An unpublished candidate can be installed from a local release bundle.
+        cat "$LAUREN_RELEASE_DIR/${1##*/}" > "$2"
+        return
+    fi
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 "$1" -o "$2"
 }

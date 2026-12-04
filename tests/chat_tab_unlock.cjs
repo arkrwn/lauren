@@ -10,7 +10,8 @@ const chatUnlocks = new Map();
 const widgets = {"chat-form":form,"chat-status":{},"chat-options":{}};
 const ctx = vm.createContext({
   AbortController, Map, boundedText:String, window:{}, chatUnlocks, providerUnlockMode:"server",
-  selected:"personal", revision:"fixture", dirty:false, fallbackDirty:false, chats:new Map(),
+  selected:"personal", revision:"fixture", providerKeyMissing:false, chats:new Map(),
+  closeSlashPicker(){}, fitChatComposer(){}, openInlineUnlock(){},
   $: id => widgets[id], currentThread:()=>thread, renderChat(){}, status(){}, saveHistory(){}, recordUsage(){}, refreshChatUnlock(){},
   streamChat: async({passphrase}) => {
     received.push(passphrase);

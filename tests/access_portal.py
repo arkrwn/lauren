@@ -65,6 +65,13 @@ with tempfile.TemporaryDirectory(prefix="la-access-") as directory:
             assert socket_path.is_socket() and socket_path.stat().st_mode & 0o077 == 0, p.stderr.read() if p.poll() is not None else "private socket missing"
             for method,path in [("GET","/"),("POST","/api/profiles")]:
                 assert request(method,path,permitted=False)[0]==403
+            callback="/?__cf_access_message=logged_out"
+            code, html=request("GET",callback,permitted=False)
+            assert code==200 and b"Signed out" in html and b"/app.js" not in html
+            assert request("POST",callback,permitted=False)[0]==403
+            assert request("GET","/api/profiles?__cf_access_message=logged_out",permitted=False)[0]==403
+            assert request("GET",callback+"&next=https://other.example.test",permitted=False)[0]==403
+            assert request("GET",callback,supplied_host="other.example.test")[0]==403
             assert request("POST","/api/profiles",supplied_origin="https://other.example.test")[0]==403
             assert request("GET",supplied_host="other.example.test")[0]==403
             code, html=request("GET")
