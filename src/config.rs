@@ -458,7 +458,7 @@ fn capability_name(name: &str) -> bool {
 pub fn host_only_credential(name: &str) -> bool {
     matches!(
         name,
-        "LAUREN_TELEGRAM_MANAGER_TOKEN" | "LAUREN_VAULT_PASSWORD_FILE"
+        "LAUREN_TELEGRAM_MANAGER_TOKEN" | "LAUREN_VAULT_PASSWORD_FILE" | "LAUREN_PORTAL_UNLOCK_DIR"
     )
 }
 

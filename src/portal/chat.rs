@@ -1,4 +1,4 @@
-use super::{automatic_memory, knowledge};
+use super::{automatic_memory, knowledge, provider_access};
 use crate::{local_context, settings_store as store};
 use anyhow::{Context, Result, ensure};
 use lauren::{
@@ -60,6 +60,54 @@ struct TurnContext {
     memory_epoch: Option<i64>,
 }
 
+fn needs_provider_key(profile: &lauren::config::Profile) -> bool {
+    profile.api_key_env.is_some()
+        || profile.fallback.as_ref().is_some_and(|fallback| {
+            fallback
+                .models
+                .iter()
+                .any(|route| route.enabled && route.api_key_env.is_some())
+        })
+        || profile
+            .hooks
+            .system_one
+            .as_ref()
+            .is_some_and(|hook| hook.enabled)
+}
+
+pub(super) fn provider_unlock_mode(
+    path: &std::path::Path,
+    config: &Config,
+    profile: &lauren::config::Profile,
+) -> &'static str {
+    if config.vault.is_none() || !needs_provider_key(profile) {
+        "ready"
+    } else if provider_access::automatic(path) {
+        "server"
+    } else {
+        "manual"
+    }
+}
+
+fn provider_vault(
+    path: &std::path::Path,
+    storage: &std::path::Path,
+    pass: &str,
+    isolated: bool,
+) -> Result<Vault> {
+    if !pass.is_empty() {
+        return Vault::read(storage, pass.as_bytes()).context("Cannot unlock the vault.");
+    }
+    ensure!(
+        !isolated && provider_access::automatic(path),
+        "Enter the vault passphrase to chat."
+    );
+    let host_pass = provider_access::passphrase(path)
+        .context("Automatic vault unlock is unavailable on this server.")?;
+    Vault::read(storage, host_pass.as_bytes())
+        .context("Automatic vault unlock is unavailable on this server.")
+}
+
 pub async fn answer(path: PathBuf, turn: Turn) -> Result<String> {
     run(path, turn, None::<fn(&str) -> Result<()>>)
         .await
@@ -108,20 +156,10 @@ pub async fn run(
                     .any(|p| prompt.starts_with(p)),
                 "This message was ignored by the profile."
             );
-            let needs_key = profile.api_key_env.is_some()
-                || profile.fallback.as_ref().is_some_and(|f| {
-                    f.models
-                        .iter()
-                        .any(|m| m.enabled && m.api_key_env.is_some())
-                })
-                || profile.hooks.system_one.as_ref().is_some_and(|h| h.enabled);
             let vault = cfg
                 .vault_path(&path)
-                .filter(|_| needs_key)
-                .map(|storage| {
-                    ensure!(!pass.is_empty(), "Enter the vault passphrase to chat.");
-                    Vault::read(&storage, pass.as_bytes()).context("Cannot unlock the vault.")
-                })
+                .filter(|_| needs_provider_key(profile))
+                .map(|storage| provider_vault(&path, &storage, &pass, isolated))
                 .transpose()?;
             let mut context = if use_context {
                 local_context::augment(&path, &name, &prompt)

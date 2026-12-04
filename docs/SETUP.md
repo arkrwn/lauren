@@ -141,6 +141,24 @@ it keeps existing vault entries. Vault and unattended unlock files must be
 private, regular files owned by the Lauren process's account. Do not use a
 symlink or a shared/writable credential directory.
 
+## Chat provider access
+
+`/model` shows the configured provider and model without contacting them.
+Chat never asks for a Vault passphrase in the message composer. For an
+encrypted Vault, open **Settings → Configurations → Vault → Chat access**
+to unlock the current tab, or use a server-configured automatic unlock.
+A failed credential check leaves your draft intact.
+
+A trusted operator can supply `LAUREN_VAULT_PASSWORD_FILE` or opt into
+**Remember on this server** by setting `LAUREN_PORTAL_UNLOCK_DIR` to a
+dedicated, private, owner-only directory outside the settings tree. The
+owner must verify the existing Vault passphrase and explicitly choose this
+option. It stores a private 0600 unlock file on that host, which allows
+the server and signed-in portal owners to use the configured profiles across
+browser tabs and restarts. Do not include that directory in backups.
+The same Vault screen can forget the saved unlock. This does not enable a
+gateway, schedule, or channel. Never send a Vault passphrase in chat.
+
 ## Settings and appearance
 
 Open **Settings** from the sidebar. **Configurations** contains Model, Persona,

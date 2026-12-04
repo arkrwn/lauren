@@ -19,6 +19,31 @@ function saveTheme(value) {
   try { localStorage.setItem(themeStorage,mode); } catch {}
 }
 themeToggle.onclick = () => saveTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+const sidebarToggle = $("sidebar-toggle");
+const sidebarStorage = "laurenSidebarV1";
+function setWorkspaceSidebar(collapsed) {
+  document.documentElement.dataset.sidebar = collapsed ? "collapsed" : "expanded";
+  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggle.setAttribute("aria-label",label);
+  sidebarToggle.title = label;
+}
+let startCollapsed = false;
+try { startCollapsed = localStorage.getItem(sidebarStorage) === "collapsed"; } catch {}
+setWorkspaceSidebar(startCollapsed);
+for (const item of $("sections").querySelectorAll("button[data-panel]")) {
+  const label = item.querySelector(".nav-label")?.textContent.trim();
+  if (label) {
+    item.setAttribute("aria-label",label);
+    item.title = label;
+  }
+}
+sidebarToggle.onclick = () => {
+  document.documentElement.dataset.sidebarAnimate = "true";
+  const collapsed = sidebarToggle.getAttribute("aria-expanded") === "true";
+  setWorkspaceSidebar(collapsed);
+  try { localStorage.setItem(sidebarStorage,collapsed ? "collapsed" : "expanded"); } catch {}
+};
 const appearanceStorage = "laurenAppearanceV1";
 const fontChoices = {
   system: 'system-ui,-apple-system,"Segoe UI",sans-serif',
@@ -98,21 +123,21 @@ function portalHeaders() {
   return headers;
 }
 const pages = {
-  overview:["Workspace","Overview","Set up your profile, then test it before connecting a messaging platform."],
-  chat:["Workspace","Chat","Talk to your selected profile locally."],
-  tasks:["Workspace","Tasks","Run a worker, consult another bot, or check the results for this profile."],
-  prepared:["Workspace","Prepared","Review the drafts generated for this profile."],
+  overview:["Workspace","Overview","Model, Vault, and channel status."],
+  chat:["Workspace","Chat","Choose a bot and start a chat."],
+  tasks:["Workspace","Tasks","Work in progress and scheduled runs."],
+  prepared:["Workspace","Prepared","Drafts ready for review."],
   memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
-  model:["Settings","Model","Choose a provider, a primary model, and optional fallbacks."],
+  model:["Settings","Model","Provider, model, and fallbacks."],
   persona:["Settings","Persona","Control the identity and behavior files for this profile."],
   vault:["Settings","Vault","Save encrypted provider and messaging credentials."],
   apps:["Settings","Apps","See which messaging, speech, and tools this profile is configured to use."],
-  channels:["Settings","Channels","Configure the platforms and people that may reach this profile."],
+  channels:["Settings","Channels","Messaging platforms and allowlists."],
   voice:["Settings","Voice","Connect a speech service for optional Live Mode."],
   webhook:["Settings","Webhook","Manage signed agent messages for this profile."],
   gateway:["Settings","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
   advanced:["Settings","Tools & handoff","See configured tools and control which profiles may receive handoffs."],
-  appearance:["Settings","Appearance","Choose the font and text size that work for you."]
+  appearance:["Settings","Appearance","Theme, fonts, and text size."]
 };
 const settingsGroups = {
   model:"configurations",persona:"configurations",vault:"configurations",memory:"configurations",
@@ -145,6 +170,7 @@ let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
+let providerUnlockMode = "ready", providerCanRemember = false, providerRemembered = false;
 let telegramManager = false, telegramLinked = "", telegramSavedEnabled = false, telegramOwner = null;
 let telegramFlow = null, telegramTimer = null;
 const chats = new Map();
@@ -224,9 +250,7 @@ function showPanel(view) {
   if (view !== "chat") {
     window.laurenArchive?.clear();
     window.laurenVoice?.stop();
-    $("chat-form").elements.passphrase.value = "";
     $("chat-options").open = false;
-    $("chat-unlock").open = false;
     setChatSidebar(false);
     handoffEpoch++;
   }
@@ -239,6 +263,8 @@ function showPanel(view) {
   if (view !== "vault") {
     $("secret").reset();
     $("credential-check").reset();
+    $("chat-access-form").reset();
+    $("chat-access-status").textContent = "";
     $("credential-rows").replaceChildren();
   }
   const [group,title,description] = pages[view];
@@ -247,6 +273,7 @@ function showPanel(view) {
   $("page-group").textContent = settingsGroup && settingsGroup !== "appearance" ? "Settings · " + settingsLabels[settingsGroup] : group;
   $("page-title").textContent = title;
   $("page-description").textContent = description;
+  $("page-help").open = false;
   $("breadcrumb").textContent = settingsGroup ? "Settings / " + title : title;
   $("mobile-current").textContent = settingsGroup ? "Settings" : title;
   document.title = title + " · Lauren";
@@ -336,7 +363,6 @@ async function openProfile(name) {
   if (selected !== name || revision !== result.revision) {
     window.laurenVoice?.stop();
     $("chat-form").reset();
-    $("chat-unlock").open = false;
     $("job-form").reset();
     $("schedule-form").reset();
     $("schedule-create").open = false;
@@ -353,6 +379,9 @@ async function openProfile(name) {
   }
   selected = name;
   activeVault = result.vault;
+  providerUnlockMode = result.provider_unlock || (activeVault ? "manual" : "ready");
+  providerCanRemember = Boolean(result.chat_unlock_can_remember);
+  providerRemembered = Boolean(result.chat_unlock_remembered);
   telegramManager = result.telegram_manager === true;
   telegramLinked = result.telegram_link?.username || "";
   telegramOwner = result.telegram_link?.owner_user ?? null;
@@ -370,6 +399,8 @@ async function openProfile(name) {
   $("gateway-profiles").replaceChildren();
   for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>bot[c] ? "Configured" : "Off")]);
   $("credential-unlock").hidden = !activeVault;
+  renderProviderAccess();
+
   renderSystemOne(result.system_one);
   const routeIdentity = JSON.stringify([result.settings.provider,result.settings.model,result.settings.key_ref,result.providers[result.settings.provider]?.base_url]);
   historyScope = result.browser_chat_scope;
@@ -475,10 +506,10 @@ $("app-filter").oninput = renderApps;
 function action(form, handler) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const button = form.querySelector("button:not([type]),button[type=submit]");
-    if (button.disabled) return;
+    const button = event.submitter || form.querySelector("button:not([type]),button[type=submit]");
+    if (!button || button.disabled) return;
     button.disabled = true;
-    try { await handler(); }
+    try { await handler(event); }
     catch (error) { status(error.message, true); }
     finally { button.disabled = false; }
   });
@@ -742,21 +773,30 @@ function addRow(table,cells) {
   }
   table.append(row);
 }
-async function loadCredentials(passphrase) {
+function renderProviderAccess() {
+  $("chat-access-card").hidden = providerUnlockMode === "ready" && !providerRemembered;
+  $("chat-access-note").textContent = providerUnlockMode === "server"
+    ? "Automatic unlock is set up."
+    : providerCanRemember ? "Unlock for this tab, or remember on this server." : "Unlock once for this tab.";
+  $("chat-remember-row").hidden = !providerCanRemember;
+  $("chat-remember-note").hidden = !providerCanRemember;
+  $("chat-access-forget").hidden = !providerCanRemember || !providerRemembered;
+}
+async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock) {
   const name = selected, current = revision;
   $("credential-rows").replaceChildren();
   try {
-    const result = await api("credentials",{name,revision:current,passphrase});
+    const result = await api("credentials",{name,revision:current,passphrase,chat_unlock:chatUnlock});
     if (name !== selected || current !== revision || panel !== "vault") return;
     for (const entry of result.entries) {
       const label = {saved:"Saved in vault",locked:"Locked",missing:"Not set",environment:"Set in environment"}[entry.status];
       addRow($("credential-rows"),[entry.reference,label,["saved","environment"].includes(entry.status) ? "••••••••" : "—"]);
     }
-    $("credential-status").textContent = result.locked ? "Vault locked. Enter the passphrase to verify saved entries."
-      : result.entries.length ? "Credential presence checked. This does not test provider authentication."
-      : "No credentials are referenced by this profile.";
+    report.textContent = result.locked ? "Vault locked." : result.entries.length
+      ? "Credential presence checked." : "No saved credential references.";
+    return result;
   } catch(error) {
-    if (name === selected && current === revision && panel === "vault") $("credential-status").textContent = error.message;
+    if (name === selected && current === revision && panel === "vault") report.textContent = error.message;
   }
 }
 action($("credential-check"), async () => {
@@ -764,6 +804,35 @@ action($("credential-check"), async () => {
   const pass = field.value;
   field.value = "";
   await loadCredentials(pass);
+});
+action($("chat-access-form"), async event => {
+  const fields = $("chat-access-form").elements;
+  const name = selected, current = revision, pass = fields.passphrase.value;
+  const change = event.submitter?.id === "chat-access-forget" ? "forget"
+    : providerCanRemember && fields.remember.checked ? "remember" : undefined;
+  fields.passphrase.value = "";
+  if (!pass || !activeVault) return;
+  const result = await loadCredentials(pass,$("chat-access-status"),change);
+  if (!result || result.locked || selected !== name || current !== revision || panel !== "vault") return;
+  if (change) {
+    providerRemembered = Boolean(result.chat_unlock_remembered);
+    providerUnlockMode = providerRemembered ? "server" : "manual";
+    chatUnlocks.clear();
+    fields.remember.checked = false;
+    renderProviderAccess();
+    if (change === "forget") {
+      $("chat-access-status").textContent = "The saved server unlock was removed.";
+      return;
+    }
+  } else {
+    chatUnlocks.set(name,pass);
+  }
+  const thread = currentThread(name);
+  thread.error = "";
+  thread.accessFailed = false;
+  navigate("chat");
+  renderChat();
+  $("chat-form").elements.prompt.focus({preventScroll:true});
 });
 const systemOne = $("system-one");
 function renderSkills(entries) {
@@ -1216,7 +1285,6 @@ function currentThread(name) {
 function setChatSidebar(open) {
   if (open) {
     $("chat-options").open = false;
-    $("chat-unlock").open = false;
   }
   $("chat-sidebar").classList.toggle("is-open",open);
   $("chat-sidebar-toggle").setAttribute("aria-expanded",String(open));
@@ -1304,31 +1372,26 @@ function renderConversations(session, thread) {
   }
 }
 function refreshChatUnlock() {
-  const unlocked = activeVault && chatUnlocks.has(selected);
-  const details = $("chat-unlock");
-  details.hidden = !activeVault || unlocked;
-  if (details.hidden) details.open = false;
+  const unlocked = chatUnlocks.has(selected);
+  const blocked = providerUnlockMode === "manual" && !unlocked;
+  $("chat-provider-access").hidden = !blocked && !currentThread(selected).accessFailed;
   $("chat-lock").hidden = !unlocked;
 }
 $("chat-lock").onclick = () => {
   if (botChat(selected).threads.some(chat => chat.pending)) return;
   chatUnlocks.delete(selected);
-  $("chat-form").elements.passphrase.value = "";
   refreshChatUnlock();
   $("chat-options").open = false;
-  $("chat-unlock").querySelector("summary").focus({preventScroll:true});
-  $("chat-status").textContent = "Provider key locked in this tab.";
+  $("chat-form").elements.prompt.focus({preventScroll:true});
+  $("chat-status").textContent = "Tab access cleared.";
 };
-for (const id of ["chat-options","chat-unlock"]) {
-  const details = $(id), other = $(id === "chat-options" ? "chat-unlock" : "chat-options");
-  details.addEventListener("toggle",() => { if (details.open) other.open = false; });
-  details.addEventListener("keydown",event => {
-    if (event.key !== "Escape" || !details.open) return;
-    event.stopPropagation();
-    details.open = false;
-    details.querySelector("summary").focus({preventScroll:true});
-  });
-}
+$("chat-options").addEventListener("keydown",event => {
+  const details = $("chat-options");
+  if (event.key !== "Escape" || !details.open) return;
+  event.stopPropagation();
+  details.open = false;
+  details.querySelector("summary").focus({preventScroll:true});
+});
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const lines = $("chat-lines");
@@ -1525,23 +1588,26 @@ $("chat-form").onsubmit = async event => {
     handleCommand(prompt,name);
     return;
   }
-  const vaultActive = activeVault;
-  const passphrase = vaultActive ? form.elements.passphrase.value || chatUnlocks.get(name) || "" : "";
+  const passphrase = providerUnlockMode === "ready" ? "" : chatUnlocks.get(name) || "";
+  if (providerUnlockMode === "manual" && !passphrase) {
+    thread.draft = form.elements.prompt.value;
+    $("chat-status").textContent = "Draft kept. Set up provider access in Vault.";
+    refreshChatUnlock();
+    return;
+  }
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
-  form.elements.passphrase.value = "";
   form.elements.prompt.value = "";
   thread.draft = "";
   $("chat-options").open = false;
-  $("chat-unlock").open = false;
   thread.pending = true;
   thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
   thread.error = "";
   if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
   renderChat();
-  let promptForUnlock = false;
+  thread.accessFailed = false;
   try {
     const reply = await streamChat(body,value => {
       thread.partial = value;
@@ -1554,15 +1620,14 @@ $("chat-form").onsubmit = async event => {
         if (following) viewport.scrollTop = viewport.scrollHeight;
       } else renderChat();
     },thread.abort.signal,usage=>recordUsage(thread,usage));
-    if (passphrase) chatUnlocks.set(name, passphrase);
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);
   } catch(error) {
-    promptForUnlock = vaultActive && ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked."].includes(error.message);
-    if (promptForUnlock) chatUnlocks.delete(name);
+    thread.accessFailed = ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server.","Save the selected route credential in Vault."].includes(error.message);
+    if (thread.accessFailed) chatUnlocks.delete(name);
     thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
-      : promptForUnlock ? "Draft kept. Unlock the provider key once for this tab, then send again."
+      : thread.accessFailed ? "Draft kept. Check provider access in Vault."
       : "No complete reply. Your draft was kept. " + error.message;
     if (!thread.draft) thread.draft = prompt;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = thread.draft;
@@ -1573,10 +1638,6 @@ $("chat-form").onsubmit = async event => {
     delete thread.partial;
     if (name === selected && currentThread(name) === thread) {
       renderChat();
-      if (promptForUnlock) {
-        $("chat-unlock").open = true;
-        form.elements.passphrase.focus({preventScroll:true});
-      }
     }
   }
 };
