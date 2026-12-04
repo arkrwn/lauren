@@ -76,7 +76,10 @@ impl From<&Profile> for Fields {
             stream_replies: p.stream_replies,
             handoff_peers: join(&p.handoff_peers),
             telegram: t.is_some(),
-            telegram_key: t.map(|s| s.token_env.clone()).unwrap_or_default(),
+            telegram_key: t
+                .map(|s| s.token_env.clone())
+                .or_else(|| p.telegram_link.as_ref().map(|link| link.token_env.clone()))
+                .unwrap_or_default(),
             telegram_users: t.map(|s| join(&s.allowed_users)).unwrap_or_default(),
             slack: s.is_some(),
             slack_app: s.map(|s| s.app_token_env.clone()).unwrap_or_default(),
@@ -127,7 +130,11 @@ impl Fields {
         p.handoff_peers = split(&handoff_peers).map(str::to_owned).collect();
         p.telegram = if telegram {
             Some(Telegram {
-                token_env: reference(&telegram_key)?,
+                token_env: if let Some(link) = &p.telegram_link {
+                    link.token_env.clone()
+                } else {
+                    reference(&telegram_key)?
+                },
                 allowed_users: split(&telegram_users)
                     .map(str::parse)
                     .collect::<Result<Vec<i64>, _>>()
@@ -266,6 +273,97 @@ fn save_vault_secret(
         }
         vault.set(name, reference, secret)
     })
+}
+pub(super) fn save_managed_telegram(
+    path: &Path,
+    revision: &str,
+    profile: &str,
+    link: lauren::config::TelegramLink,
+    pass: &str,
+    token: &str,
+) -> Result<()> {
+    ensure!(
+        link.bot_id > 0
+            && link.owner_user > 0
+            && super::telegram_connect::username_valid(&link.username),
+        "Invalid Telegram bot identity."
+    );
+    store::update(path, Some(revision), |cfg| {
+        let p = cfg.profiles.get(profile).context("Unknown profile.")?;
+        ensure!(
+            p.telegram.is_none() && p.telegram_link.is_none(),
+            "This profile already has a Telegram bot."
+        );
+        ensure!(
+            cfg.vault.is_some(),
+            "Set up the vault once before connecting Telegram."
+        );
+        ensure!(
+            !cfg.profiles
+                .values()
+                .any(|p| store::credential_refs(p).any(|r| r == link.token_env)),
+            "That Telegram bot is already linked or its credential reference is in use."
+        );
+        save_vault_secret(path, cfg, profile, &link.token_env, pass, "", token)?;
+        cfg.profiles
+            .get_mut(profile)
+            .context("Unknown profile.")?
+            .telegram_link = Some(link);
+        Ok(())
+    })
+}
+#[cfg(test)]
+mod managed_telegram_tests {
+    use super::*;
+    #[test]
+    fn encrypted_telegram_link_does_not_enable_replies_or_leak_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        let path = home.join("lauren.toml");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let pass = "telegram-fixture-vault-passphrase";
+        let token = "321:fixture-not-a-real-bot-credential";
+        Vault::update(&home.join("secrets.vault"), pass.as_bytes(), |_| Ok(())).unwrap();
+        store::update(&path, None, |cfg| {
+            cfg.vault = Some(VaultSettings {
+                path: "secrets.vault".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        let (rev, _) = store::snapshot(&path).unwrap();
+        let reference = "LAUREN_TELEGRAM_LINK_321";
+        let link = lauren::config::TelegramLink {
+            username: "lauren_fixturebot".into(),
+            bot_id: 321,
+            owner_user: 42,
+            token_env: reference.into(),
+        };
+        assert!(
+            save_managed_telegram(
+                &path,
+                &rev,
+                "personal",
+                link.clone(),
+                "wrong-fixture-passphrase",
+                token
+            )
+            .is_err()
+        );
+        assert_eq!(store::snapshot(&path).unwrap().0, rev);
+        save_managed_telegram(&path, &rev, "personal", link, pass, token).unwrap();
+        let (_, cfg) = store::snapshot(&path).unwrap();
+        let p = &cfg.profiles["personal"];
+        assert!(!p.has_gateway());
+        assert!(p.telegram.is_none());
+        assert_eq!(p.telegram_link.as_ref().unwrap().owner_user, 42);
+        assert_eq!(Fields::from(p).telegram_key, reference);
+        let profile = dispatch("/api/profile", &path, json!({"name":"personal"})).unwrap();
+        assert!(!profile.to_string().contains(token));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
+        let saved = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
+        assert_eq!(saved.get("personal", reference), Some(token));
+    }
 }
 pub(super) fn preset_provider(name: &str) -> Result<Provider> {
     use lauren::config::Protocol;
@@ -505,7 +603,8 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
-                "vault":cfg.vault.is_some(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
+                "vault":cfg.vault.is_some(),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
+                "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,
                 "speech":p.speech,
                 "skill_library":p.skills.keys().chain(p.skill_files.keys()).map(|id|json!({"id":id,"enabled":!p.disabled_skills.contains(id),"editable":p.skills.contains_key(id)})).collect::<Vec<_>>(),

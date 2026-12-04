@@ -381,10 +381,20 @@
         </nav>
         <label class="flag"><input type="checkbox" name="stream_replies"> Stream partial chat replies</label>
         <fieldset data-platform="telegram"><legend>Telegram</legend>
-          <label class="flag"><input type="checkbox" name="telegram"> Enable Telegram</label>
-          <label>Bot token reference <input name="telegram_key" placeholder="LAUREN_TELEGRAM_BOT_TOKEN"></label>
-          <details data-channel-access><summary>Channel settings</summary>
+          <p id="telegram-connect-info" role="status"></p>
+          <button type="button" id="telegram-connect" hidden>Connect Telegram</button>
+          <div id="telegram-next" hidden><a id="telegram-launch" target="_blank" rel="noopener noreferrer">Open Telegram</a></div>
+          <button type="button" id="telegram-cancel" hidden>Cancel connection</button>
+          <div id="telegram-save-link" hidden>
+            <label>Vault passphrase <input type="password" id="telegram-link-passphrase" autocomplete="off"></label>
+            <button type="button" id="telegram-save-button">Save connection</button>
+          </div>
+          <div id="telegram-manual"><label>Bot token reference <input name="telegram_key" placeholder="LAUREN_TELEGRAM_BOT_TOKEN"></label></div>
+          <details id="telegram-access" data-channel-access><summary>Channel settings</summary>
+            <button type="button" id="telegram-owner-only" hidden>Allow only my Telegram account</button>
+            <label class="flag"><input type="checkbox" name="telegram"> Enable Telegram</label>
             <label>Allowed user IDs <input name="telegram_users" placeholder="123456789"></label>
+            <p class="note">Set who can receive replies, enable the channel, then save and start or restart the messaging gateway.</p>
           </details>
         </fieldset>
         <fieldset data-platform="slack" hidden><legend>Slack</legend>

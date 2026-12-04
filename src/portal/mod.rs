@@ -10,6 +10,7 @@ mod pairing;
 mod private_sql;
 mod schedule_store;
 mod settings;
+mod telegram_connect;
 mod tls;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
@@ -40,6 +41,7 @@ struct App {
     origin: String,
     auth: Authorization,
     pairing: pairing::Pairing,
+    telegram_connect: telegram_connect::Connect,
     gateway: gateway::Gateway,
     jobs: jobs::Jobs,
     offer_setup: bool,
@@ -185,6 +187,7 @@ SHA-256: {}",
         origin,
         auth,
         pairing: Default::default(),
+        telegram_connect: Default::default(),
         gateway: Default::default(),
         jobs: queued,
         offer_setup,
@@ -547,6 +550,9 @@ impl App {
                 }
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
+        }
+        if route == "/api/telegram/connect" {
+            return self.telegram_connect.handle(&self.path, body).await;
         }
         if matches!(&*route, "/api/pair" | "/api/qr" | "/api/cancel") {
             return self.pairing.handle(&route, &self.path, &body).await;

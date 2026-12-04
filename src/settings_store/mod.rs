@@ -386,6 +386,13 @@ pub fn credential_refs(profile: &Profile) -> impl Iterator<Item = &str> {
         .chain(profile.telegram.iter().map(|t| t.token_env.as_str()))
         .chain(
             profile
+                .telegram_link
+                .iter()
+                .filter(|_| profile.telegram.is_none())
+                .map(|t| t.token_env.as_str()),
+        )
+        .chain(
+            profile
                 .fallback
                 .iter()
                 .flat_map(|f| f.models.iter().filter_map(|m| m.api_key_env.as_deref())),

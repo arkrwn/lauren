@@ -55,6 +55,8 @@ let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
+let telegramManager = false, telegramLinked = "", telegramSavedEnabled = false, telegramOwner = null;
+let telegramFlow = null, telegramTimer = null;
 const chats = new Map();
 // Tab memory only: do not serialize vault unlocks with chat drafts or archives.
 const chatUnlocks = new Map();
@@ -250,8 +252,18 @@ async function openProfile(name) {
     $("recurring-status").textContent = "";
     $("job-target").hidden = true;
   }
+  if (selected !== name) {
+    telegramFlow = null;
+    clearTimeout(telegramTimer);
+    $("telegram-link-passphrase").value = "";
+  }
   selected = name;
   activeVault = result.vault;
+  telegramManager = result.telegram_manager === true;
+  telegramLinked = result.telegram_link?.username || "";
+  telegramOwner = result.telegram_link?.owner_user ?? null;
+  telegramSavedEnabled = result.settings.telegram;
+  drawTelegram();
   providerKeyMissing = result.provider_key_missing;
   refreshChatUnlock();
   $("gateway-unlock").hidden = !activeVault;
@@ -381,6 +393,7 @@ function navigate(view, updateUrl = true) {
   if (!selected || !Object.hasOwn(pages,view)) return;
   if (updateUrl && view !== panel) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
   showPanel(view);
+  scheduleTelegram(telegramFlow);
   $("main").focus({preventScroll:true});
   window.scrollTo(0,0);
   mobileMenu(false);
@@ -414,6 +427,7 @@ function showPlatform(name) {
   }
   for (const fieldset of document.querySelectorAll("[data-platform]")) fieldset.hidden = fieldset.dataset.platform !== name;
   renderPairing();
+  scheduleTelegram(telegramFlow);
 }
 $("channel-tabs").onclick = event => {
   const name = event.target.closest("[data-channel]")?.dataset.channel;
@@ -859,6 +873,121 @@ $("catalog-model").onchange = event => {
   updateDirty();
   $("catalog-status").textContent = "Model selected. Save the profile to use it.";
 };
+function drawTelegram() {
+  const flow = telegramFlow?.name === selected ? telegramFlow : null;
+  const busy = Boolean(flow?.busy);
+  $("telegram-connect").hidden = !telegramManager || !activeVault || Boolean(telegramLinked)
+    || telegramSavedEnabled || Boolean(flow && !flow.done);
+  $("telegram-connect-info").textContent = flow?.message || (telegramLinked
+    ? "Connected as @" + telegramLinked + ". Manage replies in Channel settings."
+    : (!telegramSavedEnabled && telegramManager && !activeVault
+      ? "Set up the vault once to connect in Telegram, or use the manual token option."
+      : ""));
+  $("telegram-manual").hidden = Boolean(telegramLinked);
+  $("telegram-next").hidden = !flow || flow.done || !flow.url;
+  $("telegram-cancel").disabled = busy;
+  $("telegram-cancel").hidden = !flow || flow.done;
+  $("telegram-owner-only").hidden = !Number.isSafeInteger(telegramOwner);
+  const link = $("telegram-launch");
+  if (flow?.url && !flow.done) {
+    link.href = flow.url;
+    link.textContent = flow.stage === "create" ? "Create bot in Telegram" : "Open Telegram and tap Start";
+  } else {
+    link.removeAttribute("href");
+  }
+  $("telegram-save-link").hidden = !flow || flow.stage !== "ready" || busy;
+  if ($("telegram-save-link").hidden && !busy) $("telegram-link-passphrase").value = "";
+}
+function telegramUrl(value, stage) {
+  const url = new URL(value);
+  const bot = "[A-Za-z][A-Za-z0-9_]{4,31}";
+  const ok = stage === "start" ? new RegExp("^/" + bot + "$").test(url.pathname)
+    : new RegExp("^/newbot/" + bot + "/lauren_[0-9a-f]{20}bot$").test(url.pathname);
+  if (url.origin !== "https://t.me" || !ok || url.username || url.password) throw Error("Invalid Telegram link.");
+  return url.href;
+}
+function telegramVisible(flow) {
+  return flow === telegramFlow && selected === flow.name && panel === "channels" && platform === "telegram";
+}
+async function telegramRequest(flow, action) {
+  if (flow !== telegramFlow || flow.busy) return;
+  if (action === "save" && (dirty || fallbackDirty)) {
+    flow.message = "Save or discard other profile changes before storing the Telegram connection.";
+    drawTelegram();
+    return;
+  }
+  flow.busy = true;
+  drawTelegram();
+  try {
+    let body = {name:flow.name,action};
+    if (action === "save") {
+      const input = $("telegram-link-passphrase");
+      body = {...body, revision, passphrase:input.value || chatUnlocks.get(flow.name) || ""};
+      input.value = "";
+    }
+    const result = await api("telegram/connect",body,AbortSignal.timeout(14000));
+    if (flow !== telegramFlow) return;
+    flow.stage = result.stage;
+    flow.url = ["start","create"].includes(result.stage) ? telegramUrl(result.url,result.stage) : "";
+    flow.message = {
+      start:"Telegram will verify which account owns the new bot.",
+      create:"Create the bot in Telegram and keep its suggested username, then return here.",
+      ready:"Bot verified. Unlock the vault if needed to save the connection.",
+      linked:"Telegram connected. Choose who Lauren can reply to before enabling.",
+      idle:"Connection cancelled."
+    }[result.stage] || "";
+    flow.done = ["linked","idle"].includes(result.stage);
+    flow.failures = 0;
+    if (result.stage === "linked" && selected === flow.name) {
+      telegramLinked = result.username;
+      // Refresh saved metadata, not an unsaved access edit.
+      await openProfile(flow.name);
+      $("telegram-access").open = true;
+    }
+  } catch (e) {
+    if (flow !== telegramFlow) return;
+    flow.failures = (flow.failures || 0)+1;
+    flow.message = e.message;
+    if (action === "begin" || (action === "poll" && flow.failures >= 3)) flow.done = true;
+  } finally {
+    flow.busy = false;
+    if (flow === telegramFlow) drawTelegram();
+  }
+  scheduleTelegram(flow);
+}
+function scheduleTelegram(flow) {
+  if (flow && telegramVisible(flow) && !flow.done && !flow.busy) {
+    if (flow.stage === "ready" && !flow.triedSave) {
+      flow.triedSave = true;
+      void telegramRequest(flow,"save");
+    } else if (["start","create"].includes(flow.stage)) {
+      clearTimeout(telegramTimer);
+      telegramTimer = setTimeout(() => {
+        if (telegramVisible(flow)) void telegramRequest(flow,"poll");
+      }, 2200);
+    }
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) scheduleTelegram(telegramFlow);
+});
+$("telegram-owner-only").onclick = () => {
+  if (!Number.isSafeInteger(telegramOwner)) return;
+  profile.elements.telegram_users.value = String(telegramOwner);
+  profile.elements.telegram.checked = true;
+  dirty = true;
+  updateDirty();
+};
+$("telegram-connect").onclick = () => {
+  if (dirty || fallbackDirty) { status("Save or discard other profile changes before connecting Telegram.",true); return; }
+  telegramFlow = {name:selected,stage:"",message:"Starting Telegram connection…"};
+  void telegramRequest(telegramFlow,"begin");
+};
+$("telegram-cancel").onclick = () => { if (telegramFlow) void telegramRequest(telegramFlow,"cancel"); };
+$("telegram-save-button").onclick = () => { if (telegramFlow) void telegramRequest(telegramFlow,"save"); };
+$("telegram-link-passphrase").addEventListener("keydown", event => {
+  if (event.key === "Enter") { event.preventDefault(); $("telegram-save-button").click(); }
+});
 function pairingVisible(attempt) {
   return attempt && selected === attempt.name && panel === "channels" && platform === "whatsapp";
 }

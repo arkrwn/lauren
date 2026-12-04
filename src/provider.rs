@@ -693,6 +693,7 @@ calendar = "Use local time."
             stream_replies: false,
             slack: None,
             telegram: None,
+            telegram_link: None,
             whatsapp: None,
             history: None,
             speech: None,

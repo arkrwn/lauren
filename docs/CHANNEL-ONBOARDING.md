@@ -14,12 +14,18 @@ The existing self-hosted token flow remains usable without a hosted service.
   WhatsApp Business Platform Cloud API. Test with a dedicated number first.
 - **Slack:** Existing self-hosted installs use Socket Mode and an app token
   plus a bot token. Configure the allowed people and rooms in Channel settings.
-- **Telegram:** Existing self-hosted installs use a bot token, with allowed user
-  IDs set in Channel settings.
+- **Telegram:** With the optional manager configured, choose **Connect Telegram**,
+  tap **Start** in the manager chat, then use **Create bot in Telegram**. Keep
+  the suggested username so it can be matched to this connection. Return to the
+  portal: Lauren saves the bot token in the existing vault without showing it
+  and opens **Channel settings**. You can choose **Allow only my Telegram account**
+  or enter other allowed IDs, then save and start or restart the gateway. No
+  Telegram messages are processed just because a bot was linked. The manual
+  BotFather token path still works.
 
-## One-click setup design, not enabled yet
+## Managed setup details
 
-### Slack
+### Slack (planned)
 
 Use a distributed Slack app with **Add to Slack**. The user selects a
 workspace and grants the requested scopes. Slack may require a workspace
@@ -42,16 +48,20 @@ and [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/).
 
 ### Telegram
 
-Telegram supports a manager bot and a link that lets the user create their
-bot inside Telegram. A manager configured once by the operator receives the
-creation event and can request the new token through the Bot API. A self-hosted
-instance should be able to use its own manager or continue using BotFather.
-Do not bundle a shared manager credential.
+For self-hosting, create a dedicated manager in BotFather, enable **Bot
+Management Mode**, and set its token as `LAUREN_TELEGRAM_MANAGER_TOKEN` in the
+portal service's private environment. Keep it separate from a chat bot. Only
+one portal should receive updates for that manager token; do not use its
+webhook or share its token with another poller. Create a Lauren vault first.
+A portal that already has a private `LAUREN_VAULT_PASSWORD_FILE` can save the
+connection without another unlock. Otherwise, the owner unlocks the vault
+once to save it. Without these prerequisites the manual path remains usable.
 
-Bind the new bot to the initiating owner and pending profile before saving
-its token. Do not enroll another chat or send live replies automatically.
-Test mismatched owner, expired requests, and replayed events before enabling
-this flow. Keep the manual token option.
+The pairing link lasts five minutes and connects only the Telegram account
+that used its private Start challenge. It also requires the exact generated
+bot username. No historical chats are imported and no allowlist is granted
+until the owner saves Channel settings. If you cancel after creating a bot
+but before saving it in the portal, manage that bot directly in BotFather.
 
 References: [Telegram Managed Bots](https://core.telegram.org/bots/features#managed-bots)
 and [Telegram Bot API](https://core.telegram.org/bots/api#getmanagedbottoken).
