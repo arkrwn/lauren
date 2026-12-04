@@ -289,3 +289,25 @@ to snapshot an idle instance and `lauren restore SNAPSHOT DIRECTORY` to restore
 to a new private directory. Review restored profile paths before restarting.
 Keep separate offline copies of the encrypted vault, required unlock material,
 and the previous binary. Don't commit state, keys, or unlocked snapshots.
+
+### Browser access through a verified proxy
+
+The default portal still binds only to HTTPS loopback and requires its private
+URL. For a browser-facing deployment with an identity-aware connector, use
+`lauren setup --access-socket /absolute/private-dir/lauren.sock --access-origin https://bot.example.com --cert origin.pem --key origin-key.pem`.
+The socket directory must already exist, be owned by the Lauren service user, and
+have mode 0700. The socket has mode 0600; only root or the service UID is accepted.
+Do not proxy this socket from an unauthenticated route or place it in a shared
+runtime directory. Configure the connector to validate the access JWT, including
+its application audience, on every request and forward its assertion and the
+public Host/Origin unchanged. Lauren checks the presence/shape of that assertion
+but delegates signature verification to the trusted connector. There is no public
+TCP listener in this mode; the local HTTPS and browser bearer defaults are
+unchanged otherwise. Use an ephemeral private runtime directory in your service
+manager so the socket file is cleaned up even after an unclean termination.
+
+The connector must verify the origin's certificate and hostname. A Cloudflare
+Origin CA certificate authenticates this origin hop; visitors still receive the
+edge's public certificate. Authentication via the connector survives a Lauren
+restart as long as the identity-provider session is valid. Vault unlock remains
+tab-only and chat history remains opt-in; neither is the Access session.

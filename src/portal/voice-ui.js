@@ -119,7 +119,7 @@
       notice("Preparing audio…");
       const reply=await fetch("/api/voice/speak",{
         method:"POST",cache:"no-store",signal,
-        headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+        headers:portalHeaders(),
         body:JSON.stringify({...auth,text:Array.from(answer).slice(0,4096).join("")})
       });
       if(!reply.ok) throw Error((await reply.json()).error || "Could not speak the reply.");
