@@ -47,10 +47,12 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
     let key = match profile.api_key_env.as_deref() {
         Some(reference) => {
             let value = if let Some(storage) = cfg.vault_path(path) {
-                ensure!(
-                    !passphrase.is_empty(),
-                    "Enter your vault passphrase to list models."
-                );
+                let passphrase = if passphrase.is_empty() {
+                    super::provider_access::passphrase(path)
+                        .context("Enable provider access in Vault to list models.")?
+                } else {
+                    passphrase
+                };
                 let vault = Vault::read(&storage, passphrase.as_bytes())
                     .context("Cannot unlock the vault.")?;
                 Zeroizing::new(

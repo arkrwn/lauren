@@ -73,6 +73,38 @@ pub(super) fn passphrase(config: &Path) -> Result<Zeroizing<String>> {
     }
 }
 
+fn task_path(config: &Path) -> Result<Option<PathBuf>> {
+    Ok(configured_path(config)?.map(|path| path.with_file_name("task-vault.unlock")))
+}
+
+pub(super) fn tasks_remembered(config: &Path) -> bool {
+    task_path(config)
+        .ok()
+        .flatten()
+        .is_some_and(|path| path.is_file())
+}
+
+pub(super) fn tasks_automatic(config: &Path) -> bool {
+    env::var_os(HOST_FILE).is_some() || tasks_remembered(config)
+}
+
+pub(super) fn task_passphrase(config: &Path) -> Result<Zeroizing<String>> {
+    if env::var_os(HOST_FILE).is_some() {
+        vault::passphrase(false)
+    } else {
+        vault::passphrase_file(&task_path(config)?.context("No automatic Vault access for tasks.")?)
+    }
+}
+
+pub(super) fn remember_tasks(config: &Path, passphrase: &str, save: bool) -> Result<()> {
+    ensure!(
+        env::var_os(HOST_FILE).is_none(),
+        "Server credentials are managed by the operator."
+    );
+    let target = task_path(config)?.context("Server unlock is disabled.")?;
+    update(&target, passphrase, save)
+}
+
 fn check_target(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(info) => ensure!(

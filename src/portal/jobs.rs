@@ -493,7 +493,8 @@ impl Jobs {
         let job_target = input.name.clone();
         let peer = source.clone();
         let snapshot = path.clone();
-        let needs_unattended_unlock = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let explicit_pass = !pass.is_empty();
+        let needs_server_unlock = tokio::task::spawn_blocking(move || -> Result<bool> {
             let (revision, config) = store::snapshot(&snapshot)?;
             if expected != revision {
                 return Err(store::Stale.into());
@@ -515,7 +516,10 @@ impl Jobs {
                 );
             }
             if schedule.is_none() {
-                return Ok(false);
+                let needs = !explicit_pass && config.vault_path(&snapshot).is_some() && chat::needs_provider_key(target);
+                ensure!(!needs || super::provider_access::tasks_automatic(&snapshot),
+                    "Enable Run Task in Vault on this server first. Your task was not sent.");
+                return Ok(needs);
             }
             ensure!(!target.hooks.system_one.as_ref().is_some_and(|h| h.enabled),
                 "Disable the external decision hook before scheduling this profile.");
@@ -630,9 +634,12 @@ impl Jobs {
                             Ok(())
                         }).await??;
                     }
-                    let pass = if needs_unattended_unlock {
-                        tokio::task::spawn_blocking(|| lauren::vault::passphrase(false))
-                            .await?.context("Cannot read the portal's unattended vault unlock file.")?
+                    let pass = if needs_server_unlock {
+                        let config = path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if schedule.is_some() { lauren::vault::passphrase(false) }
+                            else { super::provider_access::task_passphrase(&config) }
+                        }).await?.context("Cannot read the server's Vault access for tasks.")?
                     } else { pass };
                     let turn = Turn::isolated(input.name, input.revision, input.prompt, pass);
                     chat::answer(path, turn).await

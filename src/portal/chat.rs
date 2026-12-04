@@ -60,7 +60,7 @@ struct TurnContext {
     memory_epoch: Option<i64>,
 }
 
-fn needs_provider_key(profile: &lauren::config::Profile) -> bool {
+pub(super) fn needs_provider_key(profile: &lauren::config::Profile) -> bool {
     profile.api_key_env.is_some()
         || profile.fallback.as_ref().is_some_and(|fallback| {
             fallback
@@ -242,6 +242,12 @@ pub async fn run(
                 anyhow::anyhow!("The provider rejected its credential. Check Vault and model access.")
             } else { anyhow::anyhow!("Model request failed. Check the provider, model ID and credential.") }
         })?;
+    super::usage::note(
+        settings_path.clone(),
+        turn.name.clone(),
+        isolated,
+        reply.usage,
+    );
     static RETAIN_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     if let Some(epoch) = memory_epoch
         && let Ok(slot) = RETAIN_SLOTS.try_acquire()

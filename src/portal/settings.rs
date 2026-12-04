@@ -180,6 +180,103 @@ fn name(body: &Value) -> Result<&str> {
     );
     Ok(name)
 }
+const WRITABLE_CREDENTIAL_KINDS: [&str; 11] = [
+    "provider",
+    "telegram",
+    "speech",
+    "system-one",
+    "slack-app",
+    "slack-bot",
+    "fallback-1",
+    "fallback-2",
+    "fallback-3",
+    "fallback-4",
+    "fallback-5",
+];
+
+fn credential_slot<'a>(profile: &'a Profile, kind: &str) -> Result<Option<&'a str>> {
+    Ok(match kind {
+        "provider" => profile.api_key_env.as_deref(),
+        "telegram" => profile.telegram.as_ref().map(|t| t.token_env.as_str()),
+        "speech" => profile
+            .speech
+            .as_ref()
+            .and_then(|s| s.api_key_env.as_deref()),
+        "system-one" => profile
+            .hooks
+            .system_one
+            .as_ref()
+            .map(|hook| hook.token_env.as_str()),
+        "slack-app" => profile.slack.as_ref().map(|s| s.app_token_env.as_str()),
+        "slack-bot" => profile.slack.as_ref().map(|s| s.bot_token_env.as_str()),
+        _ => {
+            let [slot @ b'1'..=b'5'] = kind
+                .strip_prefix("fallback-")
+                .map(str::as_bytes)
+                .unwrap_or_default()
+            else {
+                bail!("Unknown credential kind.");
+            };
+            profile
+                .fallback
+                .as_ref()
+                .and_then(|routes| routes.models.get(usize::from(*slot - b'1')))
+                .and_then(|route| route.api_key_env.as_deref())
+        }
+    })
+}
+
+fn managed_credential(profile: &Profile, reference: &str) -> bool {
+    profile
+        .telegram_link
+        .as_ref()
+        .is_some_and(|link| link.token_env == reference)
+}
+
+const CREDENTIAL_MASK: &str = "••••••••";
+
+fn masked_credential(value: &str) -> String {
+    // Never disclose the full length, a vendor prefix, or any fragment of a
+    // short/non-ASCII secret. Suffix characters must be safe display text.
+    if value.len() >= 24 && value.bytes().all(|b| b.is_ascii_graphic()) {
+        let suffix = &value[value.len() - 4..];
+        if suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return format!("{CREDENTIAL_MASK}{suffix}");
+        }
+    }
+    CREDENTIAL_MASK.into()
+}
+
+fn credential_entry(
+    profile: &Profile,
+    reference: &str,
+    locked: bool,
+    value: Option<&str>,
+    in_environment: bool,
+) -> Value {
+    let managed = managed_credential(profile, reference);
+    let (status, preview) = if locked {
+        ("locked", Some(CREDENTIAL_MASK.into()))
+    } else if in_environment {
+        ("environment", Some(CREDENTIAL_MASK.into()))
+    } else if let Some(value) = value {
+        ("saved", Some(masked_credential(value)))
+    } else {
+        ("missing", None)
+    };
+    let kind = if locked || managed || in_environment {
+        None
+    } else {
+        WRITABLE_CREDENTIAL_KINDS.into_iter().find(
+            |kind| matches!(credential_slot(profile, kind), Ok(Some(slot)) if slot == reference),
+        )
+    };
+    json!({
+        "reference": reference, "status": status, "masked_preview": preview,
+        "editable": kind.is_some(), "kind": kind
+    })
+}
+
 fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
     let pass = Zeroizing::new(take_sensitive(body, "passphrase")?);
     let confirm = Zeroizing::new(take_sensitive(body, "confirm").unwrap_or_default());
@@ -194,37 +291,20 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
     ensure!(secret.len() <= 16_384, "Credential too long.");
     store::update(path, Some(rev), |cfg| {
         let profile = cfg.profiles.get(name).context("Unknown profile.")?;
-        let reference = match kind {
-            "provider" => profile.api_key_env.as_deref(),
-            "telegram" => profile.telegram.as_ref().map(|t| t.token_env.as_str()),
-            "speech" => profile
-                .speech
-                .as_ref()
-                .and_then(|s| s.api_key_env.as_deref()),
-            "system-one" => profile
-                .hooks
-                .system_one
-                .as_ref()
-                .map(|hook| hook.token_env.as_str()),
-            "slack-app" => profile.slack.as_ref().map(|s| s.app_token_env.as_str()),
-            "slack-bot" => profile.slack.as_ref().map(|s| s.bot_token_env.as_str()),
-            _ => {
-                let [slot @ b'1'..=b'5'] = kind
-                    .strip_prefix("fallback-")
-                    .map(str::as_bytes)
-                    .unwrap_or_default()
-                else {
-                    bail!("Unknown credential kind.");
-                };
-                profile
-                    .fallback
-                    .as_ref()
-                    .and_then(|routes| routes.models.get(usize::from(*slot - b'1')))
-                    .and_then(|route| route.api_key_env.as_deref())
-            }
+        let reference = credential_slot(profile, kind)?
+            .context("Save the credential reference in this profile first.")?
+            .to_owned();
+        ensure!(
+            !managed_credential(profile, &reference),
+            "Manage or reconnect this Telegram credential from its channel settings."
+        );
+        if cfg.vault.is_none() {
+            let env = store::environment_secret(&reference)?.map(Zeroizing::new);
+            ensure!(
+                env.is_none(),
+                "This credential is managed by the server environment."
+            );
         }
-        .context("Save the credential reference in this profile first.")?
-        .to_owned();
         save_vault_secret(path, cfg, name, &reference, &pass, &confirm, &secret)
     })
 }
@@ -482,12 +562,9 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             if field(&body, "revision")? != revision {
                 return Err(store::Stale.into());
             }
+            let pass = Zeroizing::new(optional_sensitive(&mut body, "passphrase")?);
             let n = name(&body)?;
             let profile = cfg.profiles.get(n).context("Unknown profile.")?;
-            let pass = Zeroizing::new(match body["passphrase"].take() {
-                Value::String(s) => s,
-                _ => String::new(),
-            });
             ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
             let vault_path = cfg.vault_path(path);
             let vault = vault_path
@@ -496,38 +573,50 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 .map(|p| Vault::read(p, pass.as_bytes()).context("Cannot unlock the vault."))
                 .transpose()?;
             let locked = vault_path.is_some() && vault.is_none();
-            if let Some(change) = body["chat_unlock"].as_str() {
+            let unlock_choice = |value: &Value| -> Result<Option<bool>> {
+                match value {
+                    Value::Null => Ok(None),
+                    Value::String(s) if s == "remember" => Ok(Some(true)),
+                    Value::String(s) if s == "forget" => Ok(Some(false)),
+                    _ => bail!("Invalid server unlock choice."),
+                }
+            };
+            let chat = unlock_choice(&body["chat_unlock"])?;
+            let task = unlock_choice(&body["task_unlock"])?;
+            ensure!(
+                chat.is_none() || task.is_none(),
+                "Change Chat access and Task access separately."
+            );
+            if let Some(save) = chat.or(task) {
                 ensure!(vault.is_some(), "Verify your Vault passphrase first.");
-                let save = match change {
-                    "remember" => true,
-                    "forget" => false,
-                    _ => anyhow::bail!("Invalid server unlock choice."),
-                };
-                super::provider_access::remember(path, &pass, save)?;
+                if task.is_some() {
+                    super::provider_access::remember_tasks(path, &pass, save)?;
+                } else {
+                    super::provider_access::remember(path, &pass, save)?;
+                }
             }
-            let n = name(&body)?;
             let entries = store::credential_refs(profile)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .map(|reference| -> Result<Value> {
-                    let status = if locked {
-                        "locked"
-                    } else if let Some(vault) = &vault {
-                        if vault.get(n, reference).is_some() {
-                            "saved"
-                        } else {
-                            "missing"
-                        }
-                    } else if store::environment_secret(reference)?.is_some() {
-                        "environment"
+                    let in_environment = if vault_path.is_none() {
+                        store::environment_secret(reference)?
+                            .map(Zeroizing::new)
+                            .is_some()
                     } else {
-                        "missing"
+                        false
                     };
-                    Ok(json!({"reference":reference,"status":status}))
+                    Ok(credential_entry(
+                        profile,
+                        reference,
+                        locked,
+                        vault.as_ref().and_then(|vault| vault.get(n, reference)),
+                        in_environment,
+                    ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(
-                json!({"locked":locked,"entries":entries,"chat_unlock_remembered":super::provider_access::remembered(path)}),
+                json!({"locked":locked,"entries":entries,"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path)}),
             )
         }
         "/api/system-one" => {
@@ -605,7 +694,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
-                "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_unlock_remembered":super::provider_access::remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
+                "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
                 "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,
                 "speech":p.speech,
@@ -792,5 +881,118 @@ mod managed_telegram_tests {
         assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
         let saved = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
         assert_eq!(saved.get("personal", reference), Some(token));
+    }
+    #[test]
+    fn credential_preview_and_edits_stay_passphrase_gated_and_profile_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        let path = home.join("lauren.toml");
+        crate::bootstrap::init_directory(&home).unwrap();
+        store::new_profile(&path, "other", &store::snapshot(&path).unwrap().0).unwrap();
+        let pass = "synthetic-credential-vault-passphrase";
+        let current = "synthetic-long-personal-credentialAB42";
+        let other = "synthetic-long-isolated-credentialCD92";
+        let reference = "LAUREN_PREVIEW_TEST_KEY";
+        store::update(&path, None, |cfg| {
+            cfg.profiles.get_mut("personal").unwrap().api_key_env = Some(reference.into());
+            cfg.profiles.get_mut("other").unwrap().api_key_env = Some(reference.into());
+            cfg.vault = Some(VaultSettings {
+                path: "secrets.vault".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        Vault::update(&home.join("secrets.vault"), pass.as_bytes(), |vault| {
+            vault.set("personal", reference, current)?;
+            vault.set("other", reference, other)
+        })
+        .unwrap();
+
+        let rev = store::snapshot(&path).unwrap().0;
+        let request = |name, passphrase: Option<&str>| {
+            dispatch(
+                "/api/credentials",
+                &path,
+                json!({"name":name,"revision":rev,"passphrase":passphrase}),
+            )
+        };
+        let locked = request("personal", None).unwrap();
+        assert_eq!(locked["entries"][0]["status"], "locked");
+        assert_eq!(locked["entries"][0]["masked_preview"], CREDENTIAL_MASK);
+        assert_eq!(locked["entries"][0]["editable"], false);
+        assert!(request("personal", Some("incorrect-fixture-passphrase")).is_err());
+        assert!(
+            dispatch(
+                "/api/credentials",
+                &path,
+                json!({
+                    "name":"personal","revision":rev,"task_unlock":"remember"
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch(
+                "/api/credentials",
+                &path,
+                json!({
+                    "name":"personal","revision":rev,"chat_unlock":"remember","task_unlock":"forget"
+                })
+            )
+            .is_err()
+        );
+
+        let verified = request("personal", Some(pass)).unwrap();
+        assert_eq!(
+            verified["entries"][0]["masked_preview"],
+            format!("{CREDENTIAL_MASK}AB42")
+        );
+        assert_eq!(verified["entries"][0]["kind"], "provider");
+        assert_eq!(verified["entries"][0]["editable"], true);
+        assert!(!verified.to_string().contains(current));
+        assert!(!verified.to_string().contains("CD92"));
+        assert_eq!(
+            request("other", Some(pass)).unwrap()["entries"][0]["masked_preview"],
+            format!("{CREDENTIAL_MASK}CD92")
+        );
+
+        let update = |passphrase| {
+            dispatch(
+                "/api/secret",
+                &path,
+                json!({
+                    "name":"personal","revision":rev,"kind":"provider","secret":"short-key","passphrase":passphrase
+                }),
+            )
+        };
+        assert!(update("incorrect-fixture-passphrase").is_err());
+        assert_eq!(
+            request("personal", Some(pass)).unwrap()["entries"][0]["masked_preview"],
+            format!("{CREDENTIAL_MASK}AB42")
+        );
+        update(pass).unwrap();
+        assert_eq!(
+            request("personal", Some(pass)).unwrap()["entries"][0]["masked_preview"],
+            CREDENTIAL_MASK
+        );
+        assert_eq!(
+            request("other", Some(pass)).unwrap()["entries"][0]["masked_preview"],
+            format!("{CREDENTIAL_MASK}CD92")
+        );
+
+        let profile = store::snapshot(&path).unwrap().1;
+        let env = credential_entry(&profile.profiles["personal"], reference, false, None, true);
+        assert_eq!(env["status"], "environment");
+        assert_eq!(env["masked_preview"], CREDENTIAL_MASK);
+        assert_eq!(env["editable"], false);
+        assert_eq!(masked_credential("safe-but-not-enough"), CREDENTIAL_MASK);
+        assert_eq!(
+            masked_credential("a-very-long-fixture-with-emoji😀1234"),
+            CREDENTIAL_MASK
+        );
+        assert_eq!(
+            masked_credential("a-very-long-fixture-with-punctuation!123"),
+            CREDENTIAL_MASK
+        );
     }
 }
