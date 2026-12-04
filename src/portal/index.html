@@ -21,9 +21,11 @@
       <label>Username <input name="username" type="text" maxlength="64" autocomplete="username" spellcheck="false" required></label>
       <label>Password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
       <label id="owner-setup-code" hidden>Owner setup code <input name="setup_code" type="password" maxlength="64" autocomplete="off"></label>
+      <label id="owner-code-row" hidden>Authenticator code (if enabled) <input name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}"></label>
       <button id="owner-submit" type="submit" class="primary">Sign in</button>
     </form>
     <p id="owner-status" role="status" aria-live="polite"></p>
+    <button id="owner-passkey-signin" type="button" class="quiet" hidden>Sign in with a passkey</button>
     <button id="owner-mode" type="button" class="quiet" hidden>Register owner</button>
   </div>
 </section>
@@ -610,6 +612,35 @@
         <div class="button-row"><button type="button" id="account-signout">Sign out</button></div>
         <p id="account-status" role="status"></p>
       </div>
+      <form id="account-password-form" class="surface" hidden>
+        <h2>Change password</h2>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <label>New password <input type="password" name="new_password" required autocomplete="new-password" minlength="15" maxlength="128"></label>
+        <label>Confirm new password <input type="password" name="repeat" required autocomplete="new-password" minlength="15" maxlength="128"></label>
+        <label id="change-password-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <button class="primary" type="submit">Change password</button>
+        <p id="account-password-status" role="status"></p>
+      </form>
+      <form id="account-totp-form" class="surface" hidden>
+        <div class="info-heading"><h2>Authenticator app (TOTP)</h2><button type="button" class="info-tip icon-button" aria-label="About authenticator codes" data-tip="Keep recovery access to the server. A lost authenticator cannot be reset from the sign-in page.">ⓘ</button></div>
+        <p id="account-totp-state"></p>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <div id="account-totp-setup" hidden>
+          <p>Add this setup key in your authenticator. Use 6 digits, SHA-1 and a 30-second interval.</p>
+          <code id="account-totp-seed"></code>
+        </div>
+        <label id="account-totp-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <button type="submit" id="account-totp-action">Set up authenticator</button>
+        <p id="account-totp-status" role="status"></p>
+      </form>
+      <form id="account-passkey-form" class="surface" hidden>
+        <div class="info-heading"><h2>Passkey</h2><button type="button" class="info-tip icon-button" aria-label="About passkeys" data-tip="After setup, sign in without username, password or OTP using a passkey stored in Bitwarden or another authenticator.">ⓘ</button></div>
+        <p id="account-passkey-state"></p>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <label id="account-passkey-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <div class="button-row"><button type="submit" id="account-passkey-action">Add passkey</button><button type="submit" id="account-passkey-remove" hidden>Remove passkey</button></div>
+        <p id="account-passkey-status" role="status"></p>
+      </form>
     </section>
     <footer>Lauren runs on this computer. Restart the managed gateway after editing channel settings or credentials.</footer>
     </main>

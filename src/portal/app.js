@@ -286,9 +286,12 @@ function showPanel(view) {
     $("chat-private-history").checked = !botChat(selected).keep;
     window.laurenArchive?.sync();
   }
-  if (view === "account") $("account-mode").textContent = ownerAccounts ? "Lauren owner session active."
-    : accessProxy ? "Signed in with Cloudflare Access. Lauren owner login isn’t enabled here."
-    : "Using the local private session. Lauren owner login isn’t enabled here.";
+  if (view === "account") {
+    $("account-mode").textContent = ownerAccounts ? "Lauren owner session active."
+      : accessProxy ? "Signed in with Cloudflare Access. Lauren owner login isn’t enabled here."
+      : "Using the local private session. Lauren owner login isn’t enabled here.";
+    if (ownerAccounts) refreshAccountSecurity();
+  } else clearAccountSecrets();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "chat" && selected) {
     if (!$("activity-panel").hidden) refreshHandoffs();
@@ -2349,7 +2352,7 @@ $("gateway-form").onclick = event => {
 };
 $("gateway-form").onsubmit = event => event.preventDefault();
 const ownerForm = $("owner-form");
-let registrationOpen = false, registeringOwner = false;
+let registrationOpen = false, registeringOwner = false, ownerTotpAvailable = false, ownerPasskeyAvailable = false;
 function clearBrowserSession() {
   browserSessionClosing = true;
   document.body.dataset.accountReady = "false";
@@ -2376,6 +2379,9 @@ function ownerMode(register, replaceUrl = false) {
   $("owner-mode").hidden = !registrationOpen;
   $("owner-setup-code").hidden = !registeringOwner;
   ownerForm.elements.setup_code.required = registeringOwner;
+  $("owner-code-row").hidden = registeringOwner || !ownerTotpAvailable;
+  $("owner-passkey-signin").hidden = registeringOwner || !ownerPasskeyAvailable || !passkeySupported();
+  ownerForm.elements.code.value = "";
   ownerForm.elements.password.minLength = registeringOwner ? 15 : 1;
   ownerForm.elements.password.autocomplete = registeringOwner ? "new-password" : "current-password";
   ownerForm.elements.password.value = ownerForm.elements.setup_code.value = "";
@@ -2383,6 +2389,8 @@ function ownerMode(register, replaceUrl = false) {
 }
 async function ownerEntry() {
   const info = await api("account/status");
+  ownerTotpAvailable = Boolean(info.totp_available);
+  ownerPasskeyAvailable = Boolean(info.passkey_available);
   if (info.authenticated) {
     if (location.pathname === "/login" || location.pathname === "/register") history.replaceState(null,"","/"+location.hash);
     await list();
@@ -2405,13 +2413,151 @@ action(ownerForm, async () => {
   const fields = ownerForm.elements;
   const data = {username:fields.username.value,password:fields.password.value};
   if (registeringOwner) data.setup_code = fields.setup_code.value;
-  fields.password.value = fields.setup_code.value = "";
+  else if (ownerTotpAvailable) data.code=fields.code.value;
+  fields.password.value = fields.setup_code.value = fields.code.value = "";
   $("owner-status").textContent = "";
   try {
     const result = await api("account/"+endpoint,data);
     if (!result.authenticated) throw Error("Could not sign in.");
     location.replace("/");
   } catch(error) { $("owner-status").textContent = error.message; }
+});
+const accountPasswordForm = $("account-password-form"), accountTotpForm = $("account-totp-form"), accountPasskeyForm = $("account-passkey-form");
+let passkeyAbort = null;
+let accountTotpActive = false, accountTotpSetup = false, accountSecurityEpoch = 0;
+function clearAccountSecrets() {
+  accountSecurityEpoch++;
+  accountPasswordForm.reset();
+  accountTotpForm.reset();
+  accountPasskeyForm.reset();
+  passkeyAbort?.abort();
+  $("account-totp-seed").textContent = "";
+  $("account-totp-setup").hidden = true;
+  accountTotpSetup = false;
+}
+function renderAccountTotp() {
+  $("account-totp-state").textContent = accountTotpActive ? "Authenticator is on." : "Authenticator is off.";
+  $("account-totp-action").textContent = accountTotpActive ? "Remove authenticator" : accountTotpSetup ? "Verify and enable" : "Set up authenticator";
+  const asksCode = accountTotpActive || accountTotpSetup;
+  $("account-totp-code").hidden = !asksCode;
+  accountTotpForm.elements.code.required = asksCode;
+}
+async function refreshAccountSecurity() {
+  const epoch = ++accountSecurityEpoch;
+  try {
+    const info = await api("account/status");
+    if (epoch !== accountSecurityEpoch || panel !== "account") return;
+    if (!info.authenticated) { goToOwnerLogin(); return; }
+    $("account-password-form").hidden = false;
+    $("account-totp-form").hidden = !info.totp_available;
+    accountTotpActive = Boolean(info.totp_enabled);
+    accountPasskeyForm.hidden = !info.passkey_available;
+    $("account-passkey-code").hidden = !accountTotpActive;
+    accountPasskeyForm.elements.code.required = accountTotpActive;
+    $("account-passkey-remove").hidden = !info.passkey_enabled;
+    $("account-passkey-action").disabled = !passkeySupported();
+    $("account-passkey-action").textContent = info.passkey_enabled ? "Replace passkey" : "Add passkey";
+    $("account-passkey-state").textContent = info.passkey_enabled ? "Passkey is on." : "No passkey enrolled.";
+    if (info.passkey_available && !passkeySupported()) $("account-passkey-status").textContent = "This browser does not provide passkeys.";
+    $("change-password-code").hidden = !accountTotpActive;
+    accountPasswordForm.elements.code.required = accountTotpActive;
+    renderAccountTotp();
+  } catch(error) {
+    if (epoch === accountSecurityEpoch && panel === "account") $("account-status").textContent = error.message;
+  }
+}
+action(accountPasswordForm, async () => {
+  const fields = accountPasswordForm.elements, status = $("account-password-status");
+  const attempt = {current:fields.current.value,new_password:fields.new_password.value,code:fields.code.value};
+  const matched = attempt.new_password === fields.repeat.value;
+  accountPasswordForm.reset();
+  if (!matched) { status.textContent = "New passwords do not match."; return; }
+  try {
+    await api("account/password",attempt);
+    if (panel === "account") status.textContent = "Password changed. Other sessions were signed out.";
+  } catch(error) { if (panel === "account") status.textContent = error.message; }
+});
+action(accountTotpForm, async () => {
+  const fields = accountTotpForm.elements, status = $("account-totp-status");
+  const operation = accountTotpActive ? "disable" : accountTotpSetup ? "confirm" : "begin";
+  const epoch = accountSecurityEpoch;
+  if (operation === "disable" && !confirm("Remove the authenticator requirement for this account?")) return;
+  const attempt={current:fields.current.value,code:fields.code.value};
+  accountTotpForm.reset();
+  try {
+    const result=await api("account/totp/"+operation,attempt);
+    if (epoch !== accountSecurityEpoch || panel !== "account") return;
+    if (operation === "begin") {
+      $("account-totp-seed").textContent=result.secret;
+      $("account-totp-setup").hidden=false;
+      accountTotpSetup=true;
+      renderAccountTotp();
+      status.textContent="Add the setup key, then enter the displayed code.";
+    } else {
+      clearAccountSecrets();
+      status.textContent=operation === "confirm" ? "Authenticator enabled. Other sessions were signed out." : "Authenticator removed. Other sessions were signed out.";
+      await refreshAccountSecurity();
+    }
+  } catch(error) { if (epoch === accountSecurityEpoch && panel === "account") status.textContent = error.message; }
+});
+function passkeySupported() {
+  return Boolean(window.PublicKeyCredential?.parseRequestOptionsFromJSON &&
+    window.PublicKeyCredential?.parseCreationOptionsFromJSON && navigator.credentials?.get);
+}
+async function readPasskey(options, create, signal) {
+  if (!passkeySupported()) throw Error("This browser does not provide passkeys.");
+  const publicKey = create ? PublicKeyCredential.parseCreationOptionsFromJSON(options) : PublicKeyCredential.parseRequestOptionsFromJSON(options);
+  const credential = await navigator.credentials[create?"create":"get"]({publicKey,signal});
+  if (!credential?.toJSON) throw Error("This authenticator did not return a usable passkey.");
+  return credential.toJSON();
+}
+$("owner-passkey-signin").onclick = async event => {
+  const button=event.currentTarget, status=$("owner-status");
+  button.disabled=true;
+  status.textContent="Choose your passkey when the browser asks.";
+  try {
+    const options=await api("account/passkey/login/begin");
+    const credential=await readPasskey(options.publicKey,false,AbortSignal.timeout(120000));
+    const result=await api("account/passkey/login/finish",{attempt:options.attempt,credential});
+    if (!result.authenticated) throw Error("Could not sign in with that passkey.");
+    location.replace("/");
+  } catch(error) {
+    status.textContent=error.name==="NotAllowedError" ? "Passkey cancelled or unavailable. You can try again or use your password." : error.message;
+  } finally { button.disabled=false; }
+};
+action(accountPasskeyForm,async event=>{
+  const removing=event.submitter?.id==="account-passkey-remove";
+  const fields=accountPasskeyForm.elements, status=$("account-passkey-status"), epoch=accountSecurityEpoch;
+  if (removing && !confirm("Remove the enrolled passkey? You can still use your password.")) return;
+  const attempt={current:fields.current.value,code:fields.code.value};
+  accountPasskeyForm.reset();
+  try {
+    if (removing) {
+      await api("account/passkey/remove",attempt);
+      if (epoch===accountSecurityEpoch && panel==="account") {
+        status.textContent="Passkey removed. Other sessions were signed out.";
+        await refreshAccountSecurity();
+      }
+      return;
+    }
+    passkeyAbort=new AbortController();
+    const signal=AbortSignal.any([passkeyAbort.signal,AbortSignal.timeout(120000)]);
+    const start=await api("account/passkey/register/begin",attempt,signal);
+    if (epoch!==accountSecurityEpoch || panel!=="account") return;
+    status.textContent="Save the passkey in Bitwarden or another authenticator.";
+    const credential=await readPasskey(start.publicKey,true,signal);
+    const activation=await api("account/passkey/register/finish",{attempt:start.attempt,enrollment:start.enrollment,credential},signal);
+    if (epoch!==accountSecurityEpoch || panel!=="account") return;
+    status.textContent="Choose the same passkey once more to confirm passwordless sign-in.";
+    const assertion=await readPasskey(activation.publicKey,false,signal);
+    await api("account/passkey/activate",{attempt:activation.attempt,enrollment:activation.enrollment,credential:assertion},signal);
+    if (epoch===accountSecurityEpoch && panel==="account") {
+      status.textContent="Passkey enrolled. Other sessions were signed out.";
+      await refreshAccountSecurity();
+    }
+  } catch(error) {
+    if (epoch===accountSecurityEpoch && panel==="account") status.textContent=error.name==="NotAllowedError" ? "Passkey setup didn’t finish. Your existing sign-in methods are unchanged." : error.message;
+  } finally { passkeyAbort=null; }
 });
 async function signOut() {
   try {

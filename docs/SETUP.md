@@ -431,3 +431,32 @@ replies since upgrade. Reports contain only daily aggregates, not chat
 text, prompts or credentials. Providers do not always return token usage;
 counts shown are reported totals, not billing. Task state counts are for
 recent jobs in the current portal process.
+
+### Owner password, authenticator and passkey
+
+Use **Settings → Account** after registering the single portal owner. A
+password change requires the current password and, when enrolled, a fresh
+authenticator code. Changing the password or enrolled factors revokes other
+sessions.
+
+- For an authenticator app (TOTP), generate a separate private 32-byte hex
+  key file as the Lauren service user (`umask 077; openssl rand -hex 32 >
+  owner-totp-key`) outside settings and backups. Pass its absolute path
+  using `--owner-totp-key`. Keep this file safe: the database only holds the
+  authenticated encrypted seed. The setup view displays the seed once; use
+  SHA-1, six digits, and 30 seconds. The code used during enrollment cannot
+  be used again to sign in.
+- For passkeys, use `--owner-passkeys` with the owner account flags and a
+  certificate valid for the exact origin. Keep the existing Cloudflare
+  Access socket and `--access-origin` in production. The optional loopback
+  test mode uses HTTPS `localhost` and requires a matching PEM certificate.
+  From Account, enter your current password and authenticator code, then
+  choose **Add passkey**. Save it in Bitwarden or another compatible
+  authenticator and use it once more to verify it is discoverable. From the
+  owner login page, **Sign in with a passkey** does not need a username,
+  password or TOTP. The outer Cloudflare Access policy is unchanged.
+- The owner SQLite schema upgrade is forward-only for older Lauren
+  binaries. Keep a private pre-upgrade owner DB snapshot before rolling out
+  to an existing enrolled owner. Don't restore the owner DB as a profile import.
+
+See [Passkeys](PASSKEYS.md) for protocol and acceptance details.
