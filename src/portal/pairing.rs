@@ -114,6 +114,12 @@ impl Pairing {
             }
             let account = cfg.account.clone();
             let parent = path.parent().expect("absolute config path").to_owned();
+            if whatsapp::locally_linked(&parent, name, &account) {
+                return data(
+                    Code::OK,
+                    json!({"done":true,"linked":true,"message":"WhatsApp is already linked on this server. Configure access below; no QR scan is needed."}),
+                );
+            }
             let (send, updates) = watch::channel(whatsapp::QrUpdate::default());
             let (cancel, stop) = oneshot::channel();
             let profile = name.to_owned();

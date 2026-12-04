@@ -98,7 +98,14 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         call("credentials", bind(call, passphrase=passphrase, chat_unlock="remember"), code=403, authenticated=False)
         call("credentials", bind(call, passphrase="synthetic incorrect", chat_unlock="remember"), code=400)
         assert not unlock.exists()
-        assert call("credentials", bind(call, passphrase=passphrase, chat_unlock="remember"))["chat_unlock_remembered"]
+        unlock_once = bind(call, passphrase=passphrase, remember=False)
+        call("chat/access", unlock_once, code=403, authenticated=False)
+        call("chat/access", bind(call, passphrase="synthetic incorrect", remember=True), code=400)
+        assert call("chat/access", unlock_once) == {"provider_unlock":"manual","chat_unlock_remembered":False}
+        assert not unlock.exists() and not task_unlock.exists() and not calls
+        assert call("chat/access", bind(call, passphrase=passphrase, remember=True)) == {
+            "provider_unlock":"server","chat_unlock_remembered":True}
+        assert not task_unlock.exists()
         assert unlock.stat().st_mode & 0o777 == 0o600
         assert not (state / "chat-vault.unlock").exists()
         assert call("chat", bind(call, prompt="Fixture draft"))["reply"] == "Fixture reply"
@@ -124,10 +131,20 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     with portal() as call:
         assert call("profile", name)["provider_unlock"] == "server"
         assert call("chat", bind(call, prompt="After local restart"))["reply"] == "Fixture reply"
+        call("provider", bind(call, name="second-fixture", provider={"protocol":"openai_compatible",
+                 "base_url":f"http://127.0.0.1:{fixture.server_port}/v1"}))
+        changed = call("profile", name)["settings"]
+        changed.update(provider="second-fixture", model="fixture-other", key_ref="LAUREN_SECOND_FIXTURE_KEY")
+        call("save", bind(call, settings=changed))
+        missing = call("chat", bind(call, prompt="Missing key on another provider"), code=400)
+        assert missing["error"] == "Save the selected route credential in Vault."
+        assert len(calls) == 3
+        call("secret", bind(call, kind="provider", secret=key, passphrase=passphrase, confirm=passphrase))
+        assert call("chat", bind(call, prompt="Changed provider and model"))["reply"] == "Fixture reply"
         assert not call("credentials", bind(call, passphrase=passphrase, chat_unlock="forget"))["chat_unlock_remembered"]
         assert not unlock.exists()
         call("chat", bind(call, prompt="Should not be sent"), code=400)
-        assert len(calls) == 3
+        assert len(calls) == 4
     fixture.shutdown()
     worker.join(timeout=2)
 print("Verified opt-in server unlock, no provider call on denied access, restart, explicit revocation, and independent manual Task permission.")

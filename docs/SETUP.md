@@ -11,6 +11,17 @@ cargo install --git https://github.com/arkrwn/lauren --branch main --locked
 "${CARGO_HOME:-$HOME/.cargo}/bin/lauren" setup
 ```
 
+For a candidate that has not been released, put the candidate archive and its
+`SHA256SUMS` side by side in a trusted local directory. From this checkout:
+
+```sh
+LAUREN_RELEASE_DIR=/absolute/path/to/candidate sh install.sh v0.0.4
+"$HOME/.local/bin/lauren" setup
+```
+
+The installer checks the candidate archive against the supplied checksum before
+running it. A checksum does not authenticate an untrusted download by itself.
+
 If the install completes but the shell says `lauren: command not found`, do
 not reinstall or install a similarly named OS package. Use the full path
 above or run `export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"` in your current
@@ -113,13 +124,14 @@ For Slack and Telegram, set the allowlist in **Channel settings** under
 **Vault**. Slack uses app and bot tokens; Telegram uses a bot token. For WhatsApp, open **Channels → WhatsApp**, enter the handset
 number with its country code, and select **Show linking QR**. Scan from
 WhatsApp's **Linked devices** screen. You do not need to enable the channel,
-save the profile, or choose contacts before scanning. Then open
-**Channel settings**, add at least one different allowed contact, enable
-WhatsApp, and save. Pairing alone does not enable replies or change the
-profile. If you reload during pairing, return to the same profile, enter the
-same number, and select **Show linking QR** again. An enabled profile is
-bound to its saved handset. If another gateway is using the same handset, stop
-that gateway first.
+save the profile, or choose contacts before scanning. Once pairing succeeds,
+Lauren remembers the local link even if you refresh or keep replies paused.
+For replies, open **Channel settings**, add at least one different allowed
+contact, explicitly enable replies, save the profile, and start or restart
+the gateway. The linked handset itself cannot be an allowed sender. For the
+first reply Lauren waits up to five minutes so the handset owner can answer
+instead. A locally linked device does not prove the gateway is online. If
+another gateway is using the same handset, stop that gateway first.
 For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
 enable Socket Mode, generate an app token with `connections:write`, then install
 the app to the test workspace to get a bot token. Invite it into each allowed
@@ -133,6 +145,13 @@ model, including the planned one-click Slack and Telegram flows.
 
 The CLI can link WhatsApp by phone number and a pairing code:
 `lauren whatsapp-pair personal`. Use dedicated test accounts.
+
+After WhatsApp is enabled, open **Chat → Bot details → WhatsApp sessions**
+to see up to five recent or still-open sessions for currently approved contacts.
+Only the last four digits, queue state, and time are shown. A bot reply attempt
+does not prove delivery. Chat does not import WhatsApp messages or add new
+WhatsApp history retention; the view reads metadata from the existing
+gateway queue (up to 48 hours).
 
 Start messaging with `lauren run`. Only profiles with a channel enabled start
 a gateway, so draft and terminal-only profiles do not block it. Changes are read on startup, so stop and
@@ -150,10 +169,13 @@ symlink or a shared/writable credential directory.
 ## Chat provider access
 
 `/model` shows the configured provider and model without contacting them.
-Chat never asks for a Vault passphrase in the message composer. For an
-encrypted Vault, open **Settings → Configurations → Vault → Chat access**
-to unlock the current tab, or use a server-configured automatic unlock.
-A failed credential check leaves your draft intact.
+If Chat needs the Vault, choose **Unlock model access** next to the composer.
+The separate unlock form does not send any chat message. By default it unlocks
+the current tab; select **Remember on this server** if your operator enables
+that option and you want access to survive browser reloads. Your draft stays
+intact; choose **Send** when ready. If the selected route lacks a key, Chat
+instead links to **Manage credentials**. The passphrase is still required to
+preview or edit saved credentials.
 
 A trusted operator can supply `LAUREN_VAULT_PASSWORD_FILE` or opt into
 **Remember on this server** by setting `LAUREN_PORTAL_UNLOCK_DIR` to a
@@ -294,7 +316,10 @@ Telegram, Slack, and WhatsApp; **Save profile** saves the displayed profile.
   text or knowledge key, filter by type, and browse ten records per page.
 - **Gateway:** start, stop, or restart only the child launched by this
   dashboard. Starting it opens the configured chat connections across all
-  profiles. Save the settings and tokens, and link WhatsApp first. A running
+  profiles using the last saved settings. Link WhatsApp and save any required
+  tokens first. **Start** and **Restart** ask for the Vault passphrase only if
+  the gateway cannot already access it; **Refresh status** and **Stop** never
+  ask. Remembering Chat access alone does not authorize the gateway. A running
   status means the gateway initialized, not that live delivery is confirmed.
   The dashboard never takes over a separately started gateway.
 
@@ -387,19 +412,64 @@ isolation. Do not publish the login form outside the existing network or
 Access policy: the three-attempt lockout deliberately disables the account
 until local recovery.
 
-1. As the Lauren service user, create a canonical owner-only directory (mode
-   `0700`) outside the settings and backup tree. Generate one setup code in
-   that directory with `umask 077; openssl rand -hex 32 > owner-setup-code`.
-   Keep the code out of logs and chat.
-2. Add `--owner-accounts /absolute/private/directory --owner-bootstrap-key
-   /absolute/private/directory/owner-setup-code` to the existing portal
-   command. Keep all Access socket and TLS options. Open `/register` on the
-   same portal origin, paste the setup code, and choose a username and
-   password. Registration closes permanently once an owner exists.
-3. Remove the bootstrap argument and code file after enrollment, then restart
-   with `--owner-accounts` still present. Use `/login` or the usual portal
-   URL. Sessions last up to eight hours; logout revokes the current session.
-   When the optional flag is not set, existing portal authorization is unchanged.
+### Clean install or an existing portal
+
+On a clean install, the normal welcome wizard offers **Sign-in & security**.
+In an existing workspace, open **Settings → Account**. Both paths explain the
+current access mode and show the host-side enrollment steps. **Choose a model**
+and Vault setup never create a portal owner or change its access policy.
+
+1. As the Lauren service user, create a new canonical owner-only directory
+   (mode 0700) outside the settings and backup tree. Run this once and do not
+   replace existing key files:
+
+   ```sh
+   owner="$HOME/.config/lauren-owner"
+   (
+     umask 077
+     mkdir -p -- "$(dirname -- "$owner")"
+     mkdir -m 700 -- "$owner" &&
+       openssl rand -hex 32 > "$owner/owner-setup-code" &&
+       openssl rand -hex 32 > "$owner/owner-totp-key"
+   )
+   ```
+
+   The first file is a one-time enrollment code. The second is the separate
+   long-lived key for encrypting authenticator seeds; keep it private and
+   retain it separately from profile backups. Do not reuse the code or the
+   Vault passphrase, put secrets in command arguments, or send either file
+   through chat.
+2. Append these options to the existing portal command. Keep the same
+   local HTTPS or verified Cloudflare Access socket, origin and TLS options:
+
+   ```sh
+   --owner-accounts "$owner" \
+   --owner-bootstrap-key "$owner/owner-setup-code" \
+   --owner-totp-key "$owner/owner-totp-key"
+   ```
+
+   Enabling owner accounts requires owner registration or sign-in immediately
+   after the service restarts. For an existing live portal, keep a copy of the
+   prior service configuration and plan a short enrollment window rather than
+   changing server authentication from an active browser session.
+3. Restart the portal, then open its usual address on the same trusted origin.
+   If there is no owner, the portal opens the registration form (also reachable
+   at /register). Paste the private setup code,
+   choose a username and confirm a password. The registration form creates
+   exactly one owner and opens **Settings → Account**. You can continue to
+   model setup afterward; configuring a model is not required for enrollment.
+4. Verify you can sign in as the owner (including a separate browser window)
+   before removing the bootstrap argument and its code file. Restart with
+   `--owner-accounts` and any configured long-lived keys still present. The
+   server refuses to start an empty owner database without the bootstrap key;
+   keep access to the service host and a copy of the pre-change service
+   configuration. If a restart or enrollment fails, restore the prior
+   launcher configuration instead of changing the outer Access rules.
+   Sessions last up to eight hours; logout revokes the current session.
+
+Without `--owner-accounts`, existing localhost or Access-only authorization is
+unchanged. An Account page in this mode shows instructions, not an open signup
+form or a browser control that changes the service's authentication policy.
 
 Passwords are salted and hashed, never stored as decryptable passwords.
 Three consecutive unsuccessful passwords for the owner disable the account

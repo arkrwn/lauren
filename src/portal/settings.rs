@@ -557,6 +557,35 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             path,
             serde_json::from_value(body).context("Invalid knowledge request.")?,
         ),
+        "/api/chat/access" => {
+            let (revision, cfg) = store::snapshot(path)?;
+            if field(&body, "revision")? != revision {
+                return Err(store::Stale.into());
+            }
+            let profile = cfg.profiles.get(name(&body)?).context("Unknown profile.")?;
+            let remember = match body.get("remember") {
+                None | Some(Value::Bool(false)) => false,
+                Some(Value::Bool(true)) => true,
+                _ => bail!("Invalid server unlock choice."),
+            };
+            let pass = Zeroizing::new(optional_sensitive(&mut body, "passphrase")?);
+            ensure!(
+                !pass.is_empty() && pass.len() <= 4096,
+                "Enter your Vault passphrase."
+            );
+            let storage = cfg
+                .vault_path(path)
+                .context("No encrypted Vault is configured.")?;
+            // Verify access without returning any credential metadata or testing a live model.
+            drop(Vault::read(&storage, pass.as_bytes()).context("Cannot unlock the vault.")?);
+            if remember {
+                super::provider_access::remember(path, &pass, true)?;
+            }
+            Ok(json!({
+                "provider_unlock": super::chat::provider_unlock_mode(path, &cfg, profile),
+                "chat_unlock_remembered": super::provider_access::remembered(path)
+            }))
+        }
         "/api/credentials" => {
             let (revision, cfg) = store::snapshot(path)?;
             if field(&body, "revision")? != revision {
@@ -686,14 +715,26 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
         }
         "/api/profile" => {
             let (revision, cfg) = store::snapshot(path)?;
-            let p = cfg.profiles.get(name(&body)?).context("Unknown profile.")?;
+            let profile = name(&body)?;
+            let p = cfg.profiles.get(profile).context("Unknown profile.")?;
+            let local_whatsapp = crate::whatsapp::local_links(
+                path.parent().context("Missing settings directory.")?,
+                profile,
+                p.whatsapp.as_ref().map(|w| w.account.as_str()),
+            );
+            let whatsapp_link = match local_whatsapp.as_slice() {
+                [account] => json!({"state":"linked","account":account}),
+                [] if p.whatsapp.is_some() => json!({"state":"unverified"}),
+                [] => json!({"state":"none"}),
+                _ => json!({"state":"multiple"}),
+            };
             // An authenticated client only receives the state, never the key.
             let provider_key_missing = cfg.vault.is_none()
                 && p.api_key_env
                     .as_deref()
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
-                json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,
+                json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,"whatsapp_link":whatsapp_link,
                 "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
                 "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,

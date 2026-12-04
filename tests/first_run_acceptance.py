@@ -52,32 +52,20 @@ origin = "http://127.0.0.1:" + str(server.server_port)
 env.update(HTTPS_PROXY=origin, HTTP_PROXY=origin, NO_PROXY="127.0.0.1")
 os_name = {"Darwin":"macos", "Linux":"linux"}[platform.system()]
 arch = {"arm64":"aarch64", "aarch64":"aarch64", "x86_64":"x86_64"}[platform.machine()]
-real_name = f"lauren-v0.1.0-{os_name}-{arch}.tar.gz"
+version = re.fullmatch(r"lauren-(v[0-9]+\.[0-9]+\.[0-9]+)-"+os_name+"-"+arch+r"\.tar\.gz", archive.name)
+assert version, archive.name
+real_name = archive.name
 assets = root / "assets"
 assets.mkdir()
 shutil.copyfile(archive, assets / real_name)
 (assets / "SHA256SUMS").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + real_name + "\n")
-downloader = root / "curl"
-downloader.write_text("""#!/bin/sh
-set -eu
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    https://github.com/arkrwn/lauren/releases/download/v0.1.0/*) asset=${1##*/}; shift;;
-    -o) out=$2; shift 2;;
-    *) shift;;
-  esac
-done
-case "$asset" in "$FIXTURE_NAME"|SHA256SUMS) ;; *) exit 90;; esac
-cp "$FIXTURE_ASSETS/$asset" "$out"
-""")
-downloader.chmod(0o700)
-installer = subprocess.run(["/bin/sh", str(source/"install.sh")], env=dict(env, PATH=str(root)+":"+env["PATH"], FIXTURE_ASSETS=str(assets), FIXTURE_NAME=real_name), cwd=workspace, capture_output=True, text=True, timeout=20, check=True)
+installer = subprocess.run(["/bin/sh", str(source/"install.sh"), version[1]], env=dict(env, LAUREN_RELEASE_DIR=str(assets)), cwd=workspace, capture_output=True, text=True, timeout=20, check=True)
 bin = home / ".local/bin/lauren"
 assert bin.exists() and settings.exists(), installer
 assert all((home/".lauren/profiles/personal"/d).is_dir() for d in ("memory","knowledge","skills"))
 assert shutil.which("lauren", path=env["PATH"]) is None
 assert f'Next: "{bin}" setup' in installer.stdout
-print("INSTALL PASS (real installer and candidate; download substituted); bare command is absent from fresh PATH; installer gives full path", flush=True)
+print("INSTALL PASS (real installer and checksum-verified local release bundle); bare command is absent from fresh PATH; installer gives full path", flush=True)
 
 initial = settings.read_bytes()
 (workspace/"lauren.toml").write_text("invalid project settings; must not shadow the initialized home")

@@ -18,6 +18,15 @@ use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub struct Gateway(Mutex<Option<Child>>);
+#[derive(Debug)]
+pub(super) struct VaultRequired;
+
+impl std::fmt::Display for VaultRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Enter the vault passphrase to start the gateway.")
+    }
+}
+impl std::error::Error for VaultRequired {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,14 +127,32 @@ impl Gateway {
                     let path = path.to_owned();
                     move || -> Result<Zeroizing<Vec<u8>>> {
                         let cfg = config(&path, &revision)?;
-                        if let Some(storage) = cfg.vault_path(&path) {
-                            ensure!(
-                                !pass.is_empty(),
-                                "Enter the vault passphrase to start the gateway."
-                            );
-                            lauren::vault::Vault::read(&storage, pass.as_bytes())
-                                .context("Cannot unlock the vault.")?;
-                        }
+                        let pass = if let Some(storage) = cfg.vault_path(&path) {
+                            let using_host_file = pass.is_empty();
+                            let pass = if using_host_file {
+                                // A host administrator can explicitly supply a private
+                                // service unlock file. Chat's remembered access alone
+                                // does not authorize a separate messaging process.
+                                if std::env::var_os("LAUREN_VAULT_PASSWORD_FILE").is_none() {
+                                    return Err(VaultRequired.into());
+                                }
+                                match lauren::vault::passphrase(false) {
+                                    Ok(value) => value,
+                                    Err(_) => return Err(VaultRequired.into()),
+                                }
+                            } else {
+                                pass
+                            };
+                            if lauren::vault::Vault::read(&storage, pass.as_bytes()).is_err() {
+                                if using_host_file {
+                                    return Err(VaultRequired.into());
+                                }
+                                bail!("Cannot unlock the vault.");
+                            }
+                            pass
+                        } else {
+                            Zeroizing::new(String::new())
+                        };
                         let start = Start {
                             revision,
                             passphrase: pass.to_string(),

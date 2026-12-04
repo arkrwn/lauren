@@ -1,6 +1,8 @@
+mod activity;
 mod qr;
 mod queue;
 
+pub(crate) use activity::recent_activity;
 pub use qr::{QrUpdate, pair_qr};
 
 use crate::daemon::{Route, Runtime};
@@ -61,13 +63,97 @@ fn check_state_files(path: &Path, dir: &File) -> Result<()> {
     Ok(())
 }
 
+fn valid_account(number: &str) -> bool {
+    (5..=15).contains(&number.len())
+        && !number.starts_with('0')
+        && number.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn open_private_account_directory(directory: &Path) -> Result<File> {
+    let dir = File::from(open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = dir.metadata()?;
+    ensure!(
+        meta.is_dir()
+            && meta.uid() == rustix::process::geteuid().as_raw()
+            && meta.mode() & 0o077 == 0,
+        "WhatsApp state requires a private directory owned by this user"
+    );
+    Ok(dir)
+}
+
+/// Read a local, previously paired device without starting an adapter or changing profile settings.
+pub(crate) fn locally_linked(parent: &Path, profile: &str, number: &str) -> bool {
+    fn inspect(directory: &Path, number: &str) -> Result<bool> {
+        use rusqlite::{Connection, OpenFlags, OptionalExtension};
+        let dir = open_private_account_directory(directory)?;
+        check_state_files(directory, &dir)?;
+        private_file(&dir, Path::new("device.sqlite"), OFlags::RDONLY)?;
+        let db = Connection::open_with_flags(
+            directory.join("device.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(Duration::from_millis(50))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+        // The pinned WhatsApp adapter opens device slot 1. The PN persisted at
+        // pairing must match this profile's handset; the directory alone proves nothing.
+        let pn: Option<String> = db
+            .query_row(
+                "SELECT pn FROM device WHERE id=1 AND length(noise_key)>0
+                   AND length(identity_key)>0 AND length(adv_secret_key)>0",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(pn
+            .and_then(|value| value.parse::<Jid>().ok())
+            .is_some_and(|id| id.is_pn() && id.user.as_str() == number))
+    }
+
+    crate::settings_store::name_valid(profile)
+        && valid_account(number)
+        && inspect(
+            &parent.join(format!(".lauren-whatsapp-{profile}-{number}")),
+            number,
+        )
+        .unwrap_or(false)
+}
+
+/// Recover a linked-but-not-configured handset from older and new portal sessions.
+/// Never guesses which handset to use when multiple local links exist.
+pub(crate) fn local_links(parent: &Path, profile: &str, configured: Option<&str>) -> Vec<String> {
+    if let Some(number) = configured {
+        return if locally_linked(parent, profile, number) {
+            vec![number.to_owned()]
+        } else {
+            Vec::new()
+        };
+    }
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let prefix = format!(".lauren-whatsapp-{profile}-");
+    entries
+        .take(1024)
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| name.strip_prefix(&prefix).map(str::to_owned))
+        .filter(|number| valid_account(number))
+        .take(16)
+        .filter(|number| locally_linked(parent, profile, number))
+        .take(2)
+        .collect()
+}
+
 impl Account {
     pub fn open(parent: &Path, profile: &str, cfg: &WhatsApp) -> Result<Self> {
         ensure!(
-            crate::settings_store::name_valid(profile)
-                && (5..=15).contains(&cfg.account.len())
-                && !cfg.account.starts_with('0')
-                && cfg.account.bytes().all(|c| c.is_ascii_digit()),
+            crate::settings_store::name_valid(profile) && valid_account(&cfg.account),
             "Invalid WhatsApp profile or account"
         );
         let directory = parent.join(format!(".lauren-whatsapp-{profile}-{}", cfg.account));
@@ -75,18 +161,7 @@ impl Account {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
             _ => {}
         }
-        let dir = File::from(open(
-            &directory,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        let meta = dir.metadata()?;
-        ensure!(
-            meta.is_dir()
-                && meta.uid() == rustix::process::geteuid().as_raw()
-                && meta.mode() & 0o077 == 0,
-            "WhatsApp state requires a private directory owned by this user"
-        );
+        let dir = open_private_account_directory(&directory)?;
         let lock = private_file(
             &dir,
             Path::new("account.lock"),
@@ -463,6 +538,36 @@ mod tests {
             fs::read(reopened.state_file("turns.sqlite", false)?)?,
             b"local fixture record"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn local_link_discovery_requires_matching_persisted_handset_for_this_profile() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let cfg = WhatsApp {
+            account: "15550102222".into(),
+            allowed_users: vec![],
+        };
+        let account = Account::open(home.path(), "fixture", &cfg)?;
+        let state = account.state_file("device.sqlite", true)?;
+        let db = rusqlite::Connection::open(state)?;
+        db.execute_batch(
+            "CREATE TABLE device (id INTEGER PRIMARY KEY, pn TEXT, noise_key BLOB,
+               identity_key BLOB, adv_secret_key BLOB);",
+        )?;
+        assert!(!locally_linked(home.path(), "fixture", &cfg.account));
+        db.execute(
+            "INSERT INTO device VALUES(1,'15550101111@s.whatsapp.net',?1,?1,?1)",
+            [&b"synthetic state"[..]],
+        )?;
+        assert!(!locally_linked(home.path(), "fixture", &cfg.account));
+        db.execute(
+            "UPDATE device SET pn='15550102222:4@s.whatsapp.net' WHERE id=1",
+            [],
+        )?;
+        assert!(locally_linked(home.path(), "fixture", &cfg.account));
+        assert!(!locally_linked(home.path(), "another", &cfg.account));
+        assert_eq!(local_links(home.path(), "fixture", None), vec![cfg.account]);
         Ok(())
     }
 

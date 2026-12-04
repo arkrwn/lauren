@@ -63,6 +63,7 @@ async function main(){
   const form=page.locator("#owner-form");
   await form.getByLabel("Username").fill("fixture.owner");
   await form.getByLabel("Password",{exact:true}).fill(firstPassword);
+  await form.getByLabel("Confirm password").fill(firstPassword);
   await form.getByLabel("Owner setup code").fill(code);
   await form.getByRole("button",{name:"Register owner"}).click();
   await ready();

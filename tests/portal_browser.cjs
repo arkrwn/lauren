@@ -212,7 +212,9 @@ async function main() {
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light","theme preference survives reload");
   const modeButton = page.getByRole("button",{name:"Switch to dark mode",exact:true});
   const modeBox = await modeButton.boundingBox();
-  assert(modeBox.x < 48 && modeBox.y+modeBox.height > 895,"theme toggle anchored at lower left");
+  const logoutBox = await page.locator("#owner-logout").boundingBox();
+  assert(modeBox.x < 48 && modeBox.y+modeBox.height < 66 && logoutBox.y === modeBox.y && logoutBox.x > modeBox.x,
+    "theme and sign-out actions share the top bar");
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-light.png"),animations:"disabled"});
   await modeButton.click();
@@ -447,16 +449,18 @@ async function main() {
   await waitText(page.locator("#chat-status"),"Draft kept");
   assert.equal(await promptInput.inputValue(),"browser test message");
   assert.equal(chatCalls,0,"invalid automatic unlock fails before contacting the provider");
-  await page.locator("#chat-provider-access").getByRole("button",{name:"Open Vault"}).click();
-  const unlock = page.locator("#chat-access-form");
+  await page.locator("#chat-access-open").click();
+  const unlock = page.locator("#chat-inline-unlock");
+  assert.equal(await unlock.getByLabel("Remember on this server").isVisible(),false,"host-managed unlock is not replaced");
   await unlock.getByLabel("Vault passphrase").fill("incorrect-fixture");
-  await unlock.getByRole("button",{name:"Unlock chat"}).click();
-  await waitText(page.locator("#chat-access-status"),"Cannot unlock");
+  await unlock.getByRole("button",{name:"Unlock model access"}).click();
+  await waitText(page.locator("#chat-inline-error"),"Cannot unlock");
+  assert.equal(await unlock.getByLabel("Vault passphrase").inputValue(),"");
   await unlock.getByLabel("Vault passphrase").fill(fakePassphrase);
-  await unlock.getByRole("button",{name:"Unlock chat"}).click();
-  await modal.waitFor({state:"hidden"});
-  await page.getByRole("heading",{level:1,name:"Chat",exact:true}).waitFor();
-  assert.equal(await promptInput.inputValue(),"browser test message","draft survives a trip to Vault and back");
+  await unlock.getByRole("button",{name:"Unlock model access"}).click();
+  await waitText(page.locator("#chat-status"),"Your draft is ready to send");
+  assert.equal(await promptInput.inputValue(),"browser test message","inline recovery keeps the exact draft in Chat");
+  assert.equal(chatCalls,0,"unlocking does not auto-send the draft");
   fs.writeFileSync(passwordFile,fakePassphrase);
   await chatOptions.locator("summary").first().click();
   await chatOptions.getByRole("button",{name:"Clear tab unlock"}).click();
@@ -568,6 +572,43 @@ async function main() {
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await settingsPage(page,"Gateway");
   await waitText(page.locator("#gateway-status"),"No gateway managed");
+  const gatewayModal = page.locator("#gateway-unlock");
+  const gatewayCalls = [];
+  await page.route(origin+"/api/gateway", async route => {
+    const {action,passphrase}=route.request().postDataJSON();
+    gatewayCalls.push([action,passphrase || ""]);
+    if (["start","restart"].includes(action) && !passphrase)
+      return route.fulfill({status:400,json:{code:"gateway_vault_required",error:"Vault access required"}});
+    if (passphrase==="bad-fixture")
+      return route.fulfill({status:400,json:{error:"Cannot unlock the vault."}});
+    return route.fulfill({json:{state:action==="start"?"running":"stopped",message:"Fixture gateway handled "+action}});
+  });
+  assert(!(await gatewayModal.isVisible()));
+  const startGateway=page.getByRole("button",{name:"Start gateway",exact:true});
+  await startGateway.click();
+  await gatewayModal.waitFor();
+  assert.deepEqual(gatewayCalls,[["start",""]]);
+  await gatewayModal.getByLabel("Vault passphrase").fill("bad-fixture");
+  await gatewayModal.getByRole("button",{name:"Unlock and start",exact:true}).click();
+  await waitText(gatewayModal.getByRole("status"),"Cannot unlock the vault.");
+  assert.equal(await gatewayModal.getByLabel("Vault passphrase").inputValue(),"");
+  await gatewayModal.getByLabel("Vault passphrase").fill("synthetic-passphrase");
+  await gatewayModal.getByRole("button",{name:"Unlock and start",exact:true}).click();
+  await gatewayModal.waitFor({state:"hidden"});
+  await waitText(page.locator("#gateway-status"),"Fixture gateway handled start");
+  assert(await startGateway.evaluate(el=>el===document.activeElement));
+  const restartGateway=page.getByRole("button",{name:"Restart gateway",exact:true});
+  await restartGateway.click();
+  await gatewayModal.waitFor();
+  await page.keyboard.press("Escape");
+  await gatewayModal.waitFor({state:"hidden"});
+  assert(await restartGateway.evaluate(el=>el===document.activeElement));
+  await page.getByRole("button",{name:"Stop gateway",exact:true}).click();
+  await waitText(page.locator("#gateway-status"),"Fixture gateway handled stop");
+  assert.deepEqual(gatewayCalls,[
+    ["start",""],["start","bad-fixture"],["start","synthetic-passphrase"],["restart",""],["stop",""]
+  ]);
+  await page.unroute(origin+"/api/gateway");
   await settingsPage(page,"Model");
   await page.getByText("Fallback models",{exact:true}).click();
   await page.getByRole("button",{name:"Add fallback model",exact:true}).click();
@@ -645,12 +686,15 @@ async function main() {
   await page.unroute(origin + "/api/profile");
   await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isVisible(),false);
-  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),false);
+  assert.equal(await page.getByLabel("Enable WhatsApp replies",{exact:true}).isVisible(),false);
   await page.getByLabel("Linked handset, including country code").fill("+15555550101");
   // Exercise the real portal JS without contacting WhatsApp or using a real QR.
   let reads = 0, cancels = 0, linked = false, failPoll = false;
   await page.route(origin + "/api/pair", route => {
-    assert.deepEqual(route.request().postDataJSON(), {name:"work",account:"+15555550101"});
+    const {name,account} = route.request().postDataJSON();
+    assert.equal(name,"work");
+    assert(["+15555550101","+15555550103"].includes(account));
+    if (linked && account === "+15555550101") return route.fulfill({json:{done:true,linked:true,message:"No QR scan is needed."}});
     return route.fulfill({json: {message: "Waiting for WhatsApp to provide a QR code."}});
   });
   await page.route(origin + "/api/qr", async route => {
@@ -688,10 +732,21 @@ async function main() {
   await waitText(page.locator("#pair-info"),"WhatsApp linked.");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   assert.equal(await page.locator("#cancel").isVisible(),false);
-  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),true);
-  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isChecked(),false);
-  assert.equal(await page.getByLabel("Allowed contacts, separated by commas").inputValue(),"");
-  await page.getByLabel("Linked handset, including country code").fill("+15555550101");
+  assert.equal(await page.getByLabel("Enable WhatsApp replies",{exact:true}).isVisible(),true);
+  const enableReplies = page.getByLabel("Enable WhatsApp replies",{exact:true});
+  const whatsappContacts = page.getByLabel("Allowed contacts, separated by commas");
+  assert.equal(await enableReplies.isChecked(),false);
+  assert.equal(await enableReplies.isDisabled(),true);
+  assert.equal(await whatsappContacts.inputValue(),"");
+  await whatsappContacts.fill("+15555550101");
+  assert.equal(await enableReplies.isDisabled(),true,"the linked handset is not an allowed contact");
+  await whatsappContacts.fill("+15555550102");
+  assert.equal(await enableReplies.isEnabled(),true);
+  await whatsappContacts.fill("");
+  await page.getByRole("button",{name:"Check existing link"}).click();
+  await waitText(page.locator("#pair-info"),"No QR scan is needed.");
+  assert.equal(await page.locator("#qr").isVisible(),false);
+  await page.getByLabel("Linked handset, including country code").fill("+15555550103");
   linked = false;
   await page.getByRole("button",{name:"Show linking QR"}).click();
   await page.locator("#qr:visible").waitFor({timeout:3000});
@@ -849,12 +904,12 @@ async function main() {
   fs.writeFileSync(passwordFile,"temporarily-invalid-fixture-unlock");
   await page.getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
-  await waitText(page.locator("#chat-status"),"Draft kept. Check provider access in Vault.");
+  await waitText(page.locator("#chat-status"),"Draft kept. Unlock model access here, then send it.");
   fs.writeFileSync(passwordFile,fakePassphrase);
-  assert(await page.locator("#chat-provider-access").getByRole("button",{name:"Open Vault"}).isVisible(),"a rejection lets the owner open Vault, not a password field in chat");
+  assert(await page.locator("#chat-access-open").isVisible(),"a rejection offers inline model access recovery");
   assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
   assert.equal(chatCalls,beforeEdit+1,"a vault rejection must not contact the provider");
-  assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-browser-passphrase")),false);
+  assert.equal(await page.evaluate(() => [sessionStorage,localStorage].some(storage=>JSON.stringify(storage).includes("fixture-browser-passphrase"))),false);
   page.once("dialog", dialog=>dialog.accept());
   await showSidebar();
   await page.getByRole("button",{name:"Delete chat",exact:true}).click();

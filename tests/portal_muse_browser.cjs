@@ -11,6 +11,7 @@ const {chromium}=require("playwright");
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"lauren-layout-"));
 const home=path.join(root,"data");
 const binary=path.resolve(process.argv[2]);
+const whatsappFixture=process.env.LAUREN_TEST_WHATSAPP_ACTIVITY==="1";
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith("LAUREN_")&&!k.includes("PROXY")));
 env.LAUREN_HOME=home;
 env.LAUREN_VISUAL_TEST_KEY="fixture-only";
@@ -28,6 +29,19 @@ const run=async()=>{
   assert.equal(make.status,0,make.stderr);
   const config=path.join(home,"lauren.toml");
   fs.writeFileSync(config,fs.readFileSync(config,"utf8").replace("https://openrouter.ai/api/v1","http://127.0.0.1:"+server.address().port+"/v1").replace('api_key_env = "LAUREN_PERSONAL_API_KEY"','api_key_env = "LAUREN_VISUAL_TEST_KEY"'));
+  if (whatsappFixture) {
+    fs.appendFileSync(config,'\n[profiles.personal.whatsapp]\naccount = "628000000000"\nallowed_users = ["628000001111"]\n');
+    const fixture=spawnSync("python3",["-c",
+      "import os, sqlite3, sys, time\n"+
+      "d=os.path.join(sys.argv[1],'.lauren-whatsapp-personal-628000000000'); os.mkdir(d,0o700)\n"+
+      "p=os.path.join(d,'turns.sqlite'); os.close(os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)); now=int(time.time())\n"+
+      "with sqlite3.connect(p) as db:\n"+
+      " db.execute('CREATE TABLE chat(phone TEXT PRIMARY KEY,prompt TEXT,due INTEGER,active INTEGER)')\n"+
+      " db.execute('CREATE TABLE receipt(phone TEXT,id TEXT,direction INTEGER,at INTEGER)')\n"+
+      " db.executemany('INSERT INTO chat VALUES(?,?,?,?)',[('628000001111','private WhatsApp body',now+200,0),('628000002222','denied WhatsApp body',now+200,0)])\n",
+      home],{encoding:"utf8"});
+    assert.equal(fixture.status,0,fixture.stderr);
+  }
   portal=spawn(binary,["setup","--port","0"],{env,stdio:["ignore","pipe","pipe"]});
   const start=createInterface({input:portal.stdout});
   const url=await new Promise((resolve,reject)=>{
@@ -74,6 +88,14 @@ const run=async()=>{
   await inspector.getByText("personal",{exact:true}).waitFor();
   await inspector.getByText(/recent activity|activity/i).first().waitFor();
   await inspector.getByText(/1 assistant reply in this tab/).waitFor();
+  if (whatsappFixture) {
+    const sessions=inspector.locator("#bot-inspector-whatsapp");
+    await sessions.getByText("WhatsApp sessions",{exact:true}).waitFor();
+    await sessions.getByText("•••• 1111",{exact:true}).waitFor();
+    assert.match(await sessions.innerText(),/Waiting for reply window/);
+    assert.doesNotMatch(await sessions.innerText(),/62800000|2222|private WhatsApp body|denied WhatsApp body/);
+    assert.doesNotMatch(await page.locator("#chat-lines").innerText(),/private WhatsApp body|1111/);
+  }
   await inspector.getByRole("button",{name:"Set up Telegram"}).click();
   await page.locator("#settings-page-title").filter({hasText:/^Channels$/}).waitFor();
   await page.keyboard.press("Escape");
