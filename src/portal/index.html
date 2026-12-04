@@ -151,8 +151,8 @@
               <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…"></textarea></label>
               <label class="flag"><input name="context" type="checkbox"> Include matching manual local references in this turn</label>
               <label class="flag"><input name="knowledge" type="checkbox"> Search indexed knowledge for this turn</label>
-              <label id="chat-unlock">Vault passphrase <input name="passphrase" type="password" autocomplete="off"></label>
-              <div class="button-row"><button class="primary">Send message</button><button type="button" id="chat-stop" hidden>Stop reply</button><button type="button" id="chat-help">Commands</button></div>
+              <label id="chat-unlock" hidden>Vault passphrase <input name="passphrase" type="password" autocomplete="off" aria-describedby="chat-unlock-note"><span id="chat-unlock-note" class="note">Unlocks your saved provider key once for this tab. It does not encrypt chat messages.</span></label>
+              <div class="button-row"><button class="primary" id="chat-send">Send message</button><button type="button" id="chat-lock" hidden>Lock provider key</button><button type="button" id="chat-stop" hidden>Stop reply</button><button type="button" id="chat-help">Commands</button></div>
             </form>
             <section id="live-mode" class="surface" hidden aria-label="Live Mode">
               <div class="section-intro"><h3>Live Mode <span class="note">Experimental</span></h3>
