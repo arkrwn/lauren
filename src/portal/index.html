@@ -75,7 +75,7 @@
         <button type="button" data-panel="overview" aria-label="Overview" title="Overview"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 21.2 12 12 21.2 2.8 12zM12 8.6l3.4 3.4-3.4 3.4L8.6 12z"/></svg></button>
         <button type="button" data-panel="chat" aria-label="Chat" title="Chat"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5ZM8 12h2l1.5-3 2 5 1-2H17"/></svg></button>
         <button type="button" data-panel="tasks" aria-label="Tasks" title="Tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h7m4 0 2 2 3-4M4 13h7m4 0 2 2 3-4M4 19h7m4 0h5"/></svg></button>
-        <button type="button" data-panel="settings" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
+        <button type="button" data-panel="settings" aria-haspopup="dialog" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
       </div>
     </nav>
     <div class="sidebar-footer">
@@ -101,7 +101,7 @@
               <button type="submit">Add profile</button>
             </form>
           </details>
-          <button id="account-link" type="button" class="quiet" data-panel="account">Account settings</button>
+          <button id="account-link" type="button" class="quiet" data-panel="account" aria-haspopup="dialog">Account settings</button>
           <button id="owner-logout" type="button" class="quiet">Sign out</button>
           <p id="profile-picker-status" class="note" role="status"></p>
         </div>
@@ -115,28 +115,6 @@
       </div>
     </div>
     <p id="status" role="status" aria-live="polite">Opening the local profile store…</p>
-    <div id="settings-nav" hidden>
-      <nav class="settings-tabs" aria-label="Settings categories">
-        <button type="button" data-settings-group="configurations" data-panel="model" aria-controls="settings-configurations">Configurations</button>
-        <button type="button" data-settings-group="operations" data-panel="channels" aria-controls="settings-operations">Operations</button>
-        <button type="button" data-settings-group="appearance" data-panel="appearance" aria-controls="appearance-panel">Appearance</button>
-        <button type="button" data-settings-group="data" data-panel="data-control">Data Control</button>
-        <button type="button" data-settings-group="account" data-panel="account">Account</button>
-      </nav>
-      <nav id="settings-configurations" class="settings-subnav" aria-label="Configurations pages" data-settings-pages="configurations" hidden>
-        <button type="button" data-panel="model">Model</button>
-        <button type="button" data-panel="persona">Persona</button>
-        <button type="button" data-panel="vault">Vault</button>
-        <button type="button" data-panel="memory">Memory &amp; knowledge</button>
-      </nav>
-      <nav id="settings-operations" class="settings-subnav" aria-label="Operations pages" data-settings-pages="operations" hidden>
-        <button type="button" data-panel="channels">Channels</button>
-        <button type="button" data-panel="gateway">Gateway</button>
-        <button type="button" data-panel="webhook">Webhook</button>
-        <button type="button" data-panel="voice">Voice</button>
-        <button type="button" data-panel="advanced">Tools &amp; handoff</button>
-      </nav>
-    </div>
     <section data-view="overview" hidden aria-label="Profile overview">
       <div class="intro-card">
         <p class="eyebrow">Profile dashboard</p>
@@ -180,11 +158,12 @@
             <nav class="channel-tabs" aria-label="Chat workspace">
               <button type="button" id="conversation-tab" class="quiet icon-button" aria-label="Conversation" title="Conversation" aria-pressed="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
               <button type="button" id="activity-tab" class="quiet icon-button" aria-label="Handoffs" title="Handoffs" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/></svg></button>
+              <button type="button" id="chat-inspector-toggle" class="quiet icon-button" aria-label="Bot details" title="Bot details" aria-controls="chat-inspector" aria-expanded="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M14 5v14m3-9h1m-1 4h1"/></svg></button>
             </nav>
           </div>
           <div id="conversation-panel">
             <div id="chat-transcript" tabindex="0" aria-label="Conversation transcript">
-              <div id="chat-empty" class="empty-state"><strong>What’s on your mind?</strong><p>Message your bot, or type <kbd>/help</kbd>.</p></div>
+              <div id="chat-empty" class="empty-state"><strong>What’s on your mind?</strong><p>Type a message or press <kbd>/</kbd> for commands.</p></div>
               <ol id="chat-lines" aria-live="polite" aria-label="Chat messages"></ol>
             <section id="live-mode" class="surface" hidden aria-label="Live Mode">
               <div class="section-intro"><h3>Live Mode <span class="note">Experimental</span></h3>
@@ -201,7 +180,7 @@
               <div id="chat-provider-access" class="provider-access" hidden><span>Provider needs access</span><button type="button" class="quiet" data-panel="vault">Open Vault</button></div>
             <div id="slash-picker" class="slash-picker" hidden><ul id="slash-options" role="listbox" aria-label="Slash commands"></ul></div>
             <form id="chat-form">
-              <label><span class="sr-only">Message</span><textarea name="prompt" rows="2" maxlength="8192" required placeholder="Message Lauren…" aria-autocomplete="list" aria-controls="slash-options" aria-expanded="false"></textarea></label>
+              <label><span class="sr-only">Message</span><textarea name="prompt" rows="1" maxlength="8192" required placeholder="Message Lauren…" aria-autocomplete="list" aria-controls="slash-options" aria-expanded="false"></textarea></label>
               <div class="chat-compose-actions">
                 <details id="chat-options">
                   <summary class="quiet icon-button" aria-label="Chat options" title="Chat options"><svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-5 2v4"/></svg></summary>
@@ -231,6 +210,33 @@
             <ul id="handoff-list" class="record-list"></ul>
           </div>
         </div>
+        <aside id="chat-inspector" aria-labelledby="bot-inspector-heading" hidden>
+          <div class="bot-inspector-top"><h2 id="bot-inspector-heading">Bot details</h2><button type="button" id="bot-inspector-close" class="quiet icon-button" aria-label="Close bot details" title="Close bot details"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+          <div class="bot-inspector-identity">
+            <div class="bot-inspector-avatar" aria-hidden="true"><span id="bot-inspector-initial">L</span><img id="bot-inspector-photo" alt="" hidden></div>
+            <strong id="bot-inspector-name"></strong>
+            <p id="bot-inspector-ready" class="note"></p>
+            <input type="file" id="bot-inspector-file" accept="image/png,image/jpeg" hidden>
+            <div class="bot-inspector-photo-actions">
+              <button type="button" id="bot-inspector-photo-change" class="quiet">Change photo</button>
+              <button type="button" id="bot-inspector-photo-remove" class="quiet" hidden>Remove</button>
+            </div>
+            <p class="note">PNG or JPEG. Saved on this browser only.</p>
+            <p id="bot-inspector-photo-status" role="status" hidden></p>
+          </div>
+          <section class="bot-inspector-section" aria-labelledby="bot-inspector-channels-title">
+            <h3 id="bot-inspector-channels-title">Channels</h3>
+            <ul id="bot-inspector-channels"></ul>
+            <p class="note">Saved configuration, not live status.</p>
+          </section>
+          <section class="bot-inspector-section" aria-labelledby="bot-inspector-activity-title">
+            <h3 id="bot-inspector-activity-title">Recent activity</h3>
+            <p id="bot-inspector-chat-activity" class="note">No assistant replies in this browser tab yet.</p>
+            <p id="bot-inspector-task-status" class="note">No recent tasks for this profile.</p>
+            <ul id="bot-inspector-tasks" hidden></ul>
+            <button type="button" class="quiet" data-panel="tasks">Open Tasks</button>
+          </section>
+        </aside>
       </div>
     </section>
     <section data-view="tasks" hidden aria-label="Profile tasks">
@@ -287,6 +293,43 @@
       <div id="prepared-list" aria-label="Prepared results"></div>
       </div>
     </section>
+    <footer>Lauren runs on this computer. Restart the managed gateway after editing channel settings or credentials.</footer>
+    </main>
+    <dialog id="settings-modal" aria-labelledby="settings-title">
+      <div class="settings-frame">
+        <header class="settings-header">
+          <h2 id="settings-title" tabindex="-1">Settings</h2>
+          <button id="settings-close" type="button" class="icon-button quiet" aria-label="Close settings" title="Close settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="settings-body">
+    <div id="settings-nav">
+      <nav class="settings-tabs" aria-label="Settings categories">
+        <button type="button" data-settings-group="configurations" data-panel="model" aria-controls="settings-configurations">Configurations</button>
+        <button type="button" data-settings-group="operations" data-panel="channels" aria-controls="settings-operations">Operations</button>
+        <button type="button" data-settings-group="appearance" data-panel="appearance" aria-controls="appearance-panel">Appearance</button>
+        <button type="button" data-settings-group="data" data-panel="data-control">Data Control</button>
+        <button type="button" data-settings-group="account" data-panel="account">Account</button>
+      </nav>
+      <nav id="settings-configurations" class="settings-subnav" aria-label="Configurations pages" data-settings-pages="configurations" hidden>
+        <button type="button" data-panel="model">Model</button>
+        <button type="button" data-panel="persona">Persona</button>
+        <button type="button" data-panel="vault">Vault</button>
+        <button type="button" data-panel="memory">Memory &amp; knowledge</button>
+      </nav>
+      <nav id="settings-operations" class="settings-subnav" aria-label="Operations pages" data-settings-pages="operations" hidden>
+        <button type="button" data-panel="channels">Channels</button>
+        <button type="button" data-panel="gateway">Gateway</button>
+        <button type="button" data-panel="webhook">Webhook</button>
+        <button type="button" data-panel="voice">Voice</button>
+        <button type="button" data-panel="advanced">Tools &amp; handoff</button>
+      </nav>
+    </div>
+          <div id="settings-content">
+            <header class="settings-page-heading">
+              <h3 id="settings-page-title"></h3>
+              <p id="settings-page-description"></p>
+            </header>
+            <div id="settings-feedback"></div>
     <section data-view="memory" hidden>
       <div class="surface">
         <h2>Automatic memory</h2>
@@ -642,8 +685,10 @@
         <p id="account-passkey-status" role="status"></p>
       </form>
     </section>
-    <footer>Lauren runs on this computer. Restart the managed gateway after editing channel settings or credentials.</footer>
-    </main>
+          </div>
+        </div>
+      </div>
+    </dialog>
   </div>
 </div>
 </body>

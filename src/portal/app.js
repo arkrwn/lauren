@@ -120,11 +120,11 @@ const settingsGroups = {
   channels:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",
   appearance:"appearance","data-control":"data",account:"account"
 };
-const settingsLabels = {configurations:"Configurations",operations:"Operations",appearance:"Appearance",data:"Data Control",account:"Account"};
+const settingsDialog = $("settings-modal");
+let settingsOpener = null, lastSettingsPage = "model";
 function showSettingsNav(view) {
   const group = settingsGroups[view];
   const nav = $("settings-nav");
-  nav.hidden = !group;
   for (const category of nav.querySelectorAll("[data-settings-group]")) {
     category.setAttribute("aria-pressed",String(category.dataset.settingsGroup === group));
   }
@@ -145,6 +145,7 @@ function routeFromHash() {
   return Object.hasOwn(pages,value) ? value : "overview";
 }
 let selected = "", revision = "", panel = routeFromHash(), providers = {}, timer = null, qrUrl = "", dirty = false;
+let workspacePanel = settingsGroups[panel] ? "overview" : panel;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
@@ -158,8 +159,9 @@ let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, histor
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 let taskView = ["#prepared","#task-drafts"].includes(location.hash) ? "drafts" : "runs", overviewEpoch = 0, lastTaskLaunch = null;
 function status(text, isError = false) {
-  $("status").textContent = text;
-  $("status").classList.toggle("error", isError);
+  const node = $("status");
+  node.textContent = text;
+  node.classList.toggle("error", isError);
 }
 async function api(route, body = {}, signal) {
   const response = await fetch("/api/" + route, {
@@ -226,14 +228,19 @@ function stopPreview() {
   $("qr").hidden = true;
 }
 function showPanel(view) {
+  const settingsGroup = settingsGroups[view];
+  const previousWorkspace = workspacePanel;
+  const previousPanel = panel;
   if (view !== "channels") stopPreview();
   panel = view;
-  document.body.dataset.workspaceView = view;
-  if (view !== "chat") {
+  if (!settingsGroup) workspacePanel = view;
+  document.body.dataset.workspaceView = workspacePanel;
+  if (workspacePanel !== "chat" && !settingsGroup && previousWorkspace !== workspacePanel) {
     closeSlashPicker();
     window.laurenVoice?.stop();
     $("chat-options").open = false;
     if (!wideChat.matches) setChatSidebar(false);
+    if (!inlineBotInspector.matches) setBotInspector(false);
     handoffEpoch++;
   }
   if (view !== "data-control") {
@@ -253,18 +260,36 @@ function showPanel(view) {
     $("chat-access-status").textContent = "";
     $("credential-rows").replaceChildren();
   }
-  const [group,title,description] = pages[view];
-  const settingsGroup = settingsGroups[view];
-  showSettingsNav(view);
-  $("page-group").textContent = settingsGroup && settingsGroup !== "appearance" ? "Settings · " + settingsLabels[settingsGroup] : group;
-  $("page-title").textContent = title;
-  $("page-description").textContent = description;
-  $("page-help").open = false;
-  $("breadcrumb").textContent = settingsGroup ? "Settings / " + title : title;
-  document.title = title + " · Lauren";
-  for (const block of document.querySelectorAll("[data-view]")) block.hidden = block.dataset.view !== view;
+  const [,title,description] = pages[view];
+  const [workspaceGroup,workspaceTitle,workspaceDescription] = pages[workspacePanel];
+  if (settingsGroup) {
+    lastSettingsPage = view;
+    showSettingsNav(view);
+    $("settings-page-title").textContent = title;
+    $("settings-page-description").textContent = description;
+    if (view !== previousPanel) status("");
+    if (!settingsDialog.open) {
+      status("");
+      $("settings-feedback").append($("status"));
+      settingsDialog.showModal();
+      $("settings-title").focus({preventScroll:true});
+    }
+  } else if (settingsDialog.open) {
+    status("");
+    document.querySelector("#main > .page-heading").after($("status"));
+    settingsDialog.close();
+  }
+  $("page-group").textContent = workspaceGroup;
+  $("page-title").textContent = workspaceTitle;
+  $("page-description").textContent = workspaceDescription;
+  if (!settingsGroup) $("page-help").open = false;
+  $("breadcrumb").textContent = workspaceTitle;
+  document.title = (settingsGroup ? title + " · Settings" : workspaceTitle) + " · Lauren";
+  for (const block of document.querySelectorAll("[data-view]")) {
+    block.hidden = block.dataset.view !== (settingsDialog.contains(block) ? view : workspacePanel);
+  }
   for (const button of $("sections").querySelectorAll("button[data-panel]")) {
-    const current = settingsGroup ? button.dataset.panel === "settings" : button.dataset.panel === view;
+    const current = settingsGroup ? button.dataset.panel === "settings" : button.dataset.panel === workspacePanel;
     if (current) button.setAttribute("aria-current","page");
     else button.removeAttribute("aria-current");
   }
@@ -294,6 +319,8 @@ function showPanel(view) {
   } else clearAccountSecrets();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "chat" && selected) {
+    renderBotInspector();
+    if (!$("chat-inspector").hidden) void refreshBotInspectorTasks();
     if (!$("activity-panel").hidden) refreshHandoffs();
     else {
       const transcript = $("chat-transcript");
@@ -615,18 +642,46 @@ function action(form, handler) {
     finally { button.disabled = false; }
   });
 }
-function navigate(view, updateUrl = true, preserveFocus = false) {
-  if (view === "settings") view = settingsGroups[panel] ? panel : "model";
-  if (view === "tasks" && updateUrl) taskView = "runs";
+function navigate(view, updateUrl = true, preserveFocus = false, opener = null) {
+  if (view === "settings") view = lastSettingsPage;
+  if (view === "tasks" && updateUrl && !settingsDialog.open) taskView = "runs";
   if (!selected || !Object.hasOwn(pages,view)) return;
-  if (updateUrl && (view !== panel || (view === "tasks" && location.hash !== "#tasks"))) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
-  if (view === "chat") status("");
+  const openingSettings = Boolean(settingsGroups[view]) && !settingsDialog.open;
+  const closingSettings = settingsDialog.open && !settingsGroups[view];
+  if (openingSettings) settingsOpener = opener;
+  if (updateUrl && (view !== panel || (view === "tasks" && location.hash !== "#tasks"))) {
+    const hash = view === "overview" ? "/" : "#" + view;
+    if (settingsDialog.open) history.replaceState(settingsGroups[view] ? history.state : null,"",hash);
+    else history.pushState(openingSettings ? {laurenSettingsFrom:location.href} : null,"",hash);
+  }
+  if (view === "chat" && !closingSettings) status("");
   showPanel(view);
   scheduleTelegram(telegramFlow);
-  if (!preserveFocus) $("main").focus({preventScroll:true});
-  window.scrollTo(0,0);
+  if (settingsGroups[view]) {
+    $("settings-content").scrollTop = 0;
+  } else if (closingSettings && preserveFocus) {
+    const focus = settingsOpener && profilePicker.contains(settingsOpener) && !profilePicker.open
+      ? $("active-profile") : settingsOpener;
+    focus?.focus({preventScroll:true});
+    if (!focus || document.activeElement !== focus) {
+      $("sections").querySelector('[data-panel="settings"]').focus({preventScroll:true});
+    }
+  } else if (!preserveFocus) {
+    $("main").focus({preventScroll:true});
+    window.scrollTo(0,0);
+  }
+  if (closingSettings) settingsOpener = null;
   closeProfiles();
 }
+function closeSettings() {
+  if (history.state?.laurenSettingsFrom && routeFromHash() === panel) history.back();
+  else navigate(workspacePanel, true, true);
+}
+$("settings-close").onclick = closeSettings;
+settingsDialog.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeSettings();
+});
 const profilePicker = $("profile-picker");
 function closeProfiles(restoreFocus = false) {
   if (!profilePicker.open) return;
@@ -652,7 +707,7 @@ document.addEventListener("click", event => {
   const target = event.target.closest("[data-panel]");
   if (!target || !selected) return;
   event.preventDefault();
-  navigate(target.dataset.panel, true, Boolean(target.closest("#settings-nav")));
+  navigate(target.dataset.panel, true, Boolean(target.closest("#settings-nav")), target);
 });
 document.querySelector(".skip-link").onclick = event => {
   event.preventDefault();
@@ -660,7 +715,7 @@ document.querySelector(".skip-link").onclick = event => {
 };
 window.addEventListener("popstate", () => {
   taskView = location.hash === "#prepared" || location.hash === "#task-drafts" ? "drafts" : "runs";
-  navigate(routeFromHash(),false);
+  navigate(routeFromHash(), false, settingsDialog.open && routeFromHash() === workspacePanel);
 });
 function showPlatform(name) {
   platform = name;
@@ -696,7 +751,7 @@ profile.addEventListener("input", event => {
 });
 action(profile, async () => {
   if (!profile.elements.model.value.trim()) {
-    showPanel("model");
+    navigate("model");
     profile.elements.model.focus();
     throw Error("Enter a model ID.");
   }
@@ -1519,6 +1574,7 @@ function refreshChatUnlock() {
   const blocked = providerUnlockMode === "manual" && !unlocked;
   $("chat-provider-access").hidden = !blocked && !currentThread(selected).accessFailed;
   $("chat-lock").hidden = !unlocked;
+  renderBotInspectorChatActivity();
 }
 $("chat-lock").onclick = () => {
   if (botChat(selected).threads.some(chat => chat.pending)) return;
@@ -1540,6 +1596,7 @@ function renderChat() {
   const lines = $("chat-lines");
   const button = $("chat-send");
   renderConversations(session,thread);
+  fitChatComposer();
   lines.replaceChildren();
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
   for (const [index,[prompt,reply]] of thread.turns.entries()) {
@@ -1713,6 +1770,23 @@ const slashCommands = [
 ];
 let slashIndex = 0, slashMatches = [];
 const chatPrompt = $("chat-form").elements.prompt;
+// Use native textarea sizing where available, with a scroll-height fallback.
+const nativeComposerSizing = CSS.supports("field-sizing","content");
+function fitChatComposer() {
+  if (nativeComposerSizing || !chatPrompt.clientWidth) return;
+  chatPrompt.style.height = "auto";
+  chatPrompt.style.height = chatPrompt.scrollHeight + "px";
+}
+if (!nativeComposerSizing) {
+  let composerWidth = 0;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === composerWidth) return;
+    composerWidth = entry.contentRect.width;
+    fitChatComposer();
+  }).observe(chatPrompt);
+  document.fonts?.ready.then(fitChatComposer);
+}
+
 function closeSlashPicker() {
   $("slash-picker").hidden = true;
   chatPrompt.setAttribute("aria-expanded","false");
@@ -1747,12 +1821,14 @@ function markSlash() {
 function selectSlash(i) {
   if (!slashMatches[i]) return;
   chatPrompt.value = slashMatches[i][0];
+  fitChatComposer();
   currentThread(selected).draft = chatPrompt.value;
   saveHistory(selected);
   closeSlashPicker();
   chatPrompt.focus({preventScroll:true});
 }
 chatPrompt.oninput = () => {
+  fitChatComposer();
   if (!selected) return;
   currentThread(selected).draft = chatPrompt.value;
   clearTimeout(historyTimer);
@@ -1794,6 +1870,7 @@ $("chat-form").onsubmit = async event => {
   if (!prompt) return;
   if (prompt.startsWith("/")) {
     form.elements.prompt.value = thread.draft = "";
+    fitChatComposer();
     saveHistory(name);
     handleCommand(prompt,name);
     return;
@@ -2571,7 +2648,7 @@ async function signOut() {
 }
 $("owner-logout").onclick = signOut;
 $("account-signout").onclick = signOut;
-for (const copy of document.querySelectorAll("[data-setting-help],#settings-nav ~ [data-view] .section-intro>p:not([id])")) {
+for (const copy of document.querySelectorAll("[data-setting-help],#settings-content [data-view] .section-intro>p:not([id])")) {
   if (copy.closest('[data-view="chat"],[data-view="overview"],[data-view="tasks"]') || !copy.textContent.trim()) continue;
   const button = document.createElement("button");
   button.type = "button";
@@ -2597,6 +2674,226 @@ document.addEventListener("click", event=>{
 document.addEventListener("keydown", event=>{
   if (event.key === "Escape") document.querySelectorAll(".info-tip.is-open").forEach(tip=>tip.classList.remove("is-open"));
 });
+// Bot inspector keeps avatars on this browser, never in the portal API.
+const inlineBotInspector = window.matchMedia("(min-width: 1100px)");
+const defaultBotInspector = window.matchMedia("(min-width: 1180px)");
+const botInspector = $("chat-inspector");
+const botInspectorToggle = $("chat-inspector-toggle");
+let inspectorPhotoKey = "", inspectorPhotoUrl = "", inspectorPhotoChange = 0, inspectorTaskEpoch = 0;
+const inspectorChannels = {telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"};
+const inspectorTaskStates = {running:"Running",scheduled:"Scheduled",complete:"Complete",failed:"Failed",stopped:"Stopped",canceled:"Canceled",cancelled:"Cancelled"};
+function setBotInspector(open, focus = false) {
+  if (open) {
+    $("chat-options").open = false;
+    if (!wideChat.matches) setChatSidebar(false);
+  }
+  botInspector.hidden = !open;
+  botInspector.parentElement.classList.toggle("bot-inspector-open",open);
+  botInspectorToggle.setAttribute("aria-expanded",String(open));
+  if (open && selected) {
+    renderBotInspector();
+    void refreshBotInspectorTasks();
+  } else ++inspectorTaskEpoch;
+  if (focus) (open ? $("bot-inspector-close") : botInspectorToggle).focus({preventScroll:true});
+}
+setBotInspector(defaultBotInspector.matches);
+defaultBotInspector.addEventListener("change", event => {
+  setBotInspector(event.matches, !event.matches && botInspector.contains(document.activeElement));
+});
+botInspectorToggle.onclick = () => setBotInspector(botInspector.hidden,true);
+$("bot-inspector-close").onclick = () => setBotInspector(false,true);
+botInspector.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  setBotInspector(false,true);
+});
+$("chat-sidebar-toggle").addEventListener("click", () => {
+  if (!wideChat.matches && !$("chat-sidebar").hidden && !botInspector.hidden) setBotInspector(false);
+});
+function photoKey() {
+  return selected && historyScope ? "laurenBotAvatarV1:" + JSON.stringify([historyScope,selected]) : "";
+}
+function reportInspectorPhoto(message) {
+  const node = $("bot-inspector-photo-status");
+  node.textContent = message;
+  node.hidden = !message;
+}
+function inspectorPhotoDimensions(buffer, mime) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+  if (mime === "image/png") {
+    if (bytes.length < 33 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+        view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return null;
+    return [view.getUint32(16),view.getUint32(20)];
+  }
+  if (mime !== "image/jpeg" || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  const frames = new Set([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf]);
+  for (let i = 2; i < bytes.length;) {
+    if (bytes[i++] !== 0xff) return null;
+    while (bytes[i] === 0xff) i++;
+    const marker = bytes[i++];
+    if (marker === 0xda || marker === 0xd9 || i + 2 > bytes.length) break;
+    const length = view.getUint16(i);
+    if (length < 2 || i + length > bytes.length) return null;
+    if (frames.has(marker)) return length >= 8 ? [view.getUint16(i+5),view.getUint16(i+3)] : null;
+    i += length;
+  }
+  return null;
+}
+function drawBotInspectorPhoto(key) {
+  inspectorPhotoKey = key;
+  const image = $("bot-inspector-photo");
+  if (inspectorPhotoUrl) URL.revokeObjectURL(inspectorPhotoUrl);
+  inspectorPhotoUrl = "";
+  image.hidden = true;
+  image.removeAttribute("src");
+  $("bot-inspector-initial").hidden = false;
+  $("bot-inspector-photo-remove").hidden = true;
+  if (!key) return;
+  try {
+    const encoded = localStorage.getItem(key);
+    if (!encoded || encoded.length > 120000) return;
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    const dimensions = inspectorPhotoDimensions(bytes.buffer,"image/png");
+    if (!dimensions || dimensions.some(size => size !== 128)) return;
+    inspectorPhotoUrl = URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+    image.src = inspectorPhotoUrl;
+    image.hidden = false;
+    $("bot-inspector-initial").hidden = true;
+    $("bot-inspector-photo-remove").hidden = false;
+  } catch { /* Unavailable storage or invalid saved photo uses the initial. */ }
+}
+$("bot-inspector-photo").onerror = () => {
+  $("bot-inspector-photo").hidden = true;
+  $("bot-inspector-initial").hidden = false;
+};
+$("bot-inspector-photo-change").onclick = () => $("bot-inspector-file").click();
+$("bot-inspector-file").onchange = async event => {
+  const file = event.currentTarget.files[0], key = photoKey(), request = ++inspectorPhotoChange;
+  event.currentTarget.value = "";
+  if (!file || !key) return;
+  const isCurrent = () => request === inspectorPhotoChange && photoKey() === key;
+  try {
+    if (!["image/png","image/jpeg"].includes(file.type) || !file.size || file.size > 3 * 1024 * 1024)
+      throw Error("Choose a PNG or JPEG under 3 MB.");
+    const buffer = await file.arrayBuffer();
+    const dimensions = inspectorPhotoDimensions(buffer,file.type);
+    if (!dimensions || dimensions.some(size => size < 1 || size > 4096) || dimensions[0] * dimensions[1] > 8_000_000)
+      throw Error("This photo is invalid or too large. Choose a smaller PNG or JPEG.");
+    if (!isCurrent()) return;
+    if (typeof createImageBitmap !== "function") throw Error("This browser cannot prepare the photo.");
+    let bitmap;
+    try { bitmap = await createImageBitmap(new Blob([buffer],{type:file.type})); }
+    catch { throw Error("This photo could not be read. Try another PNG or JPEG."); }
+    let png;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 128;
+      const size = Math.min(bitmap.width,bitmap.height);
+      canvas.getContext("2d").drawImage(bitmap,(bitmap.width-size)/2,(bitmap.height-size)/2,size,size,0,0,128,128);
+      png = canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
+    } finally { bitmap.close(); }
+    if (!isCurrent()) return;
+    try { localStorage.setItem(key,png); }
+    catch { throw Error("This browser could not save the photo."); }
+    drawBotInspectorPhoto(key);
+    reportInspectorPhoto("Photo saved in this browser.");
+  } catch (error) {
+    if (isCurrent()) reportInspectorPhoto(error.message);
+  }
+};
+$("bot-inspector-photo-remove").onclick = () => {
+  const key = photoKey();
+  if (!key) return;
+  ++inspectorPhotoChange;
+  try { localStorage.removeItem(key); }
+  catch { reportInspectorPhoto("This browser could not remove the photo."); return; }
+  drawBotInspectorPhoto(key);
+  reportInspectorPhoto("Photo removed.");
+  $("bot-inspector-photo-change").focus({preventScroll:true});
+};
+window.addEventListener("storage", event => {
+  if (event.key && event.key === photoKey()) drawBotInspectorPhoto(event.key);
+});
+function renderBotInspector() {
+  if (!selected || botInspector.hidden) return;
+  if (inspectorPhotoKey !== photoKey()) {
+    ++inspectorPhotoChange;
+    reportInspectorPhoto("");
+    drawBotInspectorPhoto(photoKey());
+  }
+  $("bot-inspector-name").textContent = selected;
+  $("bot-inspector-initial").textContent = selected[0]?.toUpperCase() || "L";
+  const channels = $("bot-inspector-channels"), bot = botProfiles.find(item => item.name === selected);
+  if (!channels.contains(document.activeElement)) {
+    channels.replaceChildren();
+    for (const [id,label] of Object.entries(inspectorChannels)) {
+      const row = document.createElement("li"), button = document.createElement("button"), status = document.createElement("span");
+      button.type = "button";
+      button.className = "quiet";
+      button.textContent = label;
+      button.setAttribute("aria-label","Set up " + label);
+      status.textContent = bot ? (bot[id] ? "Configured" : "Not configured") : "Unavailable";
+      button.onclick = () => { showPlatform(id); navigate("channels",true,false,button); };
+      row.append(button,status);
+      channels.append(row);
+    }
+  }
+  renderBotInspectorChatActivity();
+}
+function renderBotInspectorChatActivity() {
+  if (!selected || botInspector.hidden) return;
+  const session = botChat(selected);
+  const count = session.threads.reduce((sum,thread) => sum + thread.turns.filter(turn => turn[1].trim()).length,0);
+  const pending = session.threads.some(thread => thread.pending);
+  const bot = botProfiles.find(item => item.name === selected);
+  $("bot-inspector-ready").textContent = pending ? "Reply in progress"
+    : !bot?.model || providerKeyMissing ? "Model setup needed"
+    : (providerUnlockMode === "manual" && !chatUnlocks.has(selected)) || currentThread(selected).accessFailed
+      ? "Provider access needed" : "Model configured";
+  $("bot-inspector-chat-activity").textContent = (count ? count + (count === 1 ? " assistant reply" : " assistant replies") + " in this tab."
+    : "No assistant replies in this browser tab yet.") + (pending ? " Waiting for a reply." : "");
+}
+async function refreshBotInspectorTasks() {
+  if (!selected || botInspector.hidden) return;
+  const name = selected, epoch = ++inspectorTaskEpoch;
+  const current = () => selected === name && !botInspector.hidden && epoch === inspectorTaskEpoch;
+  const list = $("bot-inspector-tasks"), status = $("bot-inspector-task-status");
+  list.hidden = true;
+  list.replaceChildren();
+  status.textContent = "Checking recent tasks…";
+  try {
+    const {jobs} = await api("chat/jobs",{name});
+    if (!current()) return;
+    const latest = jobs.filter(job => Number.isSafeInteger(job.id) && Object.hasOwn(inspectorTaskStates,job.state))
+      .sort((a,b) => b.id-a.id).slice(0,3);
+    for (const job of latest) {
+      const item = document.createElement("li");
+      const title = document.createElement("strong"), meta = document.createElement("span");
+      const firstLine = typeof job.task === "string" ? job.task.split(/[\r\n]+/).find(line => line.trim())?.trim() : "";
+      const titleChars = Array.from(firstLine || "");
+      title.textContent = titleChars.length ? titleChars.slice(0,96).join("") + (titleChars.length > 96 ? "…" : "")
+        : (job.mode === "consult" ? "Consult " : "Task ") + "#" + job.id;
+      meta.textContent = inspectorTaskStates[job.state];
+      item.append(title,meta);
+      if (Number.isSafeInteger(job.run_at) && job.run_at > 0) {
+        const date = new Date(job.run_at * 1000);
+        if (Number.isFinite(date.getTime())) {
+          const time = document.createElement("time");
+          time.dateTime = date.toISOString();
+          time.textContent = "Scheduled for " + date.toLocaleString();
+          meta.append(" · ",time);
+        }
+      }
+      list.append(item);
+    }
+    list.hidden = !latest.length;
+    status.textContent = latest.length ? "" : "No recent tasks for this profile.";
+  } catch {
+    if (current()) status.textContent = "Task activity unavailable.";
+  }
+}
+
 if (ownerAccounts) ownerEntry().catch(error=>{
   $("owner-entry").hidden = false;
   $("owner-form").hidden = true;
