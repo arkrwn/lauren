@@ -45,10 +45,26 @@ To enable the distributed flow, the separate callback must stage the code
 briefly without exchanging it and return only an opaque handoff to the existing
 Access-protected portal. The authenticated portal must consume the state before
 exchange; only a subsequently confirmed workspace can be stored in Vault.
-The separate Events receiver must verify Slack signatures, reject stale and
-duplicate deliveries, and dispatch only for the exact app/workspace and owner-
-approved rooms and people. Keep Slack Connect and enterprise installs off
-until explicitly supported. Never invite the bot into a channel automatically.
+The dormant Events foundation checks the five-minute signed timestamp and a
+64 KiB limit before parsing the original body. It records only delivery IDs
+and timestamps in a private SQLite ledger (48-hour retention, bounded size).
+A retry is recognized after restart. Only a single bot installation matching
+the exact app, workspace, and bot user can record a receipt. It rejects
+enterprise authorization, shared channels, missing shared-channel evidence,
+and conflicting workspace IDs. Only human mentions and one-to-one DM events
+are recognized; **no payload is stored or forwarded, and a receipt grants no
+channel, user, tool, or model access**. Slack's URL verification challenge and
+other callbacks are not enabled by this foundation.
+
+A future separate HTTP adapter needs bounded reads and concurrency, signed
+URL verification, and an atomic inbox if it will dispatch events. It must
+independently apply owner-approved channel and user rules. Do not use the
+owner portal as the receiver or invite the bot to channels automatically.
+Live compatibility still requires validation against a dedicated Slack
+workspace before enabling distribution.
+
+See [Slack request verification](https://docs.slack.dev/authentication/verifying-requests-from-slack/)
+and [Events API envelopes](https://docs.slack.dev/apis/events-api/).
 
 References: [Viktor's Slack install](https://viktor.com/docs/add-viktor-to-slack),
 [Slack distribution](https://docs.slack.dev/app-management/distribution/),
