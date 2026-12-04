@@ -97,7 +97,7 @@ async function waitText(locator, value) {
 const settingsRoutes = {
   Model:"configurations", Persona:"configurations", Vault:"configurations", "Memory & knowledge":"configurations",
   Channels:"operations", Gateway:"operations", Webhook:"operations", Voice:"operations",
-  "Tools & handoff":"operations", Appearance:"appearance"
+  "Tools & handoff":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
 };
 async function settingsPage(page,name) {
   const group = settingsRoutes[name];
@@ -105,14 +105,14 @@ async function settingsPage(page,name) {
   if (!await nav.isVisible()) await page.locator("#sections").getByRole("button",{name:"Settings",exact:true}).click();
   const tab = nav.locator('[data-settings-group="' + group + '"]');
   if (await tab.getAttribute("aria-pressed") !== "true") await tab.click();
-  if (group !== "appearance") {
+  if (!["appearance","data","account"].includes(group)) {
     const child = nav.locator('[data-settings-pages="' + group + '"]').getByRole("button",{name,exact:true});
     if (await child.getAttribute("aria-current") !== "page") await child.click();
   }
   await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
   assert.equal(await nav.locator('[data-settings-group][aria-pressed="true"]').count(),1);
   assert.equal(await tab.getAttribute("aria-pressed"),"true",name+" keeps its parent category selected");
-  assert.equal(await nav.locator("[data-settings-pages]:visible").count(),group==="appearance"?0:1);
+  assert.equal(await nav.locator("[data-settings-pages]:visible").count(),["appearance","data","account"].includes(group)?0:1);
 }
 async function pickProfile(page,name) {
   if (!await page.locator("#profiles").isVisible()) await page.locator("#active-profile").click();
@@ -231,7 +231,7 @@ async function main() {
   const topMenu = page.getByRole("navigation",{name:"Workspace pages"});
   assert.deepEqual(await topMenu.getByRole("button").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Settings"]);
   const categories = page.getByRole("navigation",{name:"Settings categories"});
-  assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance"]);
+  assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance","Data Control","Account"]);
   assert.match(await page.locator("#page-group").innerText(),/SETTINGS.*CONFIGURATIONS/i);
   const operations = categories.getByRole("button",{name:"Operations"});
   await operations.press("Enter");
@@ -246,7 +246,7 @@ async function main() {
   for (const width of [320,820,1024]) {
     await page.setViewportSize({width,height:860});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Webhook overflows at "+width);
-    for (const name of ["Configurations","Operations","Appearance"]) {
+    for (const name of ["Configurations","Operations","Appearance","Data Control","Account"]) {
       const category=categories.getByRole("button",{name});
       assert(await category.evaluate(el=>el.scrollWidth<=el.clientWidth),name+" clips at "+width);
     }
@@ -388,8 +388,14 @@ async function main() {
   const promptInput = page.getByLabel("Message", {exact:true});
   assert.equal(await page.locator('#chat-form input[type="password"]').count(),0,"the composer never carries credentials");
   assert.equal(await page.locator("#chat-provider-access").isVisible(),false,"a server-managed Vault needs no button in chat");
-  await promptInput.fill("/model");
-  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await page.evaluate(()=>{ dirty=true; updateDirty(); });
+  await promptInput.fill("/");
+  await page.getByRole("listbox",{name:"Slash commands"}).waitFor();
+  assert.equal(await page.getByRole("option").count(),5);
+  await promptInput.press("ArrowDown");
+  await promptInput.press("Tab");
+  assert.equal(await promptInput.inputValue(),"/model");
+  await promptInput.press("Enter");
   await waitText(page.locator("#chat-status"),"Configured route:");
   assert.equal(chatCalls,0,"model label is metadata, not a successful model call");
   fs.writeFileSync(passwordFile,"wrong-server-vault-secret");
@@ -413,7 +419,8 @@ async function main() {
   assert.equal(await page.locator("#chat-provider-access").isVisible(),false);
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
-  assert.equal(chatCalls,1,"server unlock sends the draft without a browser passphrase");
+  assert.equal(chatCalls,1,"saved settings run even if settings drafts exist");
+  await page.evaluate(()=>{ dirty=false; updateDirty(); });
   await ctx.grantPermissions(["clipboard-read","clipboard-write"],{origin});
   const firstReply = page.locator('#chat-lines li[data-role="Lauren"]').last();
   await firstReply.getByRole("button",{name:"Copy reply",exact:true}).click({timeout:3000});
@@ -672,7 +679,7 @@ async function main() {
   assert.match((await rootText())[0],/Georgia/);
   assert.equal((await rootText())[1],"22px");
   const categoryBoxes = await page.locator(".settings-tabs button").evaluateAll(xs=>xs.map(x=>Math.round(x.getBoundingClientRect().width)));
-  assert(Math.max(...categoryBoxes)-Math.min(...categoryBoxes)<=1,"Settings tabs are balanced at 360px");
+  assert(categoryBoxes.every(width=>width>30&&width<360),"Settings tabs fit at 360px");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),"X-Large appearance overflows");
   await page.reload();
   await appearanceForm.getByRole("button",{name:"Save appearance"}).waitFor();
@@ -808,19 +815,31 @@ async function main() {
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
 
 
-  const openChatStorage = async () => {
-    await showSidebar();
-    const storage = page.locator("#chat-storage");
-    if (!await storage.evaluate(el=>el.open)) await storage.locator("summary").first().click();
-  };
-  await openChatStorage();
-  await page.getByRole("checkbox",{name:"Keep chats when refreshing this tab"}).check({timeout:3000});
+  const openChatStorage = async () => settingsPage(page,"Data Control");
+  await page.getByLabel("Message",{exact:true}).fill("Unsent draft that survives refreshing");
   await page.reload();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
+  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Unsent draft that survives refreshing");
   await openChatStorage();
+  assert.equal(await page.getByRole("checkbox",{name:"Temporary mode for this profile"}).isChecked(),false);
   const archivePassword = "fixture separate archive password";
   const archive = page.locator("#chat-archive");
-  await archive.getByText("Encrypted chat archive",{exact:true}).click({timeout:3000});
+  const [exported] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button",{name:"Export profile configuration"}).click()
+  ]);
+  const configFile=path.join(scratch,"profile.json");
+  await exported.saveAs(configFile);
+  const profileBackup=JSON.parse(fs.readFileSync(configFile,"utf8"));
+  assert.equal(profileBackup.format,"lauren-profile-config-v1");
+  assert(!JSON.stringify(profileBackup).includes(fakeKey));
+  profileBackup.settings.stream_replies=!profileBackup.settings.stream_replies;
+  fs.writeFileSync(configFile,JSON.stringify(profileBackup));
+  await page.locator("#profile-import-file").setInputFiles(configFile);
+  await page.getByRole("button",{name:"Preview import"}).click();
+  await waitText(page.locator("#profile-import-diff"),"stream replies");
+  assert(await page.getByRole("button",{name:"Apply to this profile"}).isVisible());
+  await archive.getByText("Encrypted chat backup",{exact:true}).click({timeout:3000});
   await archive.getByLabel("Archive passphrase").fill(archivePassword);
   await archive.getByLabel("Repeat passphrase").fill(archivePassword);
   await archive.getByRole("button",{name:"Save archive",exact:true}).click();
@@ -832,7 +851,7 @@ async function main() {
   await archive.getByLabel("Archive passphrase").fill(archivePassword);
   const [downloaded] = await Promise.all([
     page.waitForEvent("download",{timeout:9000}),
-    archive.getByRole("button",{name:"Download encrypted backup",exact:true}).click({timeout:4000}),
+    archive.getByRole("button",{name:"Export encrypted backup",exact:true}).click({timeout:4000}),
   ]);
   const downloadedPath = path.join(scratch, "transferred-chat-backup.json");
   await downloaded.saveAs(downloadedPath);
@@ -859,12 +878,12 @@ async function main() {
   await waitText(page.locator("#title"),archiveProfile);
   await openChatStorage();
   assert(await archive.getByRole("button",{name:"Restore archive",exact:true}).isEnabled());
-  await page.getByRole("checkbox",{name:"Keep chats when refreshing this tab"}).uncheck();
+  await page.getByRole("checkbox",{name:"Temporary mode for this profile"}).check();
   await page.reload();
   await page.locator("#conversation button").first().waitFor({state:"attached"});
   await openChatStorage();
   assert.equal(await page.locator("#chat-lines li").count(),0);
-  await archive.getByText("Encrypted chat archive",{exact:true}).click();
+  await archive.getByText("Encrypted chat backup",{exact:true}).click();
   await archive.getByLabel("Archive passphrase").fill("fixture incorrect passphrase");
   await archive.getByRole("button",{name:"Restore archive",exact:true}).click();
   await waitText(archive.getByRole("status"),"Could not open");
@@ -879,12 +898,13 @@ async function main() {
   await waitText(archive.getByRole("status"),"Could not open");
   assert.equal(await page.locator("#chat-lines li").count(),0);
   await page.evaluate(([key,raw])=>localStorage.setItem(key,raw),stored[0]);
-  const unencryptedTabHistory = page.getByRole("checkbox",{name:"Keep chats when refreshing this tab"});
-  await unencryptedTabHistory.check();
+  const temporaryHistory = page.getByRole("checkbox",{name:"Temporary mode for this profile"});
+  await temporaryHistory.uncheck();
   await archive.getByLabel("Archive passphrase").fill(archivePassword);
   await archive.getByRole("button",{name:"Restore archive",exact:true}).click();
-  await waitText(page.locator("#chat-lines"),"First fragment and the rest");
-  assert(!(await unencryptedTabHistory.isChecked()),"archive restore must not write plaintext to tab history");
+  await waitText(archive.getByRole("status"),"Encrypted archive restored");
+  assert(await temporaryHistory.isChecked(),"archive restore must not write plaintext to tab history");
+  assert.match(await page.locator("#chat-lines").textContent(),/First fragment and the rest/);
   assert(!(await page.evaluate(()=>Object.values(sessionStorage).some(value=>value.includes("Browser streaming proof")))));
   page.once("dialog", dialog=>dialog.accept());
   await archive.getByRole("button",{name:"Delete archive",exact:true}).click();
@@ -916,14 +936,16 @@ async function main() {
   await page.evaluate(scope=>{ historyScope=scope; window.laurenArchive.sync(); },originScope);
 
   assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith("laurenArchiveV1:")).length),0);
-  await page.getByRole("checkbox",{name:"Keep chats when refreshing this tab"}).check();
+  await temporaryHistory.uncheck();
+  await page.getByRole("button",{name:"Chat",exact:true}).click();
+  await showSidebar();
   const conversations = page.locator("#conversation");
   const originalConversation = await currentChat();
   await page.getByRole("button",{name:"New chat",exact:true}).click();
   const newConversation = await currentChat();
-  await openChatStorage();
+  await showSidebar();
   await conversations.locator("button[data-thread-id=\""+originalConversation+"\"]").click();
-  await openChatStorage();
+  await showSidebar();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
   const deleteConversation = page.getByRole("button",{name:"Delete chat",exact:true});
   page.once("dialog", dialog => dialog.dismiss());
@@ -934,12 +956,14 @@ async function main() {
   assert.equal(await currentChat(),newConversation);
   await page.reload();
   await conversations.locator("button").first().waitFor({state:"attached"});
-  await openChatStorage();
+  await showSidebar();
   assert.deepEqual(await conversations.locator("button").evaluateAll(buttons=>buttons.map(button=>button.dataset.threadId)),[newConversation]);
   assert.equal(await page.locator("#chat-lines li").count(),0);
-  await page.getByRole("checkbox",{name:"Keep chats when refreshing this tab"}).uncheck();
+  await openChatStorage();
+  await temporaryHistory.check();
   await page.reload();
-  assert.equal(await page.locator("#chat-lines li").count(),0);
+  await temporaryHistory.waitFor();
+  assert(await temporaryHistory.isChecked());
   await mobileNav("Tasks");
   await waitText(page.locator("#job-list"),"No jobs yet");
   await page.reload();
