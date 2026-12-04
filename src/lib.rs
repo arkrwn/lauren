@@ -47,6 +47,7 @@ mod tests {
 pub mod builtin_tools;
 pub mod config;
 pub mod provider;
+pub mod slack_oauth;
 
 pub fn slack_ingress(event: &serde_json::Value) -> Option<(&str, &str, &str, &str)> {
     let is_mention = event["type"] == "app_mention";
