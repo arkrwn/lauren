@@ -31,7 +31,7 @@ and tests exchange, isolation and cancellation without live credentials.
 
 ## Signed webhook
 
-In the portal, choose a profile and go to **Settings → Connections → Webhook**.
+In the portal, choose a profile and go to **Settings → Operations → Webhook**.
 You can generate a signing key, save a port, and start or stop that profile's
 loopback listener. The portal shows only whether the key is ready and its
 server-side file path. It never returns the key, starts the process at login,

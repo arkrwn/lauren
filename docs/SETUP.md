@@ -143,9 +143,9 @@ symlink or a shared/writable credential directory.
 
 ## Settings and appearance
 
-Open **Settings** from the sidebar. **Profile** contains the model, persona,
-and vault; **Connections** contains messaging channels, Gateway, Voice,
-and Webhook; **Data & tools** contains memory, knowledge, and tool settings.
+Open **Settings** from the sidebar. **Configurations** contains Model, Persona,
+Vault, and Memory & knowledge. **Operations** contains Channels, Apps,
+Gateway, Webhook, Voice, and Tools & handoff.
 Older direct links to individual pages still work.
 
 Under **Appearance**, choose a theme and font, or type the name of an

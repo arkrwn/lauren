@@ -7,7 +7,6 @@ function applyTheme(mode) {
   document.documentElement.dataset.theme = light ? "light" : "dark";
   themeToggle.setAttribute("aria-pressed",String(light));
   themeToggle.setAttribute("aria-label",light ? "Switch to dark mode" : "Switch to light mode");
-  themeToggle.querySelector(".theme-symbol").textContent = light ? "☾" : "☀";
   themeToggle.querySelector(".theme-label").textContent = light ? "Dark mode" : "Light mode";
   $("appearance-theme").value = light ? "light" : "dark";
 }
@@ -103,24 +102,24 @@ const pages = {
   chat:["Workspace","Chat","Talk to your selected profile locally."],
   tasks:["Workspace","Tasks","Run a worker, consult another bot, or check the results for this profile."],
   prepared:["Workspace","Prepared","Review the drafts generated for this profile."],
-  memory:["Workspace","Memory & knowledge","Manage the local references this profile can use in chat."],
-  model:["Configuration","Model","Choose a provider, a primary model, and optional fallbacks."],
-  persona:["Configuration","Persona","Control the identity and behavior files for this profile."],
-  vault:["Configuration","Vault","Save encrypted provider and messaging credentials."],
-  apps:["Operations","Apps","See which messaging, speech, and tools this profile is configured to use."],
-  channels:["Operations","Channels","Configure the platforms and people that may reach this profile."],
-  voice:["Operations","Voice","Connect a speech service for optional Live Mode."],
-  webhook:["Configuration","Webhook","Manage signed agent messages for this profile."],
-  gateway:["Operations","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
-  advanced:["Operations","Tools & handoff","See configured tools and control which profiles may receive handoffs."],
+  memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
+  model:["Settings","Model","Choose a provider, a primary model, and optional fallbacks."],
+  persona:["Settings","Persona","Control the identity and behavior files for this profile."],
+  vault:["Settings","Vault","Save encrypted provider and messaging credentials."],
+  apps:["Settings","Apps","See which messaging, speech, and tools this profile is configured to use."],
+  channels:["Settings","Channels","Configure the platforms and people that may reach this profile."],
+  voice:["Settings","Voice","Connect a speech service for optional Live Mode."],
+  webhook:["Settings","Webhook","Manage signed agent messages for this profile."],
+  gateway:["Settings","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
+  advanced:["Settings","Tools & handoff","See configured tools and control which profiles may receive handoffs."],
   appearance:["Settings","Appearance","Choose the font and text size that work for you."]
 };
 const settingsGroups = {
-  model:"profile",persona:"profile",vault:"profile",
-  apps:"connections",channels:"connections",gateway:"connections",webhook:"connections",voice:"connections",
-  memory:"data",advanced:"data",appearance:"appearance"
+  model:"configurations",persona:"configurations",vault:"configurations",memory:"configurations",
+  channels:"operations",apps:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",
+  appearance:"appearance"
 };
-const settingsLabels = {profile:"Profile",connections:"Connections",data:"Data & tools",appearance:"Appearance"};
+const settingsLabels = {configurations:"Configurations",operations:"Operations",appearance:"Appearance"};
 function showSettingsNav(view) {
   const group = settingsGroups[view];
   const nav = $("settings-nav");
@@ -245,7 +244,7 @@ function showPanel(view) {
   const [group,title,description] = pages[view];
   const settingsGroup = settingsGroups[view];
   showSettingsNav(view);
-  $("page-group").textContent = settingsGroup ? "Settings · " + settingsLabels[settingsGroup] : group;
+  $("page-group").textContent = settingsGroup && settingsGroup !== "appearance" ? "Settings · " + settingsLabels[settingsGroup] : group;
   $("page-title").textContent = title;
   $("page-description").textContent = description;
   $("breadcrumb").textContent = settingsGroup ? "Settings / " + title : title;
@@ -484,13 +483,13 @@ function action(form, handler) {
     finally { button.disabled = false; }
   });
 }
-function navigate(view, updateUrl = true) {
+function navigate(view, updateUrl = true, preserveFocus = false) {
   if (view === "settings") view = settingsGroups[panel] ? panel : "model";
   if (!selected || !Object.hasOwn(pages,view)) return;
   if (updateUrl && view !== panel) history.pushState(null,"",view === "overview" ? "/" : "#" + view);
   showPanel(view);
   scheduleTelegram(telegramFlow);
-  $("main").focus({preventScroll:true});
+  if (!preserveFocus) $("main").focus({preventScroll:true});
   window.scrollTo(0,0);
   mobileMenu(false);
 }
@@ -509,7 +508,7 @@ document.addEventListener("click", event => {
   const target = event.target.closest("[data-panel]");
   if (!target || !selected) return;
   event.preventDefault();
-  navigate(target.dataset.panel);
+  navigate(target.dataset.panel, true, Boolean(target.closest("#settings-nav")));
 });
 document.querySelector(".skip-link").onclick = event => {
   event.preventDefault();
