@@ -102,14 +102,18 @@ or bill for it.
 
 ## Channels
 
-Set the channel's allowlist and enable it in **Channels**. Save the profile,
-then add any token in **Vault**. Slack uses app and bot tokens; Telegram uses a
-bot token. For WhatsApp, save the linked handset and at least one different
-allowed contact, then use **Show linking QR** with the phone's Linked Devices
-screen. The QR is displayed only on the profile that started pairing. If you
-reload the browser while the portal is still running, return to that profile
-and select **Show linking QR** again to resume. If another gateway is using
-the same handset, stop it first.
+For Slack and Telegram, set the allowlist in **Channel settings** under
+**Channels**. Enable the channel, save the profile, then add credentials in
+**Vault**. Slack uses app and bot tokens; Telegram uses a bot token. For WhatsApp, open **Channels → WhatsApp**, enter the handset
+number with its country code, and select **Show linking QR**. Scan from
+WhatsApp's **Linked devices** screen. You do not need to enable the channel,
+save the profile, or choose contacts before scanning. Then open
+**Channel settings**, add at least one different allowed contact, enable
+WhatsApp, and save. Pairing alone does not enable replies or change the
+profile. If you reload during pairing, return to the same profile, enter the
+same number, and select **Show linking QR** again. An enabled profile is
+bound to its saved handset. If another gateway is using the same handset, stop
+that gateway first.
 For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
 enable Socket Mode, generate an app token with `connections:write`, then install
 the app to the test workspace to get a bot token. Invite it into each allowed
@@ -117,6 +121,9 @@ channel. It replies to the root Slack thread and doesn't turn a channel into a
 private conversation. For Telegram, create a separate bot with BotFather and
 allowlist exact numeric test user IDs. Use private bot chats; Telegram replies
 are direct.
+
+See [channel onboarding](CHANNEL-ONBOARDING.md) for the connection and access
+model, including the planned one-click Slack and Telegram flows.
 
 The CLI can link WhatsApp by phone number and a pairing code:
 `lauren whatsapp-pair personal`. Use dedicated test accounts.

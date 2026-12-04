@@ -428,6 +428,7 @@ async function main() {
   await page.getByRole("button",{name:"Channels",exact:true}).click();
   await page.getByLabel("Enable Telegram",{exact:true}).check();
   await page.getByLabel("Bot token reference",{exact:true}).first().fill("LAUREN_FIXTURE_BOT");
+  await page.locator('[data-platform=telegram] summary').click();
   await page.getByLabel("Allowed user IDs",{exact:true}).first().fill("1717");
   await page.getByRole("button",{name:"Save profile"}).click();
   await waitText(page.locator("#status"),"Profile saved");
@@ -436,17 +437,19 @@ async function main() {
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isChecked(),false);
   await page.getByRole("button",{name:"WhatsApp",exact:true}).click();
   assert.equal(await page.getByLabel("Enable Telegram",{exact:true}).isVisible(),false);
-  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),true);
+  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),false);
+  await page.getByLabel("Linked handset, including country code").fill("+15555550101");
   // Exercise the real portal JS without contacting WhatsApp or using a real QR.
   let reads = 0, cancels = 0, linked = false, failPoll = false;
-  await page.route(origin + "/api/pair", route => route.fulfill({
-    json: {message: "Waiting for WhatsApp to provide a QR code."}
-  }));
+  await page.route(origin + "/api/pair", route => {
+    assert.deepEqual(route.request().postDataJSON(), {name:"work",account:"+15555550101"});
+    return route.fulfill({json: {message: "Waiting for WhatsApp to provide a QR code."}});
+  });
   await page.route(origin + "/api/qr", async route => {
     reads++;
     if (failPoll) { failPoll = false; return route.abort("connectionreset"); }
     if (cancels) return route.fulfill({json: {done:true, message:"WhatsApp QR pairing cancelled"}});
-    if (linked) return route.fulfill({json: {done:true, message:"WhatsApp linked."}});
+    if (linked) return route.fulfill({json: {done:true, linked:true, message:"WhatsApp linked."}});
     await route.fulfill({
       contentType:"image/svg+xml", headers:{"x-qr-seconds":"30"},
       body:'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>'
@@ -477,6 +480,10 @@ async function main() {
   await waitText(page.locator("#pair-info"),"WhatsApp linked.");
   assert.equal(await page.locator("#qr").getAttribute("src"),null);
   assert.equal(await page.locator("#cancel").isVisible(),false);
+  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isVisible(),true);
+  assert.equal(await page.getByLabel("Enable WhatsApp",{exact:true}).isChecked(),false);
+  assert.equal(await page.getByLabel("Allowed contacts, separated by commas").inputValue(),"");
+  await page.getByLabel("Linked handset, including country code").fill("+15555550101");
   linked = false;
   await page.getByRole("button",{name:"Show linking QR"}).click();
   await page.locator("#qr:visible").waitFor({timeout:3000});

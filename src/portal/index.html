@@ -373,7 +373,7 @@
         <label>RULES.md path <input name="rules_file" placeholder="profiles/personal/RULES.md"></label>
         <p class="note">Use paths relative to the Lauren config folder. Edit the documents in your own editor.</p>
       </section>
-      <section data-view="channels" hidden><div class="section-intro"><h2>Channel setup</h2><p>Link only the platforms you want this profile to serve.</p></div>
+      <section data-view="channels" hidden><div class="section-intro"><h2>Channel setup</h2><p>Link the platforms you use. Channel settings control who Lauren may answer.</p></div>
         <nav class="channel-tabs" id="channel-tabs" aria-label="Messaging platforms">
           <button type="button" data-channel="telegram" aria-pressed="true">Telegram</button>
           <button type="button" data-channel="slack" aria-pressed="false">Slack</button>
@@ -383,24 +383,31 @@
         <fieldset data-platform="telegram"><legend>Telegram</legend>
           <label class="flag"><input type="checkbox" name="telegram"> Enable Telegram</label>
           <label>Bot token reference <input name="telegram_key" placeholder="LAUREN_TELEGRAM_BOT_TOKEN"></label>
-          <label>Allowed user IDs <input name="telegram_users" placeholder="123456789"></label>
+          <details data-channel-access><summary>Channel settings</summary>
+            <label>Allowed user IDs <input name="telegram_users" placeholder="123456789"></label>
+          </details>
         </fieldset>
         <fieldset data-platform="slack" hidden><legend>Slack</legend>
           <label class="flag"><input type="checkbox" name="slack"> Enable Slack</label>
           <label>App token reference <input name="slack_app" placeholder="LAUREN_SLACK_APP_TOKEN"></label>
           <label>Bot token reference <input name="slack_bot" placeholder="LAUREN_SLACK_BOT_TOKEN"></label>
-          <label>Allowed user IDs <input name="slack_users" placeholder="U0123456789"></label>
-          <label>Allowed channel IDs <input name="slack_channels" placeholder="C0123456789"></label>
+          <details data-channel-access><summary>Channel settings</summary>
+            <label>Allowed user IDs <input name="slack_users" placeholder="U0123456789"></label>
+            <label>Allowed channel IDs <input name="slack_channels" placeholder="C0123456789"></label>
+          </details>
         </fieldset>
         <fieldset data-platform="whatsapp" hidden><legend>WhatsApp</legend>
-          <label class="flag"><input type="checkbox" name="whatsapp"> Enable WhatsApp</label>
-          <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel"></label>
-          <label>Allowed contacts, separated by commas <input name="whatsapp_users"></label>
-          <p class="note">Save this section first. If the messaging gateway is using the handset, stop it before linking.</p>
+          <label>Linked handset, including country code <input name="whatsapp_number" inputmode="tel" autocomplete="off"></label>
+          <p class="note">Scan with WhatsApp → Linked devices. You don't need to save or enable replies first.</p>
           <button id="pair" type="button">Show linking QR</button>
           <button id="cancel" type="button" hidden>Cancel pairing</button>
           <p id="pair-info" role="status"></p>
           <img id="qr" alt="WhatsApp linked-device QR code" width="248" height="248" hidden>
+          <details id="whatsapp-access" data-channel-access><summary>Channel settings</summary>
+            <label class="flag"><input type="checkbox" name="whatsapp"> Enable WhatsApp</label>
+            <label>Allowed contacts, separated by commas <input name="whatsapp_users"></label>
+            <p class="note">Add the contacts Lauren can answer, enable WhatsApp, and save. Then start or restart the messaging gateway.</p>
+          </details>
         </fieldset>
       </section>
       <section data-view="advanced" hidden><div class="section-intro"><h2>Tools and handoff</h2></div>
