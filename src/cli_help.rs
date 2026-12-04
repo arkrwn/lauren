@@ -9,6 +9,7 @@ Start here
   portal          Manage saved profiles at https://127.0.0.1:35148
   chat            Chat with a saved profile in your terminal
   ask             Send one prompt from stdin; output text or JSON Lines
+  acp             Run a text-only Agent Client Protocol endpoint on stdio
 
 Configuration
   bootstrap       Create a private starter profile without opening the portal
@@ -19,6 +20,7 @@ Configuration
 
 Messaging and maintenance
   run             Start the Slack, Telegram and WhatsApp gateway
+  webhook         Receive signed agent messages on loopback
   whatsapp-pair   Pair WhatsApp with a phone number and linking code
   vault           Set or remove a secret without exposing it in shell history
   doctor          Inspect local configuration and channel state offline
@@ -57,6 +59,12 @@ pub fn show(command: Option<&str>) -> Result<()> {
         }
         Some("chat") => {
             "Usage: lauren chat [PROFILE] [--config PATH] [--no-context]\n       lauren chat --quick\n\nOpen a saved profile (default: personal), or start an unsaved OpenRouter chat.\n  --no-context  Don't attach saved memory or knowledge excerpts\nIn chat: /model shows the configured route; /reset clears the current session;\n/remember TEXT saves a note; /quit exits. Use /help for the full list."
+        }
+        Some("webhook") => {
+            "Usage: lauren webhook PROFILE --key-file PATH [--config PATH] [--port PORT]\n\nStart a separate loopback-only endpoint for HMAC-signed text messages. Requires a private 32-byte hex key file. It does not expose the portal or enable tools. See docs/ACP.md for the signing format."
+        }
+        Some("acp") => {
+            "Usage: lauren acp PROFILE [--config PATH]\n\nConnect an ACP v1 client over stdin/stdout. The launcher selects the only profile. Text and cancellation are supported; tools, external MCP servers, filesystem access, and session persistence are disabled. Use the private vault unlock file if the selected profile uses a vault."
         }
         Some("ask") => {
             "Usage: lauren ask PROFILE [--config PATH] [--output text|jsonl] < prompt.txt\n\nStream one prompt from stdin; JSON Lines emits delta and completion records."

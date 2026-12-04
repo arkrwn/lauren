@@ -312,59 +312,6 @@ pub(super) fn save_managed_telegram(
         Ok(())
     })
 }
-#[cfg(test)]
-mod managed_telegram_tests {
-    use super::*;
-    #[test]
-    fn encrypted_telegram_link_does_not_enable_replies_or_leak_the_token() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("private");
-        let path = home.join("lauren.toml");
-        crate::bootstrap::init_directory(&home).unwrap();
-        let pass = "telegram-fixture-vault-passphrase";
-        let token = "321:fixture-not-a-real-bot-credential";
-        Vault::update(&home.join("secrets.vault"), pass.as_bytes(), |_| Ok(())).unwrap();
-        store::update(&path, None, |cfg| {
-            cfg.vault = Some(VaultSettings {
-                path: "secrets.vault".into(),
-            });
-            Ok(())
-        })
-        .unwrap();
-        let (rev, _) = store::snapshot(&path).unwrap();
-        let reference = "LAUREN_TELEGRAM_LINK_321";
-        let link = lauren::config::TelegramLink {
-            username: "lauren_fixturebot".into(),
-            bot_id: 321,
-            owner_user: 42,
-            token_env: reference.into(),
-        };
-        assert!(
-            save_managed_telegram(
-                &path,
-                &rev,
-                "personal",
-                link.clone(),
-                "wrong-fixture-passphrase",
-                token
-            )
-            .is_err()
-        );
-        assert_eq!(store::snapshot(&path).unwrap().0, rev);
-        save_managed_telegram(&path, &rev, "personal", link, pass, token).unwrap();
-        let (_, cfg) = store::snapshot(&path).unwrap();
-        let p = &cfg.profiles["personal"];
-        assert!(!p.has_gateway());
-        assert!(p.telegram.is_none());
-        assert_eq!(p.telegram_link.as_ref().unwrap().owner_user, 42);
-        assert_eq!(Fields::from(p).telegram_key, reference);
-        let profile = dispatch("/api/profile", &path, json!({"name":"personal"})).unwrap();
-        assert!(!profile.to_string().contains(token));
-        assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
-        let saved = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
-        assert_eq!(saved.get("personal", reference), Some(token));
-    }
-}
 pub(super) fn preset_provider(name: &str) -> Result<Provider> {
     use lauren::config::Protocol;
     let (protocol, base) = match name {
@@ -734,5 +681,59 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             )
         }
         _ => bail!("Unknown settings action."),
+    }
+}
+
+#[cfg(test)]
+mod managed_telegram_tests {
+    use super::*;
+    #[test]
+    fn encrypted_telegram_link_does_not_enable_replies_or_leak_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        let path = home.join("lauren.toml");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let pass = "telegram-fixture-vault-passphrase";
+        let token = "321:fixture-not-a-real-bot-credential";
+        Vault::update(&home.join("secrets.vault"), pass.as_bytes(), |_| Ok(())).unwrap();
+        store::update(&path, None, |cfg| {
+            cfg.vault = Some(VaultSettings {
+                path: "secrets.vault".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        let (rev, _) = store::snapshot(&path).unwrap();
+        let reference = "LAUREN_TELEGRAM_LINK_321";
+        let link = lauren::config::TelegramLink {
+            username: "lauren_fixturebot".into(),
+            bot_id: 321,
+            owner_user: 42,
+            token_env: reference.into(),
+        };
+        assert!(
+            save_managed_telegram(
+                &path,
+                &rev,
+                "personal",
+                link.clone(),
+                "wrong-fixture-passphrase",
+                token
+            )
+            .is_err()
+        );
+        assert_eq!(store::snapshot(&path).unwrap().0, rev);
+        save_managed_telegram(&path, &rev, "personal", link, pass, token).unwrap();
+        let (_, cfg) = store::snapshot(&path).unwrap();
+        let p = &cfg.profiles["personal"];
+        assert!(!p.has_gateway());
+        assert!(p.telegram.is_none());
+        assert_eq!(p.telegram_link.as_ref().unwrap().owner_user, 42);
+        assert_eq!(Fields::from(p).telegram_key, reference);
+        let profile = dispatch("/api/profile", &path, json!({"name":"personal"})).unwrap();
+        assert!(!profile.to_string().contains(token));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
+        let saved = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
+        assert_eq!(saved.get("personal", reference), Some(token));
     }
 }
