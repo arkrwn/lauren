@@ -161,6 +161,24 @@ async function main() {
   });
   assert(shell.aligned,"brand and breadcrumb share a vertical center");
   assert.deepEqual(shell.lines,["0px","0px","0px","0px"],"shell uses surface tones rather than divider lines");
+  const lightToggle = page.getByRole("button",{name:"Light mode",exact:true});
+  await lightToggle.click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+  assert.equal(await page.locator("html").evaluate(el=>getComputedStyle(el).colorScheme),"light");
+  await page.reload();
+  await page.getByRole("heading",{level:1,name:"Overview"}).waitFor();
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"light","theme preference survives reload");
+  const modeButton = page.getByRole("button",{name:"Dark mode",exact:true});
+  const modeBox = await modeButton.boundingBox();
+  assert(modeBox.x < 48 && modeBox.y+modeBox.height > 895,"theme toggle anchored at lower left");
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-light.png"),animations:"disabled"});
+  await modeButton.click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+  assert.notEqual(await page.locator('[data-view="overview"]').evaluate(el=>getComputedStyle(el).animationName),"none");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await page.locator('[data-view="overview"]').evaluate(el=>getComputedStyle(el).animationName),"none");
+  await page.emulateMedia({reducedMotion:"no-preference"});
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-desktop.png"),fullPage:true});
   await page.getByText("+ New profile",{exact:true}).click();
@@ -284,7 +302,11 @@ async function main() {
   await page.getByRole("button",{name:"Less",exact:true}).click();
   assert.equal(await page.locator("#chat-bots button").count(),3);
   await page.evaluate(() => { botProfiles=window.realBots; delete window.realBots; renderChatBots(); });
-  await page.locator("#chat-form").getByLabel("Vault passphrase").fill(fakePassphrase);
+  const unlockField = page.locator("#chat-form").getByLabel("Vault passphrase");
+  assert.equal(await unlockField.isVisible(),false,"locked vault should not fill the composer");
+  await page.getByText("Unlock provider",{exact:true}).click();
+  assert(await unlockField.isVisible());
+  await unlockField.fill(fakePassphrase);
   await page.getByLabel("Message", {exact:true}).fill("browser test message");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
@@ -469,9 +491,15 @@ async function main() {
     await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
     assert.equal(await page.locator("#mobile-menu").getAttribute("aria-expanded"),"false");
   };
-  for (const name of ["Overview","Chat","Memory & knowledge","Channels","Gateway"]) {
+  for (const name of ["Overview","Chat","Tasks","Prepared","Memory & knowledge","Model","Persona","Vault","Apps","Channels","Gateway","Voice","Tools & handoff"]) {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
+    assert(await page.locator("#theme-toggle").isVisible());
+    const overflowControls = await page.evaluate(() => [...document.querySelectorAll("main button:not([hidden])")].filter(el=>{
+      const r=el.getBoundingClientRect();
+      return r.width && r.height && (r.left < -1 || r.right > innerWidth+1);
+    }).map(el=>el.textContent));
+    assert.deepEqual(overflowControls,[],name+" has clipped buttons");
     if (name === "Chat") {
       await assertStickyComposer();
       await showSidebar();
@@ -554,6 +582,7 @@ async function main() {
   await page.getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"Draft kept. Unlock the provider key once");
+  assert(await unlockField.isVisible(),"a vault rejection reveals the unlock control");
   assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
   assert.equal(chatCalls,beforeEdit+1,"a vault rejection must not contact the provider");
   assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("fixture-browser-passphrase")),false);
