@@ -25,21 +25,30 @@ The existing self-hosted token flow remains usable without a hosted service.
 
 ## Managed setup details
 
-### Slack (planned)
+### Slack OAuth (foundation only; not yet available in the portal)
 
 Use a distributed Slack app with **Add to Slack**. The user selects a
 workspace and grants the requested scopes. Slack may require a workspace
-admin to approve, and some workspaces only allow Marketplace apps. Keep bot
-tokens and installation records scoped to the workspace or enterprise, and
-do not invite the bot into any channels automatically.
+admin to approve, and some workspaces only allow Marketplace apps. The OAuth
+core prepares a Slack-hosted consent link with three bot scopes
+(`app_mentions:read`, `chat:write`, and `im:history`) and an exact, registered
+HTTPS callback on a separately configured ingress. OAuth state expires in
+five minutes, is single-use, and is bound to the owner session and the
+selected Lauren profile. The code exchange is pinned to Slack over HTTPS.
+Only a bot token for the configured app and a specific workspace can advance
+to explicit confirmation. User tokens, enterprise installs, incoming webhook
+grants, and rotating credentials are rejected in this first slice.
 
-For Marketplace distribution, keep Socket Mode as the self-hosted option and
-use a separate receiver for signed Slack HTTPS events for the distributed app.
-The callback and event receiver must be separate from the owner-only portal.
-An installation should stay inactive until a portal owner binds it to a
-profile and approves the channels and people it can serve. Test two unrelated
-workspaces, duplicate deliveries, revoked installs and wrong-workspace events
-before recommending the distributed flow.
+This code does not open a listener, store a credential, enable a route, or
+allow any Slack room or user. The self-hosted Socket Mode flow is unchanged.
+To enable the distributed flow, the separate callback must stage the code
+briefly without exchanging it and return only an opaque handoff to the existing
+Access-protected portal. The authenticated portal must consume the state before
+exchange; only a subsequently confirmed workspace can be stored in Vault.
+The separate Events receiver must verify Slack signatures, reject stale and
+duplicate deliveries, and dispatch only for the exact app/workspace and owner-
+approved rooms and people. Keep Slack Connect and enterprise installs off
+until explicitly supported. Never invite the bot into a channel automatically.
 
 References: [Viktor's Slack install](https://viktor.com/docs/add-viktor-to-slack),
 [Slack distribution](https://docs.slack.dev/app-management/distribution/),
