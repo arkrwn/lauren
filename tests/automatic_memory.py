@@ -147,6 +147,29 @@ with tempfile.TemporaryDirectory() as tmp:
                     break
                 time.sleep(.03)
             assert len(rows) == 1 and rows[0]["kind"] == "assumption", rows
+            chat("I prefer dark blue for diagrams.")
+            for _ in range(100):
+                if any(row["text"] == "I prefer dark blue for diagrams." for row in records()):
+                    break
+                time.sleep(.03)
+            else:
+                raise AssertionError("Initial color preference was not retained")
+            count = len(requests)
+            chat("I no longer prefer dark blue for diagrams; I prefer warm green for diagrams.")
+            assert len(requests) == count + 1
+            assert "Automatic memory" not in json.dumps(requests[-1])
+            for _ in range(100):
+                rows = records()
+                if any(row["text"] == "I prefer warm green for diagrams." for row in rows):
+                    break
+                time.sleep(.03)
+            assert {(row["kind"], row["text"]) for row in rows} == {
+                ("fact", "I prefer warm green for diagrams."),
+                ("assumption", "Gue rasa Cedar bakal rilis besok."),
+            }, rows
+            chat("Which color should I use for diagrams?")
+            recollection = json.dumps(requests[-1])
+            assert "warm green for diagrams" in recollection and "dark blue" not in recollection
             call("memory/automatic", payload(enabled=False))
             chat("What tools should I use for Rust?")
             assert "Rust for personal services" not in json.dumps(requests[-1])

@@ -19,7 +19,12 @@ responses, scheduled jobs, and remote channels are not learning sources.
 
 Retention is best effort and bounded. A background write consolidates identical
 statements within each category, records observations and refreshes TTL. It does
-not turn frequency into proof or rewrite preferences. The index keeps up to
+not turn frequency into proof or infer corrections. To replace an existing
+statement explicitly, write both halves in one turn, for example
+`I no longer prefer dark blue; I prefer warm green.` or
+`Gue udah nggak pakai Vim; gue pakai Helix.` Lauren suppresses the named old
+statement for that turn, then replaces it after a successful reply without
+changing unrelated preferences or promoting assumptions. The index keeps up to
 128 active statements. Owner-stated facts expire after 90 days and assumptions
 after 14 days; expired entries are not recalled and are pruned on subsequent
 retention. Recall uses local token overlap, not a second inference call.
