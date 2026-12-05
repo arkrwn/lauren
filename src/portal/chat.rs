@@ -22,6 +22,8 @@ pub struct Turn {
     use_context: bool,
     #[serde(default)]
     use_knowledge: bool,
+    #[serde(default)]
+    review_format: bool,
     #[serde(skip)]
     isolated: bool,
     #[serde(default)]
@@ -42,9 +44,15 @@ impl Turn {
             history: Vec::new(),
             use_context: false,
             use_knowledge: false,
+            review_format: false,
             isolated: true,
             passphrase: std::mem::take(&mut *passphrase),
         }
+    }
+
+    pub(super) fn format_review(&self) -> Option<super::reply_review::Review> {
+        (self.review_format && !self.isolated)
+            .then(|| super::reply_review::Review::new(&self.prompt))
     }
 }
 

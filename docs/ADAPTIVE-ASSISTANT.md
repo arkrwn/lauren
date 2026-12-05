@@ -16,6 +16,18 @@ the authority of a profile.
 | P1 | Search and memory | Offline hybrid recall, dedicated reference corpus and provenance, explainable consolidation, measured precision and latency with a fixture corpus before opting into any model calls |
 | P2 | Extensions and devices | Scoped, reviewed extension registry and additional channel, device, voice and automation adapters. Ship each only after tests on its supported runtime |
 
+## Local reply format check
+
+In the portal, turn on **Chat options → Check next reply format** before
+sending. The first line can be `JSON only`, `Hanya JSON`,
+`Exactly 3 numbered items`, or `Tepat 3 poin bernomor` (1–20 items).
+Put the actual task on the lines below. This opt-in resets on send.
+
+The portal checks the completed reply locally and shows an advisory note.
+It does not change the reply, call the model again, log or learn from the
+review, or represent a factual or semantic quality check. Other formats
+and replies above 32 KiB are not checked. The note is not retained on refresh.
+
 ## Authority and performance
 
 - Remote agent text enters an isolated route. It cannot add tools, approve a

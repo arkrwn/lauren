@@ -899,6 +899,17 @@ async function main() {
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
   assert.equal(chatCalls,beforeEdit+1);
   assert(!(await page.locator("#chat-lines").innerText()).includes("Browser streaming proof"));
+  assert(!(await page.locator("#chat-status").innerText()).includes("Format check:"));
+  await chatOptions.locator("summary").first().click();
+  const formatReview = chatOptions.getByLabel("Check next reply format");
+  assert.equal(await formatReview.isChecked(),false);
+  await formatReview.check();
+  await page.getByLabel("Message",{exact:true}).fill("JSON only\nBrowser review fixture");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator("#chat-status"),"Format check: Expected plain JSON");
+  assert.equal(await formatReview.isChecked(),false);
+  assert.equal(chatCalls,beforeEdit+2,"format review uses only the original model request");
+  await waitText(page.locator('#chat-lines li[data-role="Lauren"]').last(),"Browser fixture chat reply");
   await chatOptions.locator("summary").first().click();
   await page.getByRole("button",{name:"Clear tab unlock",exact:true}).click();
   fs.writeFileSync(passwordFile,"temporarily-invalid-fixture-unlock");
@@ -908,7 +919,7 @@ async function main() {
   fs.writeFileSync(passwordFile,fakePassphrase);
   assert(await page.locator("#chat-access-open").isVisible(),"a rejection offers inline model access recovery");
   assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
-  assert.equal(chatCalls,beforeEdit+1,"a vault rejection must not contact the provider");
+  assert.equal(chatCalls,beforeEdit+2,"a vault rejection must not contact the provider");
   assert.equal(await page.evaluate(() => [sessionStorage,localStorage].some(storage=>JSON.stringify(storage).includes("fixture-browser-passphrase"))),false);
   page.once("dialog", dialog=>dialog.accept());
   await showSidebar();

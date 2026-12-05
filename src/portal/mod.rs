@@ -11,6 +11,7 @@ mod owner_passkey;
 mod pairing;
 pub(crate) mod private_sql;
 mod provider_access;
+mod reply_review;
 mod schedule_store;
 mod settings;
 mod telegram_connect;
@@ -415,16 +416,26 @@ fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
     let (sender, receiver) = mpsc::channel::<Bytes>(256);
     tokio::spawn(async move {
         let events = sender.clone();
+        let mut review = turn.format_review();
         let result = tokio::select! {
-            result = chat::run(path, turn, Some(move |content: &str| {
+            result = chat::run(path, turn, Some(|content: &str| {
                 events.try_send(Bytes::from(format!("{}\n", json!({"delta":content}))))
                     .map_err(|_| anyhow::anyhow!("Browser stream cannot keep up."))?;
+                if let Some(review) = &mut review {
+                    review.observe(content);
+                }
                 Ok(())
             })) => result,
             _ = sender.closed() => return,
         };
         let event = match result {
-            Ok(result) => json!({"done":true,"usage":result.usage}),
+            Ok(result) => {
+                let mut done = json!({"done":true,"usage":result.usage});
+                if let Some(review) = review {
+                    done["review"] = review.finish();
+                }
+                done
+            }
             Err(error) => json!({"error":error.to_string()}),
         };
         let _ = sender.send(Bytes::from(format!("{event}\n"))).await;
