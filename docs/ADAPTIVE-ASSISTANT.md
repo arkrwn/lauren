@@ -1,0 +1,30 @@
+# Adaptive assistant development gates
+
+Build in dependency order. A checked box is not a substitute for a recorded
+test. None of these gates changes the owner account, live channel settings or
+the authority of a profile.
+
+| Priority | Capability | Acceptance evidence |
+| --- | --- | --- |
+| P0 | Inbound Agent2Agent (A2A) | v1.0 text round-trip at the CLI plus denial of browser-origin requests, wrong bearer, foreign context and unsupported operations; no provider calls on denial |
+| P0 | Outbound A2A and interoperability | Operator registers a pinned peer and credential reference; verify both directions with independent protocol clients; no automatic peer registration, redirects, or card-advertised destination substitution |
+| P0 | Self-review | Optional bounded review of a reply against the owner's request; deterministic checks first, optional separate model budget; timeout/error never blocks ordinary chat; record the reason without logging the full transcript |
+| P0 | Self-learning | Owner feedback and explicit corrections carry provenance. Facts, assumptions and candidate procedures stay separate. No learning from peer or channel content without a distinct source policy. Verify duplicate, stale, conflicting and cross-profile cases |
+| P0 | Self-evolution | Versioned procedure proposals with evidence, a bounded dry run and owner approval; publish atomically, retain the previous version, and verify rollback after restart. No self-edits to executable code, policy or granted tools |
+| P1 | Session and agent workflows | Cross-device chat history, optional internal delegates, per-profile job queue and approvals. Validate restart, cancellation, quotas and scoped context |
+| P1 | Channel onboarding and relay | Complete the connection flows and run real test-account acceptance for Slack, Telegram and WhatsApp, including takeover with zero model calls after owner intervention |
+| P1 | Search and memory | Offline hybrid recall, dedicated reference corpus and provenance, explainable consolidation, measured precision and latency with a fixture corpus before opting into any model calls |
+| P2 | Extensions and devices | Scoped, reviewed extension registry and additional channel, device, voice and automation adapters. Ship each only after tests on its supported runtime |
+
+## Authority and performance
+
+- Remote agent text enters an isolated route. It cannot add tools, approve a
+  change, look up owner memory, or delegate to another peer by asking in text.
+- Review is advisory. Learning changes profile data only. Evolution changes
+  narrowly scoped, versioned procedures after approval. Keep their storage and
+  audit records distinct.
+- Measure request latency, added model calls/tokens, and mistakes against the
+  same synthetic tasks and model configuration. Compare new stages disabled
+  and enabled. Regressions in scope, data isolation, or latency block rollout.
+- Leave ACP and signed webhooks independent. Do not advertise a transport or
+  A2A capability until its own fixture and interoperability checks pass.

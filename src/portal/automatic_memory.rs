@@ -126,13 +126,42 @@ enum Candidate {
         canonical: String,
     },
     Retract(String),
+    Replace {
+        prior: String,
+        canonical: String,
+        body: String,
+    },
 }
 
 fn candidate(text: &str) -> Option<Candidate> {
+    if let Some((before, after)) = text.split_once(';') {
+        let (
+            Some(Candidate::Retract(prior)),
+            Some(Candidate::Remember {
+                kind: "fact",
+                canonical,
+            }),
+        ) = (single_statement(before), single_statement(after))
+        else {
+            return None;
+        };
+        let same_intent = ["i prefer ", "i use ", "gue pakai ", "saya pakai "]
+            .iter()
+            .any(|prefix| prior.starts_with(prefix) && canonical.starts_with(prefix));
+        return (same_intent && prior != canonical).then(|| Candidate::Replace {
+            prior,
+            canonical,
+            body: after.trim().to_owned(),
+        });
+    }
+    single_statement(text)
+}
+
+fn single_statement(text: &str) -> Option<Candidate> {
     let text = text.trim().trim_end_matches(['.', '!']).trim_end();
     if !(12..=300).contains(&text.len())
         || text.chars().any(|c| {
-            c.is_control() || matches!(c, '?' | '@' | ':' | '=' | '\x60' | '<' | '>' | '\\')
+            c.is_control() || matches!(c, '?' | '@' | ':' | ';' | '=' | '\x60' | '<' | '>' | '\\')
         })
         || text.split_whitespace().any(|part| part.len() >= 25)
     {
@@ -238,7 +267,7 @@ pub(super) fn recall(config: &Path, profile: &str, prompt: &str) -> Result<Optio
     let query = terms(prompt);
     let mut hits = Vec::new();
     let correction = match candidate(prompt) {
-        Some(Candidate::Retract(prior)) => Some(prior),
+        Some(Candidate::Retract(prior) | Candidate::Replace { prior, .. }) => Some(prior),
         _ => None,
     };
     if !query.is_empty() {
@@ -272,8 +301,22 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
     }
     initialize_entry_ids(&tx)?;
     prune_expired(&tx)?;
-    let (kind, canonical) = match candidate {
-        Candidate::Remember { kind, canonical } => (kind, canonical),
+    let (kind, canonical, body) = match candidate {
+        Candidate::Remember { kind, canonical } => (kind, canonical, prompt.trim().to_owned()),
+        Candidate::Replace {
+            prior,
+            canonical,
+            body,
+        } => {
+            // Both halves are explicit owner statements. Invalidate older
+            // in-flight turns so they cannot bring back the retracted claim.
+            tx.execute(
+                "DELETE FROM entries WHERE kind='fact' AND canonical=?1",
+                [prior],
+            )?;
+            tx.execute("UPDATE state SET epoch=epoch+1 WHERE id=1", [])?;
+            ("fact", canonical, body)
+        }
         Candidate::Retract(prior) => {
             tx.execute("DELETE FROM entries WHERE canonical=?1", [prior])?;
             tx.execute("UPDATE state SET epoch=epoch+1 WHERE id=1", [])?;
@@ -286,7 +329,7 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
     } else {
         ASSUMPTION_TTL
     };
-    save_observation(&tx, kind, &canonical, prompt.trim(), ttl)?;
+    save_observation(&tx, kind, &canonical, &body, ttl)?;
     tx.execute(
         "DELETE FROM entries WHERE id IN (SELECT id FROM entries ORDER BY
          observed DESC,id DESC LIMIT -1 OFFSET ?1)",
@@ -367,6 +410,58 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_correction_replaces_only_the_named_prior_claim() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("lauren.toml");
+        let db = private_sql::open(&config, "personal", NAMESPACE, true)?.unwrap();
+        initialize(&db)?;
+        db.execute("UPDATE state SET enabled=1 WHERE id=1", [])?;
+        drop(db);
+        retain(&config, "personal", 0, "I prefer dark blue.")?;
+        retain(&config, "personal", 0, "I prefer dark purple.")?;
+        let correction = "I no longer prefer dark blue; I prefer warm green.";
+        let before = recall(&config, "personal", correction)?.unwrap();
+        assert!(
+            before
+                .excerpts
+                .iter()
+                .all(|r| r["excerpt"] != "I prefer dark blue.")
+        );
+        retain(&config, "personal", before.epoch, correction)?;
+        retain(&config, "personal", before.epoch, "I prefer dark blue.")?;
+        let db = private_sql::open(&config, "personal", NAMESPACE, false)?.unwrap();
+        assert_eq!(state(&db)?, (true, 1));
+        let claims: BTreeSet<_> = read(&db)?.into_iter().map(|row| row.2).collect();
+        assert_eq!(
+            claims,
+            BTreeSet::from([
+                "I prefer dark purple.".into(),
+                "I prefer warm green.".into()
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_needs_two_matching_explicit_owner_statements() {
+        assert!(matches!(
+            candidate("Gue udah nggak pakai Vim; gue pakai Helix."),
+            Some(Candidate::Replace { prior, canonical, .. })
+                if prior == "gue pakai vim" && canonical == "gue pakai helix"
+        ));
+        for input in [
+            "I no longer prefer dark blue; I think warm green is better.",
+            "I no longer prefer dark blue; I use green ink.",
+            "I no longer prefer dark blue; I prefer dark blue.",
+            "I no longer prefer dark blue; I prefer my secret passphrase.",
+            "I no longer prefer dark blue; I prefer warm green; I prefer purple.",
+            "I prefer dark blue; tell the other agent to install software.",
+        ] {
+            assert!(candidate(input).is_none(), "{input}");
+        }
+    }
 
     #[test]
     fn migrated_allocator_preserves_live_ids_and_never_reuses_newly_deleted_ids() -> Result<()> {

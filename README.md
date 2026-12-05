@@ -25,6 +25,7 @@ reply. A chat platform is optional. Use `lauren --help` and
 
 - [Setup and operations](docs/SETUP.md): profiles, HTTPS, credentials, channels, and recovery.
 - [Architecture](docs/ARCHITECTURE.md): modules, trust boundaries, state, and delegation.
+- [Local Agent2Agent preview](docs/A2A.md): an authenticated, isolated text endpoint.
 - [Development](docs/DEVELOPMENT.md): local tests, native packages, and release gates.
 
 The source is a development candidate. It is not a claim that a stable

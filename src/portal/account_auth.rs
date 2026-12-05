@@ -1067,7 +1067,16 @@ fn session_hash(session: &str) -> Option<digest::Digest> {
     Some(digest::digest(&digest::SHA256, &*bytes))
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_EPOCH: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
 fn epoch() -> Result<i64> {
+    #[cfg(test)]
+    if let Some(pinned) = FIXTURE_EPOCH.get() {
+        return Ok(pinned);
+    }
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
@@ -1451,8 +1460,26 @@ mod tests {
         )
     }
 
+    // These tests deliberately use the previous step and its successors in
+    // one synchronous fixture. A KDF crossing a wall-clock boundary must not
+    // change the decision mid-test.
+    struct PinnedClock(Option<i64>);
+
+    impl PinnedClock {
+        fn start() -> Self {
+            Self(FIXTURE_EPOCH.replace(Some(1_800_000_010)))
+        }
+    }
+
+    impl Drop for PinnedClock {
+        fn drop(&mut self) {
+            FIXTURE_EPOCH.set(self.0);
+        }
+    }
+
     #[test]
     fn mfa_enrollment_requires_matching_session_proof_and_journaled_replay_checks() {
+        let _clock = PinnedClock::start();
         let (dir, store, bootstrap) = fixture();
         let key = totp_key(dir.path(), "mfa.key", &"a1".repeat(32));
         let unrelated_key = totp_key(dir.path(), "stale-mfa.key", &"b2".repeat(32));
@@ -1815,6 +1842,7 @@ mod tests {
 
     #[test]
     fn enrolled_totp_is_required_for_passkey_changes_but_verified_uv_can_sign_in() {
+        let _clock = PinnedClock::start();
         let (dir, store, bootstrap) = fixture();
         let key = totp_key(dir.path(), "mfa.key", &"a1".repeat(32));
         let before = store

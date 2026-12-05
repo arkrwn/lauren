@@ -1,3 +1,4 @@
+mod a2a;
 mod acp;
 mod actions;
 mod agent_chat;
@@ -233,6 +234,9 @@ async fn main() -> Result<()> {
     }
     if command == "acp" {
         return acp::run(args).await;
+    }
+    if command == "a2a" {
+        return a2a::run(args).await;
     }
     if command == "ask" {
         return ask(args).await;
