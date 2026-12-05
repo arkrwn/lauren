@@ -182,7 +182,7 @@ async function api(route, body = {}, signal) {
   }
   return data;
 }
-async function streamChat(body, update, signal, reportUsage) {
+async function streamChat(body, update, signal, complete) {
   const timeout = AbortSignal.timeout(72000);
   const response = await fetch("/api/chat/stream",{
     method:"POST",cache:"no-store",signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
@@ -195,7 +195,7 @@ async function streamChat(body, update, signal, reportUsage) {
     throw Error(failure.error || "Chat request failed.");
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
-  let buffered = "", text = "", done = false, usage = null;
+  let buffered = "", text = "", done = false, usage = null, review = null;
   try {
     while (true) {
       const packet = await reader.read();
@@ -206,7 +206,7 @@ async function streamChat(body, update, signal, reportUsage) {
         const line = JSON.parse(buffered.slice(0,end));
         buffered = buffered.slice(end+1);
         if (line.error) throw Error(line.error);
-        if (line.done) { done=true; usage=line.usage; break; }
+        if (line.done) { done=true; usage=line.usage; review=line.review; break; }
         if (typeof line.delta !== "string") throw Error("Invalid chat stream.");
         text += line.delta;
         update(text);
@@ -219,7 +219,7 @@ async function streamChat(body, update, signal, reportUsage) {
     reader.releaseLock();
   }
   if (!done || !text.trim()) throw Error("The response ended before a complete reply arrived.");
-  reportUsage?.(usage);
+  complete?.(usage,review);
   return text;
 }
 function stopPreview() {
@@ -1745,7 +1745,7 @@ function renderChat() {
   }
   const transcript = $("chat-transcript");
   transcript.scrollTop = transcript.scrollHeight;
-  $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : "");
+  $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : thread.reviewNote || "");
   button.disabled = thread.pending;
   $("chat-lock").disabled = session.threads.some(chat => chat.pending);
   refreshChatUnlock();
@@ -2023,6 +2023,10 @@ $("chat-form").onsubmit = async event => {
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
+  if (form.elements.reviewFormat.checked) {
+    body.review_format = true;
+    form.elements.reviewFormat.checked = false;
+  }
   form.elements.prompt.value = "";
   thread.draft = "";
   $("chat-options").open = false;
@@ -2031,6 +2035,7 @@ $("chat-form").onsubmit = async event => {
   thread.pendingPrompt = prompt;
   saveHistory(name);
   thread.error = "";
+  delete thread.reviewNote;
   if (!thread.turns.length) thread.title = Array.from(prompt).slice(0,48).join("");
   renderChat();
   thread.accessFailed = false;
@@ -2046,7 +2051,12 @@ $("chat-form").onsubmit = async event => {
         line.textContent = value;
         if (following) viewport.scrollTop = viewport.scrollHeight;
       } else renderChat();
-    },thread.abort.signal,usage=>recordUsage(thread,usage));
+    },thread.abort.signal,(usage,review)=>{
+      recordUsage(thread,usage);
+      if (body.review_format && typeof review?.note === "string" && review.note.length <= 240) {
+        thread.reviewNote = "Format check: " + review.note;
+      }
+    });
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);

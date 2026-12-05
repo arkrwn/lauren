@@ -46,6 +46,16 @@ with tempfile.TemporaryDirectory() as tmp:
             if payload.get("model") == "dashboard-rate-limit":
                 self.send_error(429)
                 return
+            if payload.get("stream"):
+                prompt = payload["messages"][-1]["content"]
+                reply = '{"fixture":true}' if prompt.endswith("Pass fixture.") else "Fixture unstructured reply"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for chunk in [reply[:5], reply[5:]]:
+                    self.wfile.write(b"data: " + json.dumps({"choices":[{"delta":{"content":chunk}}]}).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -119,6 +129,31 @@ with tempfile.TemporaryDirectory() as tmp:
                 return call("chat", payload(prompt=prompt, passphrase=passphrase, **kw))
             def records():
                 return call("memory/automatic", payload())["records"]
+            def stream(prompt, **kw):
+                headers = {"Origin": origin, "Authorization": "Bearer " + key,
+                           "Content-Type": "application/json"}
+                data = json.dumps(payload(prompt=prompt, passphrase=passphrase, **kw)).encode()
+                request = Request(origin + "/api/chat/stream", data=data, headers=headers)
+                with urlopen(request, timeout=10, context=context) as result:
+                    return [json.loads(line) for line in result]
+
+            start = len(requests)
+            checks = [
+                ("JSON only\nPass fixture.", {}, '{"fixture":true}', None),
+                ("JSON only\nPass fixture.", {"review_format": True}, '{"fixture":true}', "passed"),
+                ("Hanya JSON.\nFail fixture.", {"review_format": True}, "Fixture unstructured reply", "attention"),
+                ("Reply naturally.", {"review_format": True}, "Fixture unstructured reply", "not_checked"),
+            ]
+            for prompt, opts, expected, review in checks:
+                events = stream(prompt, **opts)
+                assert "".join(event["delta"] for event in events[:-1]) == expected, events
+                assert events[-1]["done"] is True
+                assert (events[-1].get("review") or {}).get("state") == review, events
+                if review is None:
+                    assert "review" not in events[-1]
+                assert expected not in json.dumps(events[-1]["review"]) if review else True
+            assert len(requests) == start + len(checks), "Review must not call the model again"
+            assert not records()
             chat("I prefer Rust for personal services.")
             assert not records()
             call("memory/automatic", payload(enabled=True))
