@@ -52,6 +52,8 @@ async function run(){
   await form.getByRole("button",{name:"Register owner"}).click();
   await page.locator("body[data-account-ready=true]").waitFor();
   await page.locator("#account-owner-next").waitFor();
+  assert.equal(await page.locator('[data-view="account"]').getByText(/Cloudflare/i).count(),0);
+  assert.equal(await page.locator('[data-view="account"] [data-tip*="Cloudflare" i]').count(),0);
   assert.equal(new URL(page.url()).hash,"#account");
   assert.equal(await page.locator("#quick-setup").isVisible(),false);
   await page.getByRole("button",{name:"Continue to model setup"}).click();
@@ -92,8 +94,10 @@ async function localOptInGuidance(){
     await page.getByRole("dialog",{name:"Get started with Lauren"}).waitFor();
     await page.getByRole("button",{name:"Sign-in & security"}).click();
     await page.getByRole("heading",{name:"Add an owner login"}).waitFor();
-    await page.getByText("Host setup instructions",{exact:true}).click();
-    assert.equal(await page.getByText("--owner-accounts", {exact:false}).isVisible(),true);
+    const docs=page.getByRole("link",{name:"Account setup documentation",exact:true});
+    assert.equal(await docs.isVisible(),true);
+    assert.match(await docs.getAttribute("href"),/docs\/SETUP\.md#optional-owner-sign-in$/);
+    assert.equal(await page.locator("#account-owner-guide").getByText(/Cloudflare/i).count(),0);
     assert.equal(await page.locator("#owner-entry").isVisible(),false);
     assert.equal(await page.locator("#account-totp-form").isVisible(),false);
     assert.equal(await page.locator("#account-password-form").isVisible(),false);

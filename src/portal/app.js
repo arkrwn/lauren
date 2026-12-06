@@ -312,7 +312,7 @@ function showPanel(view) {
   }
   if (view === "account") {
     $("account-mode").textContent = ownerAccounts ? "Lauren owner session active."
-      : accessProxy ? "Signed in with Cloudflare Access. Lauren owner login isn’t enabled here."
+      : accessProxy ? "Using the deployment’s external sign-in. Lauren accounts are not enabled here."
       : "Using the local private session. Lauren owner login isn’t enabled here.";
     $("account-owner-guide").hidden = ownerAccounts;
     $("account-owner-next").hidden = !ownerAccounts;
@@ -3512,7 +3512,7 @@ function ownerMode(register, replaceUrl = false) {
   $("owner-mode").hidden = !registrationOpen;
   $("owner-entry-info").textContent = registeringOwner
     ? "Create the one owner login for this workspace. Use the private setup code from your host operator and a password of at least 15 characters."
-    : accessProxy ? "Sign in to Lauren after Cloudflare Access." : "Sign in with your Lauren account.";
+    : "Sign in with your Lauren account.";
   $("owner-setup-code").hidden = !registeringOwner;
   $("owner-repeat-row").hidden = !registeringOwner;
   for (const field of [ownerForm.elements.setup_code,ownerForm.elements.repeat]) {
@@ -3582,6 +3582,7 @@ action(ownerForm, async () => {
 const teamHeading=$("team-heading"), teamStatus=$("team-entry-status");
 const teamChange=$("team-change"), teamTotp=$("team-totp");
 let teamOwner=false, teamSeedActive=false, teamEnabled=false;
+const teamToolLabels=Object.freeze({text_stats:"Text statistics",format_json:"Format JSON"});
 function showTeamEntry(info) {
   teamOwner=Boolean(info.owner_totp_required);
   const member=info.member, phase=teamOwner?1:member.phase;
@@ -3592,7 +3593,16 @@ function showTeamEntry(info) {
   $("team-current-row").hidden=!teamOwner;
   teamTotp.elements.current.required=teamOwner;
   $("team-chat").hidden=phase!==2 || !member?.chat;
+  $("team-conversation").hidden=$("team-chat").hidden;
+  if (!$("team-chat").hidden) void teamChatOperation(async()=> {
+    await teamChatList();
+    const first=teamChatRows[0];
+    if(first) await teamChatOpen(first.id);
+  });
   $("team-knowledge").hidden=phase!==2 || !member?.knowledge;
+  const granted=phase===2 ? (member?.tools ?? []).filter(t=>Object.hasOwn(teamToolLabels,t)) : [];
+  $("team-tools").hidden=!granted.length;
+  $("team-tools").elements.tool.replaceChildren(...granted.map(t=>new Option(teamToolLabels[t],t)));
   teamHeading.textContent=phase===0?"Choose your password":phase===1?"Protect your account":"Shared workspace";
   $("team-entry-note").textContent=phase===0?"Replace your temporary password to continue.":phase===1
     ?"Connect your authenticator before opening Lauren."
@@ -3631,13 +3641,161 @@ action(teamTotp,async()=>{
   } catch(e) { teamStatus.textContent=e.message; }
 });
 $("team-signout").onclick=async()=>{
-  try { await api("account/logout"); clearBrowserSession(); location.replace("/login"); }
+  try {
+    await api("account/logout");
+    ++teamChatEpoch;
+    $("team-chat").reset();
+    teamChatShow(null);
+    clearBrowserSession();
+    location.replace("/login");
+  }
   catch(e) { teamStatus.textContent=e.message; }
 };
-action($("team-chat"),async event=>{
-  const prompt=$("team-chat").elements.prompt.value;
-  try { const r=await api("team/workspace",{op:"chat",prompt}); $("team-chat-reply").textContent=r.reply; teamStatus.textContent=""; }
-  catch(e) { teamStatus.textContent=e.message; }
+const teamChatForm=$("team-chat"), teamChatSelect=$("team-chat-list");
+const teamChatRename=$("team-chat-title");
+let teamChatCurrent=null, teamChatRows=[], teamChatBusy=false, teamChatEpoch=0;
+const teamChatRequest=(op,fields={})=>api("team/workspace",{op,...fields});
+function teamChatOptions() {
+  teamChatSelect.replaceChildren(new Option("New conversation",""),
+    ...teamChatRows.map(row=>new Option(row.title,row.id)));
+  teamChatSelect.value=teamChatCurrent?.id||"";
+}
+function teamChatShow(chat) {
+  teamChatCurrent=chat;
+  teamChatRename.hidden=!chat;
+  teamChatRename.elements.title.value=chat?.title||"";
+  $("team-chat-retention").hidden=!chat?.omitted;
+  const nodes=(chat?.turns||[]).map(([prompt,reply])=>{
+    const article=document.createElement("article"), user=document.createElement("p"),
+      assistant=document.createElement("p"), input=document.createElement("pre"),
+      output=document.createElement("pre");
+    user.textContent="You"; assistant.textContent="Lauren";
+    input.textContent=prompt; output.textContent=reply;
+    article.append(user,input,assistant,output);
+    return article;
+  });
+  const transcript=$("team-chat-reply");
+  transcript.replaceChildren(...nodes);
+  transcript.scrollTop=transcript.scrollHeight;
+  teamChatOptions();
+}
+async function teamChatOperation(work) {
+  if(teamChatBusy) return;
+  teamChatBusy=true;
+  const epoch=teamChatEpoch;
+  const controls=[teamChatSelect,$("team-chat-new"),$("team-chat-delete"),
+    ...teamChatRename.querySelectorAll("button,input"),
+    ...teamChatForm.querySelectorAll("button,input,textarea")];
+  controls.forEach(node=>node.disabled=true);
+  try {
+    teamStatus.textContent="";
+    await work(epoch);
+  } catch(error) {
+    if(epoch!==teamChatEpoch) return;
+    teamStatus.textContent=error.message;
+    if(error.status===401||error.status===403) {
+      teamChatRows=[];
+      teamChatShow(null);
+      teamChatForm.reset();
+      $("team-conversation").hidden=teamChatForm.hidden=true;
+    }
+  } finally {
+    controls.forEach(node=>node.disabled=false);
+    teamChatBusy=false;
+  }
+}
+async function teamChatList() {
+  const epoch=teamChatEpoch;
+  const list=await teamChatRequest("chat_list");
+  if(epoch!==teamChatEpoch) return;
+  teamChatRows=list.chats;
+  teamChatOptions();
+}
+async function teamChatOpen(id) {
+  const epoch=teamChatEpoch;
+  const chat=await teamChatRequest("chat_read",{id});
+  if(epoch===teamChatEpoch) teamChatShow(chat);
+}
+const teamChatReference=()=>({id:teamChatCurrent.id,revision:teamChatCurrent.revision});
+function teamChatDiscardDraft() {
+  return !teamChatForm.elements.prompt.value.trim() || window.confirm("Discard this unsent draft?");
+}
+teamChatSelect.onchange=()=>{
+  const id=teamChatSelect.value;
+  if(!teamChatDiscardDraft()) {teamChatOptions();return;}
+  void teamChatOperation(async()=>{
+    if(id) await teamChatOpen(id);
+    else teamChatShow(null);
+    teamChatForm.reset();
+  });
+};
+$("team-chat-new").onclick=()=>{
+  if(!teamChatDiscardDraft()) return;
+  teamChatForm.reset();
+  teamChatShow(null);
+  teamChatForm.elements.prompt.focus();
+};
+teamChatRename.addEventListener("submit",event=>{
+  event.preventDefault();
+  void teamChatOperation(async epoch=>{
+    if(!teamChatCurrent) return;
+    const updated=await teamChatRequest("chat_rename",{
+      conversation:teamChatReference(),title:teamChatRename.elements.title.value
+    });
+    if(epoch!==teamChatEpoch) return;
+    teamChatShow({...teamChatCurrent,...updated});
+    await teamChatList();
+  });
+});
+$("team-chat-refresh").onclick=()=>{
+  if(!teamChatCurrent) return;
+  void teamChatOperation(async()=> {
+    await teamChatOpen(teamChatCurrent.id);
+    await teamChatList();
+  });
+};
+$("team-chat-delete").onclick=()=>{
+  if(!teamChatCurrent || !window.confirm("Delete this saved conversation from all your devices?")) return;
+  void teamChatOperation(async epoch=>{
+    await teamChatRequest("chat_delete",{conversation:teamChatReference()});
+    if(epoch!==teamChatEpoch) return;
+    teamChatForm.reset();
+    teamChatShow(null);
+    await teamChatList();
+  });
+};
+teamChatForm.addEventListener("submit",event=>{
+  event.preventDefault();
+  const prompt=teamChatForm.elements.prompt.value.trim();
+  const include_recent=teamChatForm.elements.recent.checked;
+  if(!prompt) return;
+  void teamChatOperation(async epoch=>{
+    if(!teamChatCurrent) {
+      const chat=await teamChatRequest("chat_create",{title:"New conversation"});
+      if(epoch!==teamChatEpoch) return;
+      teamChatRows.unshift(chat);
+      teamChatShow(chat);
+    }
+    const conversation=teamChatReference();
+    const result=await teamChatRequest("chat",{prompt,conversation,include_recent});
+    if(epoch!==teamChatEpoch) return;
+    teamChatForm.reset();
+    const saved=result.conversation;
+    // Reopen only when the server evicted old turns, to reflect the retained
+    // window without sending a prompt or asking the model to replay it.
+    if(saved.omitted) await teamChatOpen(saved.id);
+    else teamChatShow({...teamChatCurrent,revision:saved.revision,title:saved.title,
+      turns:[...teamChatCurrent.turns,[prompt,saved.retained]],omitted:saved.omitted});
+    await teamChatList();
+  });
+});
+window.addEventListener("pageshow",event=>{
+  if(event.persisted && !$("team-conversation").hidden) {
+    teamChatRows=[];
+    teamChatShow(null);
+    teamChatForm.reset();
+    location.reload();
+  }
 });
 action($("team-knowledge"),async()=>{
   try {
@@ -3651,6 +3809,15 @@ action($("team-knowledge"),async()=>{
     });
     $("team-search-results").replaceChildren(...rows);
     teamStatus.textContent=r.results.length?"":"No matching knowledge.";
+  } catch(e) { teamStatus.textContent=e.message; }
+});
+action($("team-tools"),async()=>{
+  const form=$("team-tools"), output=$("team-tool-output");
+  output.textContent="";
+  try {
+    const result=await api("team/workspace",{op:"tool",tool:form.elements.tool.value,input:form.elements.input.value});
+    output.textContent=result.formatted ?? JSON.stringify(result,null,2);
+    teamStatus.textContent="";
   } catch(e) { teamStatus.textContent=e.message; }
 });
 function adminOptions(select,items) {
@@ -3681,7 +3848,11 @@ async function refreshTeamAdmin() {
   $("team-groups").replaceChildren(...result.groups.map(g=>{
     const row=document.createElement("li"), edit=document.createElement("button");
     edit.type="button"; edit.textContent="Edit "+g.name;
-    edit.onclick=()=>{gf.namedItem("name").value=g.name;gf.profile.value=g.profile;gf.chat.checked=g.chat;gf.knowledge.checked=g.knowledge;};
+    edit.onclick=()=>{
+      gf.namedItem("name").value=g.name;gf.profile.value=g.profile;gf.chat.checked=g.chat;gf.knowledge.checked=g.knowledge;
+      gf.sources.value=(g.sources ?? []).join("\n");
+      for (const name of Object.keys(teamToolLabels)) gf[name].checked=g.tools?.includes(name) ?? false;
+    };
     row.append(document.createTextNode(g.name+" · "+g.profile+" "),edit); return row;
   }));
   $("team-users").replaceChildren(...result.members.map(m=>{
@@ -3690,8 +3861,17 @@ async function refreshTeamAdmin() {
     const select=document.createElement("select");select.setAttribute("aria-label","Group for "+m.username);
     adminOptions(select,result.groups.map(g=>g.name));select.value=m.group;
     row.append(select);
+    const restrictions=document.createElement("fieldset"), title=document.createElement("legend"), disallow={};
+    title.textContent="Tool restrictions for "+m.username;restrictions.append(title);
+    for(const [tool,label] of Object.entries(teamToolLabels)) {
+      const check=document.createElement("input"), item=document.createElement("label");
+      check.type="checkbox";check.checked=m.denied_tools?.includes(tool) ?? false;
+      disallow[tool]=check;item.append(check,document.createTextNode(" Block "+label));restrictions.append(item);
+    }
+    row.append(restrictions);
     const buttons=[
       ["Assign group",()=>({op:"assign",group:select.value})],
+      ["Save tool restrictions",()=>({op:"restrict_tools",denied_tools:Object.keys(disallow).filter(t=>disallow[t].checked)})],
       ["Reset password",()=>({op:"reset"})],
       [m.enabled?"Disable user":"Enable user",()=>({op:"set_enabled",enabled:!m.enabled})],
       ...(m.phase===2?[[m.mfa_required?"Exempt from MFA":"Require MFA",()=>({op:"require_mfa",required:!m.mfa_required})]]:[]),
@@ -3719,7 +3899,9 @@ async function runTeamAdmin(payload) {
 }
 action($("team-group"),async()=>{
   const f=$("team-group").elements;
-  await runTeamAdmin({op:"save_group",name:f.namedItem("name").value,profile:f.profile.value,chat:f.chat.checked,knowledge:f.knowledge.checked});
+  const sources=f.knowledge.checked ? f.sources.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean) : [];
+  const tools=Object.keys(teamToolLabels).filter(t=>f[t].checked);
+  await runTeamAdmin({op:"save_group",name:f.namedItem("name").value,profile:f.profile.value,chat:f.chat.checked,knowledge:f.knowledge.checked,sources,tools});
 });
 action($("team-invite"),async()=>{
   const f=$("team-invite").elements;

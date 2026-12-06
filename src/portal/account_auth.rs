@@ -197,7 +197,7 @@ impl AccountStore {
                 ) STRICT;
                 PRAGMA user_version=1;",
             )?,
-            1..=4 => (),
+            1..=5 => (),
             _ => anyhow::bail!("Unsupported owner account database version."),
         }
         if version < 2 {
@@ -246,6 +246,9 @@ impl AccountStore {
         }
         if version < 4 {
             team::migrate(&tx)?;
+        }
+        if version < 5 {
+            team::migrate_permissions(&tx)?;
         }
         tx.commit()?;
         Ok(store)

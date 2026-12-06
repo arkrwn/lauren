@@ -406,6 +406,47 @@ pub(super) fn search(config: &Path, profile: &str, query: &str) -> Result<Vec<Hi
     }
 }
 
+/// A member can only search exact, explicitly shared source names. Use the
+/// local lexical index directly: the owner's embedding or reranking service
+/// will not receive a member query or unshared excerpts.
+pub(super) fn search_shared(
+    config: &Path,
+    profile: &str,
+    query: &str,
+    sources: &[String],
+) -> Result<Vec<Hit>> {
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let q = crate::local_context::terms(query)
+        .take(16)
+        .map(|word| format!("\"{word}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(db) = private_sql::open(config, profile, NAMESPACE, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = db.prepare(
+        "SELECT source,start_line,end_line,excerpt FROM chunks
+         WHERE chunks MATCH ?1 AND source IN (SELECT value FROM json_each(?2))
+         ORDER BY bm25(chunks), source, start_line, rowid LIMIT 4",
+    )?;
+    let hits = stmt
+        .query_map(params![q, serde_json::to_string(sources)?], |row| {
+            Ok(Hit {
+                source: row.get(0)?,
+                start_line: row.get(1)?,
+                end_line: row.get(2)?,
+                excerpt: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(hits)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Document {

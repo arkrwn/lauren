@@ -17,6 +17,7 @@ mod schedule_store;
 mod settings;
 mod skill_learning;
 mod team_portal;
+mod team_tools;
 mod telegram_connect;
 mod tls;
 mod usage;

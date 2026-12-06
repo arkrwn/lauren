@@ -1,5 +1,6 @@
 //! Group permissions and staged login for invited accounts; owner sessions never share this table.
 use super::*;
+use crate::portal::team_tools::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,6 +17,9 @@ pub(in crate::portal) struct MemberAccess {
     pub knowledge: bool,
     pub profile: String,
     pub mfa_required: bool,
+    pub tools: Vec<Tool>,
+    #[serde(skip)]
+    pub sources: Vec<String>,
 }
 type MemberRow = (
     i64,
@@ -69,6 +73,29 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn migrate_permissions(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE account_groups ADD COLUMN tool_mask INTEGER NOT NULL DEFAULT 0
+           CHECK(tool_mask BETWEEN 0 AND 3);
+         ALTER TABLE account_groups ADD COLUMN knowledge_sources TEXT NOT NULL DEFAULT '[]'
+           CHECK(length(knowledge_sources)<=8192);
+         ALTER TABLE members ADD COLUMN denied_tools INTEGER NOT NULL DEFAULT 0
+           CHECK(denied_tools BETWEEN 0 AND 3);
+         PRAGMA user_version=5;",
+    )?;
+    Ok(())
+}
+
+fn valid_sources(sources: &[String]) -> bool {
+    sources.len() <= 12
+        && sources.iter().enumerate().all(|(i, source)| {
+            (1..=256).contains(&source.len())
+                && source.trim() == source
+                && !source.chars().any(char::is_control)
+                && !sources[..i].contains(source)
+        })
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::portal) enum AdminAction {
@@ -78,6 +105,14 @@ pub(in crate::portal) enum AdminAction {
         profile: String,
         chat: bool,
         knowledge: bool,
+        #[serde(default)]
+        sources: Vec<String>,
+        #[serde(default)]
+        tools: Vec<Tool>,
+    },
+    RestrictTools {
+        username: String,
+        denied_tools: Vec<Tool>,
     },
     Invite {
         username: String,
@@ -139,13 +174,23 @@ fn issue(tx: &Transaction<'_>, username: &str, phase: i64, now: i64) -> Result<S
 
 fn live(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<MemberAccess>> {
     conn.query_row(
-        "SELECT members.username,members.phase,g.allow_chat,g.allow_knowledge,g.profile,members.mfa_required
+        "SELECT members.username,members.phase,g.allow_chat,g.allow_knowledge,g.profile,members.mfa_required,g.tool_mask & ~members.denied_tools,g.knowledge_sources
          FROM member_sessions s JOIN members ON members.username=s.username
          JOIN account_groups g ON g.name=members.group_name
          WHERE s.digest=?1 AND s.expires>?2 AND members.enabled=1 AND s.phase=members.phase
           AND (members.phase<>0 OR members.temporary_expires>?2)",
         params![hash,now],
-        |r| Ok(MemberAccess {username:r.get(0)?,phase:r.get(1)?,chat:r.get(2)?,knowledge:r.get(3)?,profile:r.get(4)?,mfa_required:r.get(5)?}),
+        |r| {
+            let sources: String = r.get(7)?;
+            let sources = serde_json::from_str::<Vec<String>>(&sources).ok()
+                .filter(|paths| valid_sources(paths)).unwrap_or_default();
+            Ok(MemberAccess {
+                username:r.get(0)?, phase:r.get(1)?, chat:r.get(2)?,
+                knowledge:r.get(3)?, profile:r.get(4)?, mfa_required:r.get(5)?,
+                tools:Tool::from_mask(r.get(6)?),
+                sources,
+            })
+        },
     ).optional().map_err(Into::into)
 }
 
@@ -306,11 +351,16 @@ impl AccountStore {
         let reject = || Some(json!({"error":"Check the username, group, and account state."}));
         let result = match action {
             AdminAction::List => {
-                let mut statement=tx.prepare("SELECT name,profile,allow_chat,allow_knowledge FROM account_groups ORDER BY name")?;
-                let groups=statement.query_map([],|r|Ok(json!({"name":r.get::<_,String>(0)?,"profile":r.get::<_,String>(1)?,"chat":r.get::<_,bool>(2)?,"knowledge":r.get::<_,bool>(3)?})))?
+                let mut statement=tx.prepare("SELECT name,profile,allow_chat,allow_knowledge,tool_mask,knowledge_sources FROM account_groups ORDER BY name")?;
+                let groups=statement.query_map([],|r|{
+                    let sources: String=r.get(5)?;
+                    let sources=serde_json::from_str::<Vec<String>>(&sources).ok().filter(|paths|valid_sources(paths)).unwrap_or_default();
+                    Ok(json!({"name":r.get::<_,String>(0)?,"profile":r.get::<_,String>(1)?,"chat":r.get::<_,bool>(2)?,
+                        "knowledge":r.get::<_,bool>(3)?,"tools":Tool::from_mask(r.get(4)?),"sources":sources}))
+                })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                let mut statement=tx.prepare("SELECT username,group_name,enabled,phase,mfa_required FROM members ORDER BY username")?;
-                let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?})))?
+                let mut statement=tx.prepare("SELECT username,group_name,enabled,phase,mfa_required,denied_tools FROM members ORDER BY username")?;
+                let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?,"denied_tools":Tool::from_mask(r.get(5)?)})))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"groups":groups,"members":members})
             }
@@ -319,7 +369,15 @@ impl AccountStore {
                 profile,
                 chat,
                 knowledge,
+                sources,
+                tools,
             } => {
+                let Some(mask) = Tool::mask(&tools) else {
+                    return Ok(reject());
+                };
+                if !valid_sources(&sources) || (!knowledge && !sources.is_empty()) {
+                    return Ok(reject());
+                }
                 let (Some(name), true) = (
                     normalized_username(&name),
                     lauren::config::profile_name_valid(&profile),
@@ -334,12 +392,33 @@ impl AccountStore {
                 if count >= MAX_GROUPS {
                     return Ok(reject());
                 }
-                tx.execute("INSERT INTO account_groups(name,profile,allow_chat,allow_knowledge) VALUES(?1,?2,?3,?4)
-                    ON CONFLICT(name) DO UPDATE SET profile=excluded.profile,allow_chat=excluded.allow_chat,allow_knowledge=excluded.allow_knowledge",
-                    params![name,profile,chat,knowledge])?;
+                tx.execute("INSERT INTO account_groups(name,profile,allow_chat,allow_knowledge,tool_mask,knowledge_sources)
+                    VALUES(?1,?2,?3,?4,?5,?6)
+                    ON CONFLICT(name) DO UPDATE SET profile=excluded.profile, allow_chat=excluded.allow_chat,
+                    allow_knowledge=excluded.allow_knowledge, tool_mask=excluded.tool_mask, knowledge_sources=excluded.knowledge_sources",
+                    params![name,profile,chat,knowledge,mask,serde_json::to_string(&sources)?])?;
                 // New permissions always require the next request to re-resolve the group;
                 // revoke open sessions, including in-progress invitations when editing a group.
                 tx.execute("DELETE FROM member_sessions WHERE username IN (SELECT username FROM members WHERE group_name=?1)",[&name])?;
+                json!({"ok":true})
+            }
+            AdminAction::RestrictTools {
+                username,
+                denied_tools,
+            } => {
+                let (Some(username), Some(mask)) =
+                    (normalized_username(&username), Tool::mask(&denied_tools))
+                else {
+                    return Ok(reject());
+                };
+                if tx.execute(
+                    "UPDATE members SET denied_tools=?2 WHERE username=?1",
+                    params![username, mask],
+                )? != 1
+                {
+                    return Ok(reject());
+                }
+                tx.execute("DELETE FROM member_sessions WHERE username=?1", [&username])?;
                 json!({"ok":true})
             }
             AdminAction::Invite { username, group } => {
@@ -515,5 +594,42 @@ impl AccountStore {
         };
         tx.commit()?;
         Ok(Some(result))
+    }
+}
+
+impl AccountStore {
+    /// Serialize a bounded local history operation with member revocations. Never hold
+    /// this transaction over model inference or take the history DB lock first.
+    pub(in crate::portal) fn with_member_chat<T>(
+        &self,
+        token: &str,
+        expected: &MemberAccess,
+        work: impl FnOnce([u8; 16]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(hash) = session_hash(token) else {
+            return Ok(None);
+        };
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(current) = live(&tx, hash.as_ref(), epoch()?)? else {
+            return Ok(None);
+        };
+        if current.phase != 2
+            || !current.chat
+            || current.username != expected.username
+            || current.profile != expected.profile
+        {
+            return Ok(None);
+        }
+        // Immutable and random per account installation. Replacing the account DB
+        // cannot connect a newly invited, reused username to the former DB's history.
+        let scope = tx.query_row(
+            "SELECT owner_handle FROM owner_passkey WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let value = work(scope)?;
+        tx.commit()?;
+        Ok(Some(value))
     }
 }
