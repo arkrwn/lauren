@@ -2,7 +2,7 @@
 use crate::settings_store as store;
 use anyhow::{Context, Result, ensure};
 use lauren::{
-    config::{Provider, secret},
+    config::{Profile, Protocol, Provider, secret},
     provider,
     vault::Vault,
 };
@@ -45,9 +45,26 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
         .get(&profile.provider)
         .context("Unknown provider.")?
         .clone();
+    let key = route_key(
+        path,
+        cfg.vault_path(path),
+        &request.name,
+        profile,
+        passphrase,
+    )?;
+    Ok(Route { provider, key })
+}
+
+fn route_key(
+    path: &Path,
+    storage: Option<PathBuf>,
+    name: &str,
+    profile: &Profile,
+    passphrase: Zeroizing<String>,
+) -> Result<Option<Zeroizing<String>>> {
     let key = match profile.api_key_env.as_deref() {
         Some(reference) => {
-            let value = if let Some(storage) = cfg.vault_path(path) {
+            let value = if let Some(storage) = storage {
                 let passphrase = if passphrase.is_empty() {
                     super::provider_access::passphrase(path)
                         .context("Enable provider access in Vault to list models.")?
@@ -58,7 +75,7 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
                     .context("Cannot unlock the vault.")?;
                 Zeroizing::new(
                     vault
-                        .get(&request.name, reference)
+                        .get(name, reference)
                         .context("Save this profile's provider key in Vault first.")?
                         .to_owned(),
                 )
@@ -72,7 +89,7 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
         }
         None => None,
     };
-    Ok(Route { provider, key })
+    Ok(key)
 }
 
 pub async fn list(path: PathBuf, request: Lookup) -> Result<Vec<String>> {
@@ -81,6 +98,104 @@ pub async fn list(path: PathBuf, request: Lookup) -> Result<Vec<String>> {
         .context("Model lookups are busy. Try again shortly.")?;
     let route = tokio::task::spawn_blocking(move || resolve(&path, request)).await??;
     catalog(route).await
+}
+
+/// Browsing a public catalog does not need a saved credential. Private
+/// providers without a usable key return only the models already in settings.
+pub(super) async fn chat_list(path: PathBuf, request: ChatCatalog) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let _slot = LOOKUPS
+        .try_acquire()
+        .context("Model lookups are busy. Try again shortly.")?;
+    let (route, saved, public) =
+        tokio::task::spawn_blocking(move || resolve_chat_catalog(&path, request)).await??;
+    let result = match route {
+        Some(route) => catalog(route).await.ok(),
+        None => None,
+    };
+    Ok(match result {
+        Some(mut models) => {
+            models.extend(saved);
+            models.sort_unstable();
+            models.dedup();
+            json!({"models":models,"source":if public {"public"} else {"provider"}})
+        }
+        None => json!({"models":saved,"source":"saved"}),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChatCatalog {
+    name: String,
+    revision: String,
+}
+
+fn public_catalog(provider: &Provider) -> Option<Provider> {
+    if provider.protocol != Protocol::OpenaiCompatible
+        || !matches!(
+            provider.base_url.as_str(),
+            "https://openrouter.ai/api/v1" | "https://openrouter.ai/api/v1/"
+        )
+    {
+        return None;
+    }
+    Some(Provider {
+        protocol: Protocol::OpenaiCompatible,
+        base_url: "https://openrouter.ai/api/v1".into(),
+    })
+}
+
+fn resolve_chat_catalog(
+    path: &Path,
+    request: ChatCatalog,
+) -> Result<(Option<Route>, Vec<String>, bool)> {
+    ensure!(store::name_valid(&request.name), "Select a saved profile.");
+    let (revision, cfg) = store::snapshot(path)?;
+    if revision != request.revision {
+        return Err(store::Stale.into());
+    }
+    let profile = cfg
+        .profiles
+        .get(&request.name)
+        .context("Unknown profile.")?;
+    let provider = cfg
+        .providers
+        .get(&profile.provider)
+        .context("Unknown provider.")?;
+    let mut saved = vec![profile.model.clone()];
+    for fallback in profile
+        .fallback
+        .iter()
+        .flat_map(|fallback| &fallback.models)
+    {
+        if fallback.provider == profile.provider && !saved.contains(&fallback.model) {
+            saved.push(fallback.model.clone());
+        }
+    }
+    if let Some(provider) = public_catalog(provider) {
+        return Ok((
+            Some(Route {
+                provider,
+                key: None,
+            }),
+            saved,
+            true,
+        ));
+    }
+    let route = route_key(
+        path,
+        cfg.vault_path(path),
+        &request.name,
+        profile,
+        Zeroizing::new(String::new()),
+    )
+    .ok()
+    .map(|key| Route {
+        provider: provider.clone(),
+        key,
+    });
+    Ok((route, saved, false))
 }
 
 #[derive(Deserialize)]
@@ -261,6 +376,30 @@ pub(super) async fn billing(path: PathBuf, request: BillingRequest) -> Result<se
 mod billing_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn chat_public_catalog_only_matches_exact_openrouter_endpoint() {
+        let provider = |base: &str| Provider {
+            protocol: Protocol::OpenaiCompatible,
+            base_url: base.into(),
+        };
+        assert!(public_catalog(&provider("https://openrouter.ai/api/v1/")).is_some());
+        for base in [
+            "http://openrouter.ai/api/v1",
+            "https://openrouter.ai.example/api/v1",
+            "https://user@openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1?token=not-allowed",
+            "https://openrouter.ai:8443/api/v1",
+            "https://api.deepseek.com/v1",
+        ] {
+            assert!(public_catalog(&provider(base)).is_none());
+        }
+        assert!(
+            serde_json::from_value::<ChatCatalog>(
+                json!({"name":"fixture","revision":"fixture","passphrase":"should-not-be-accepted"})
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn billing_sends_credentials_only_to_exact_supported_origins() {
         for url in [

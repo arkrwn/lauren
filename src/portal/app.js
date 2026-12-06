@@ -1675,7 +1675,7 @@ function refreshChatUnlock() {
   const blocked = !missing && (providerUnlockMode === "manual" || issue === "locked");
   $("chat-provider-access").hidden = !missing && !blocked;
   $("chat-provider-message").textContent = missing ? "The selected model needs a saved credential."
-    : "Model access is managed in Vault settings.";
+    : "Sending messages needs the saved provider key. You can still browse models.";
   renderBotInspectorChatActivity();
 }
 $("chat-options").addEventListener("keydown",event => {
@@ -2014,6 +2014,8 @@ function renderModelMenu() {
   modelStatus.textContent = !matches.length ? "No matching models."
     : matches.length > 48 ? "Showing 48 of "+matches.length+" models. Type to narrow the list."
     : matches.length+" models.";
+  if (modelMenu.source === "saved") modelStatus.textContent += " Showing saved models only; the provider catalog is unavailable.";
+  if (modelMenu.source === "public") modelStatus.textContent += " Public catalog. Availability can vary by account.";
 }
 async function fetchModelMenu(force = false) {
   if (!modelMenu) return;
@@ -2027,16 +2029,18 @@ async function fetchModelMenu(force = false) {
   const key = menu.name+"\n"+menu.revision;
   if (!force && modelCache?.key===key && Date.now()-modelCache.at<60_000) {
     menu.rows = modelCache.rows;
+    menu.source = modelCache.source;
     renderModelMenu();
     return;
   }
   modelRequest?.abort();
   const pending = modelRequest = new AbortController();
   try {
-    const response = await api("models",{name:menu.name,revision:menu.revision},pending.signal);
+    const response = await api("chat/models",{name:menu.name,revision:menu.revision},pending.signal);
     if (modelMenu!==menu || epoch!==modelEpoch || !modelDialog.open) return;
     menu.rows = response.models;
-    modelCache = {key,rows:menu.rows,at:Date.now()};
+    menu.source = response.source;
+    if (menu.source !== "saved") modelCache = {key,rows:menu.rows,source:menu.source,at:Date.now()};
     renderModelMenu();
   } catch(error) {
     if (modelMenu===menu && epoch===modelEpoch && !pending.signal.aborted) modelStatus.textContent = error.message;
@@ -2095,7 +2099,7 @@ async function pickModel(model, swapFallback=false) {
     route[1] = saved.model;
     session.route = JSON.stringify(route);
     revision = saved.revision;
-    modelCache = {key:menu.name+"\n"+revision,rows:menu.rows,at:Date.now()};
+    modelCache = menu.source === "saved" ? null : {key:menu.name+"\n"+revision,rows:menu.rows,source:menu.source,at:Date.now()};
     // Update only the saved model; unrelated forms and draft attachments
     // should never disappear or be submitted by a local command.
     if (profile.elements.model.value === savedProfileFields.model || !dirty) {
