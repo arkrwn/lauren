@@ -163,7 +163,7 @@
         <div class="chat-stack">
           <div class="chat-toolbar">
             <button type="button" id="chat-sidebar-toggle" aria-controls="chat-sidebar" aria-expanded="false" class="quiet icon-button" aria-label="Conversations" title="Conversations"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14m3-9h5m-5 4h5"/></svg></button>
-            <p id="chat-route" class="chat-route"></p>
+            <button type="button" id="chat-route" class="chat-route quiet" aria-haspopup="dialog" title="Choose model"></button>
             <nav class="channel-tabs" aria-label="Chat workspace">
               <button type="button" id="conversation-tab" class="quiet icon-button" aria-label="Conversation" title="Conversation" aria-pressed="true"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
               <button type="button" id="activity-tab" class="quiet icon-button" aria-label="Handoffs" title="Handoffs" aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/></svg></button>
@@ -183,7 +183,6 @@
             <section id="live-mode" class="surface" hidden aria-label="Live Mode">
               <div class="section-intro"><h3>Live Mode <span class="note">Experimental</span></h3>
               <p>Mic stays on until Stop. Speech and replies go to the configured voice services.</p></div>
-              <label id="live-unlock">Live Mode vault passphrase <input id="live-pass" type="password" autocomplete="off"></label>
               <div class="button-row"><button type="button" id="live-start">Start Live Mode</button>
                 <button type="button" id="live-interrupt" hidden>Interrupt</button>
                 <button type="button" id="live-stop" hidden>Stop Live Mode</button></div>
@@ -194,16 +193,12 @@
               <p id="chat-history-alert" class="note" role="status" hidden>Browser storage is unavailable. New changes may not survive refresh.</p>
               <div id="chat-provider-access" class="provider-access" hidden>
                 <span id="chat-provider-message"></span>
-                <button type="button" id="chat-access-open" class="quiet" aria-expanded="false" aria-controls="chat-inline-unlock">Unlock model access</button>
-                <button type="button" id="chat-access-credentials" class="quiet" data-panel="vault" hidden>Manage credentials</button>
-                <form id="chat-inline-unlock" hidden>
-                  <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" maxlength="4096" required></label>
-                  <label id="chat-inline-remember" class="flag" hidden><input name="remember" type="checkbox"> Remember on this server</label>
-                  <p id="chat-inline-notice" class="note" hidden>The server keeps a private unlock file so signed-in owners can use model keys after reload. You can remove it in Vault.</p>
-                  <div class="button-row"><button type="submit" class="primary">Unlock model access</button><button type="button" id="chat-access-cancel" class="quiet">Cancel</button></div>
-                  <p id="chat-inline-error" role="status"></p>
-                </form>
+                <button type="button" id="chat-access-credentials" class="quiet" data-panel="vault">Open Vault settings</button>
               </div>
+              <section id="chat-usage-panel" class="surface" aria-labelledby="chat-usage-heading" hidden>
+                <header><h3 id="chat-usage-heading">Usage</h3><button id="chat-usage-close" class="quiet" type="button">Close usage</button></header>
+                <p id="chat-usage-profile"></p><p id="chat-usage-provider" role="status"></p>
+              </section>
             <div id="slash-picker" class="slash-picker" hidden><ul id="slash-options" role="listbox" aria-label="Slash commands"></ul></div>
             <details id="chat-progress" hidden>
               <summary><span id="chat-progress-label" role="status"></span><progress aria-label="Reply in progress"></progress></summary>
@@ -229,9 +224,9 @@
                       </div>
                       <p id="server-chat-option-status" role="status"></p>
                     </div>
-                    <div class="button-row"><button type="button" id="chat-lock" hidden>Clear tab unlock</button><button type="button" id="chat-help">Commands</button></div>
+                    <div class="button-row"><button type="button" id="chat-help">Commands</button></div>
                     <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
-                      <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
+                      <p class="note"><code>/help</code> Show commands · <code>/model</code> Find and select a model · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
                     </details>
                   </div>
                 </details>
@@ -261,6 +256,14 @@
             <ul id="handoff-list" class="record-list"></ul>
           </div>
         </div>
+        <dialog class="action-dialog" id="chat-model-dialog" aria-labelledby="chat-model-heading">
+          <header><h2 id="chat-model-heading">Choose a model</h2><button id="chat-model-close" type="button" class="quiet">Close models</button></header>
+          <label>Search models <input id="chat-model-query" type="search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chat-model-list"></label>
+          <p id="chat-model-status" class="note" role="status"></p>
+          <ul id="chat-model-list" role="listbox" aria-label="Chat model results"></ul>
+          <button id="chat-model-swap" type="button" hidden>Swap with fallback</button>
+          <button id="chat-model-refresh" class="quiet" type="button">Refresh catalog</button>
+        </dialog>
         <dialog id="chat-artifact" aria-labelledby="chat-artifact-title">
           <header class="chat-artifact-header">
             <div><p class="eyebrow" id="chat-artifact-kind">Preview</p><h2 id="chat-artifact-title"></h2></div>
@@ -748,8 +751,8 @@
           <label id="task-remember-row" class="flag" hidden><input type="checkbox" name="task_remember"> Also allow Run Task on this server</label>
           <p id="task-remember-note" class="note" hidden>Applies to manual Tasks only. Does not authorize scheduled runs or new bot peers.</p>
           <label id="chat-remember-row" class="flag" hidden><input type="checkbox" name="remember"> Remember on this server</label>
-          <p id="chat-remember-note" class="note" hidden>Allows chat and model discovery for signed-in portal owners. The server keeps a private unlock file.</p>
-          <div class="button-row"><button type="submit" class="primary">Unlock chat</button><button type="submit" class="quiet" id="chat-access-forget" hidden>Forget chat unlock</button><button type="submit" class="quiet" id="task-access-forget" hidden>Forget task unlock</button></div>
+          <p id="chat-remember-note" class="note" hidden>Allows Chat, model discovery and Live Mode for signed-in portal owners. The server keeps a private unlock file.</p>
+          <div class="button-row"><button type="submit" class="primary">Allow Chat access</button><button type="button" class="quiet" id="chat-access-end" hidden>End temporary access</button><button type="submit" class="quiet" id="chat-access-forget" hidden>Forget chat unlock</button><button type="submit" class="quiet" id="task-access-forget" hidden>Forget task unlock</button></div>
         </form>
         <p id="chat-access-status" role="status"></p>
       </div>

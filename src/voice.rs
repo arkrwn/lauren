@@ -143,7 +143,7 @@ pub(crate) enum PortalSpeechReply {
 pub(crate) async fn portal_speech(
     path: PathBuf,
     transcribe: bool,
-    mut body: Value,
+    body: Value,
 ) -> Result<PortalSpeechReply> {
     use crate::settings_store as store;
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -157,8 +157,10 @@ pub(crate) async fn portal_speech(
         .as_str()
         .context("Reload voice settings.")?
         .to_owned();
-    let pass = Zeroizing::new(body["passphrase"].take().as_str().unwrap_or("").to_owned());
-    ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
+    ensure!(
+        body.get("passphrase").is_none(),
+        "Configure voice access in Settings → Vault."
+    );
     let (settings, auth) = tokio::task::spawn_blocking(move || -> Result<_> {
         let (revision, cfg) = store::snapshot(&path)?;
         if revision != expected {
@@ -174,9 +176,10 @@ pub(crate) async fn portal_speech(
             .as_ref()
             .map(|reference| -> Result<_> {
                 if let Some(file) = cfg.vault_path(&path) {
-                    ensure!(!pass.is_empty(), "Enter the vault passphrase for voice.");
-                    let vault = lauren::vault::Vault::read(&file, pass.as_bytes())
-                        .context("Cannot unlock the vault.")?;
+                    let access = crate::portal::provider_access::passphrase(&path)
+                        .context("Enable model and voice access in Settings → Vault.")?;
+                    let vault = lauren::vault::Vault::read(&file, access.as_bytes())
+                        .context("Open Settings → Vault to check voice access.")?;
                     Ok(Zeroizing::new(
                         vault
                             .get(&name, reference)

@@ -299,6 +299,17 @@ async fn stream_answer_once(
     let (url, mut body) = request_parts(provider, profile, history, prompt)?;
     add_portal_image(&mut body, provider.protocol, prompt, authorization.image);
     body["stream"] = json!(true);
+    // Do not send unsupported options to arbitrary compatible servers.
+    if provider.protocol == Protocol::OpenaiCompatible
+        && url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+    {
+        if url.host_str() == Some("openrouter.ai") && url.path() == "/api/v1/chat/completions" {
+            body["usage"] = json!({"include":true});
+        } else if url.host_str() == Some("api.openai.com") && url.path() == "/v1/chat/completions" {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+    }
     let response = authorize(
         client.post(url).json(&body),
         provider.protocol,

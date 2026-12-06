@@ -196,9 +196,10 @@ with tempfile.TemporaryDirectory() as tmp:
             call("secret", profile_payload(kind="provider",secret="local-model-key",passphrase=passphrase,confirm=passphrase))
             call("chat", profile_payload(prompt="What is Orchid?", passphrase="wrong", use_context=True), want=400)
             assert not requests
-            assert call("chat", profile_payload(prompt="What is Orchid?", passphrase=passphrase, use_context=False))["reply"] == "Fixture dashboard reply"
+            password_file.write_text(passphrase)
+            assert call("chat", profile_payload(prompt="What is Orchid?", use_context=False))["reply"] == "Fixture dashboard reply"
             assert draft not in json.dumps(requests[-1])
-            assert call("chat", profile_payload(prompt="What is Orchid?", passphrase=passphrase, use_context=True))["reply"] == "Fixture dashboard reply"
+            assert call("chat", profile_payload(prompt="What is Orchid?", use_context=True))["reply"] == "Fixture dashboard reply"
             assert draft in json.dumps(requests[-1])
             assert requests[-1][0:2] == ("/v1/chat/completions", "Bearer local-model-key")
             vals["model"] = "dashboard-rate-limit"
@@ -212,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "local-backup-key" not in cfg.read_text()
             assert b"local-backup-key" not in (home / "secrets.vault").read_bytes()
             request_count = len(requests)
-            assert call("chat", profile_payload(prompt="Verify fallback",passphrase=passphrase))["reply"] == "Fixture dashboard reply"
+            assert call("chat", profile_payload(prompt="Verify fallback"))["reply"] == "Fixture dashboard reply"
             assert [(call[1],call[2]["model"]) for call in requests[request_count:]] == [
                 ("Bearer local-model-key","dashboard-rate-limit"),
                 ("Bearer local-backup-key","dashboard-backup"),
@@ -319,7 +320,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 "token_env":"LAUREN_DASHBOARD_POLICY","model":"test-policy","timeout_ms":2000}))
             call("secret",profile_payload(kind="system-one",secret="fixture-policy-key",passphrase=passphrase))
             start_count = len(requests)
-            call("chat",profile_payload(prompt="This must be blocked",passphrase=passphrase),want=400)
+            call("chat",profile_payload(prompt="This must be blocked"),want=400)
             assert [r[0] for r in requests[start_count:]] == ["/decide"]
             assert requests[-1][1] == "Bearer fixture-policy-key"
             call("system-one",profile_payload(settings=None))

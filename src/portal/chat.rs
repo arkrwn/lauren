@@ -28,7 +28,7 @@ pub struct Turn {
     review_format: bool,
     #[serde(skip)]
     isolated: bool,
-    #[serde(default)]
+    #[serde(skip)]
     passphrase: String,
 }
 
@@ -288,7 +288,7 @@ fn provider_vault(
     }
     ensure!(
         !isolated && provider_access::automatic(path),
-        "Enter the vault passphrase to chat."
+        "Enable model access in Settings → Vault."
     );
     let host_pass = provider_access::passphrase(path)
         .context("Automatic vault unlock is unavailable on this server.")?;

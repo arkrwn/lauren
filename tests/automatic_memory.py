@@ -126,14 +126,15 @@ with tempfile.TemporaryDirectory() as tmp:
             call("save", payload(settings=vals))
             passphrase = "synthetic-dashboard-pass"
             call("secret", payload(kind="provider",secret="local-model-key",passphrase=passphrase,confirm=passphrase))
+            password_file.write_text(passphrase)
             def chat(prompt, **kw):
-                return call("chat", payload(prompt=prompt, passphrase=passphrase, **kw))
+                return call("chat", payload(prompt=prompt, **kw))
             def records():
                 return call("memory/automatic", payload())["records"]
             def stream(prompt, **kw):
                 headers = {"Origin": origin, "Authorization": "Bearer " + key,
                            "Content-Type": "application/json"}
-                data = json.dumps(payload(prompt=prompt, passphrase=passphrase, **kw)).encode()
+                data = json.dumps(payload(prompt=prompt, **kw)).encode()
                 request = Request(origin + "/api/chat/stream", data=data, headers=headers)
                 with urlopen(request, timeout=10, context=context) as result:
                     return [json.loads(line) for line in result]

@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 use zeroize::Zeroizing;
+static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +76,9 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
 }
 
 pub async fn list(path: PathBuf, request: Lookup) -> Result<Vec<String>> {
+    let _slot = LOOKUPS
+        .try_acquire()
+        .context("Model lookups are busy. Try again shortly.")?;
     let route = tokio::task::spawn_blocking(move || resolve(&path, request)).await??;
     catalog(route).await
 }
@@ -135,4 +139,157 @@ async fn catalog(route: Route) -> Result<Vec<String>> {
     .await
     .context("The provider catalog timed out. You can still enter a model ID manually.")?
     .context("Could not list models for the saved provider. Check the endpoint and credential, or enter a model ID manually.")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BillingRequest {
+    name: String,
+    revision: String,
+}
+
+fn billing_endpoint(base: &str) -> Option<(&'static str, &'static str)> {
+    let url = reqwest::Url::parse(base).ok()?;
+    if url.scheme() != "https"
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    match (url.host_str()?, url.path().trim_end_matches('/')) {
+        ("openrouter.ai", "/api/v1") => Some(("openrouter", "https://openrouter.ai/api/v1/key")),
+        ("api.deepseek.com", "" | "/v1") => {
+            Some(("deepseek", "https://api.deepseek.com/user/balance"))
+        }
+        _ => None,
+    }
+}
+
+fn billing_values(service: &str, data: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Value, json};
+    if service == "openrouter" {
+        let spend = |key: &str| {
+            data["data"][key]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+        };
+        if spend("usage").is_none() && spend("usage_daily").is_none() {
+            return json!({"supported":true,"available":false,"provider":service});
+        }
+        return json!({"supported":true,"available":true,"provider":service,"currency":"USD",
+            "total":spend("usage"),"today":spend("usage_daily"),"week":spend("usage_weekly"),
+            "month":spend("usage_monthly"),"limit_remaining":spend("limit_remaining")});
+    }
+    let balances = data["balance_infos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .filter_map(|row| {
+            let currency = row["currency"]
+                .as_str()
+                .filter(|v| v.len() == 3 && v.bytes().all(|c| c.is_ascii_uppercase()))?;
+            let amount = row["total_balance"]
+                .as_str()
+                .and_then(|v| v.parse::<f64>().ok())
+                .or_else(|| row["total_balance"].as_f64())
+                .filter(|n| n.is_finite())?;
+            Some(json!({"currency":currency,"total":amount}))
+        })
+        .collect::<Vec<Value>>();
+    json!({"supported":true,"available":!balances.is_empty(),"provider":service,"balances":balances})
+}
+
+pub(super) async fn billing(path: PathBuf, request: BillingRequest) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let _slot = LOOKUPS
+        .try_acquire()
+        .context("Provider lookups are busy. Try again shortly.")?;
+    let info = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (revision, cfg) = store::snapshot(&path)?;
+        if revision != request.revision {
+            return Err(store::Stale.into());
+        }
+        let profile = cfg
+            .profiles
+            .get(&request.name)
+            .context("Unknown profile.")?;
+        let provider = cfg
+            .providers
+            .get(&profile.provider)
+            .context("Unknown provider.")?;
+        let Some((service, endpoint)) = billing_endpoint(&provider.base_url) else {
+            return Ok(None);
+        };
+        let key = resolve(
+            &path,
+            Lookup {
+                name: request.name,
+                revision,
+                passphrase: String::new(),
+            },
+        )?
+        .key
+        .context("The saved provider needs a key for balance or spend.")?;
+        Ok(Some((service, endpoint, key)))
+    })
+    .await??;
+    let Some((service, url, key)) = info else {
+        return Ok(json!({"supported":false}));
+    };
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let response = http
+        .get(url)
+        .bearer_auth(key.as_str())
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Provider usage endpoint unavailable."))?;
+    let data = provider::setup_json(response)
+        .await
+        .map_err(|_| anyhow::anyhow!("Provider did not return usage for this key."))?;
+    Ok(billing_values(service, &data))
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn billing_sends_credentials_only_to_exact_supported_origins() {
+        for url in [
+            "http://openrouter.ai/api/v1",
+            "https://openrouter.ai.example/api/v1",
+            "https://user@openrouter.ai/api/v1",
+            "https://api.deepseek.com:8443/v1",
+            "https://openrouter.ai/api/v1?other=yes",
+        ] {
+            assert!(billing_endpoint(url).is_none());
+        }
+        assert_eq!(
+            billing_endpoint("https://api.deepseek.com/v1").unwrap().0,
+            "deepseek"
+        );
+        assert_eq!(
+            billing_endpoint("https://openrouter.ai/api/v1/").unwrap().0,
+            "openrouter"
+        );
+        let value = billing_values(
+            "openrouter",
+            &json!({"data":{"usage":2.01,"usage_daily":0.15,"key":"do-not-return"}}),
+        );
+        assert_eq!(value["today"], 0.15);
+        assert!(!value.to_string().contains("do-not-return"));
+        let value = billing_values(
+            "deepseek",
+            &json!({"balance_infos":[{"currency":"USD","total_balance":"3.80"}]}),
+        );
+        assert_eq!(value["balances"][0]["total"], 3.8);
+    }
 }

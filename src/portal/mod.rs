@@ -11,7 +11,7 @@ mod models;
 mod owner_passkey;
 mod pairing;
 pub(crate) mod private_sql;
-mod provider_access;
+pub(crate) mod provider_access;
 mod reply_review;
 mod schedule_store;
 mod settings;
@@ -849,6 +849,16 @@ impl App {
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
         }
+        if route == "/api/chat/billing" {
+            let Ok(request) = serde_json::from_value(body) else {
+                return error(StatusCode::BAD_REQUEST, "Invalid provider usage request.");
+            };
+            return match models::billing(self.path.clone(), request).await {
+                Ok(usage) => data(StatusCode::OK, usage),
+                Err(e) if e.is::<settings_store::Stale>() => error(StatusCode::CONFLICT, &e.to_string()),
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
         if route == "/api/models" {
             let Ok(request) = serde_json::from_value(body) else {
                 return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");
@@ -874,7 +884,7 @@ impl App {
         let offer_setup = self.offer_setup && route == "/api/profiles";
         let vault_check = if matches!(
             route.as_str(),
-            "/api/chat/access" | "/api/credentials" | "/api/secret" | "/api/setup/model"
+            "/api/credentials" | "/api/secret" | "/api/setup/model"
         ) {
             match self.vault_checks.clone().try_acquire_owned() {
                 Ok(permit) => Some(permit),
