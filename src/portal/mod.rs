@@ -79,11 +79,13 @@ struct App {
     audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
 }
+struct LocalAuthorization {
+    key: hmac::Key,
+    credential: hmac::Tag,
+}
+
 enum Authorization {
-    Local {
-        key: hmac::Key,
-        credential: hmac::Tag,
-    },
+    Local(Box<LocalAuthorization>),
     AccessProxy,
 }
 
@@ -314,7 +316,7 @@ SHA-256: {}",
                 Listener::Local(listener),
                 authority,
                 origin,
-                Authorization::Local { key, credential },
+                Authorization::Local(Box::new(LocalAuthorization { key, credential })),
                 Some(token),
             )
         };
@@ -618,13 +620,14 @@ impl App {
         }
         let authorized = match &self.auth {
             Authorization::AccessProxy => true,
-            Authorization::Local { key, credential } => {
+            Authorization::Local(local) => {
                 self.accounts.is_some()
                     || header("authorization")
                         .and_then(|h| h.strip_prefix("Bearer "))
                         .is_some_and(|t| {
                             t.len() == 64
-                                && hmac::verify(key, t.as_bytes(), credential.as_ref()).is_ok()
+                                && hmac::verify(&local.key, t.as_bytes(), local.credential.as_ref())
+                                    .is_ok()
                         })
             }
         };

@@ -67,7 +67,7 @@ enum Ceremony {
         state: PasskeyRegistration,
     },
     Activation {
-        candidate: StoredPasskey,
+        candidate: Box<StoredPasskey>,
         state: DiscoverableAuthentication,
     },
     SignIn(DiscoverableAuthentication),
@@ -269,7 +269,7 @@ impl OwnerPasskeys {
         self.store_options(
             binding,
             Ceremony::Activation {
-                candidate: StoredPasskey { owner, credential },
+                candidate: Box::new(StoredPasskey { owner, credential }),
                 state,
             },
             options,
@@ -287,7 +287,7 @@ impl OwnerPasskeys {
         else {
             anyhow::bail!("Passkey request is invalid or expired.");
         };
-        self.verify(state, candidate, assertion)
+        self.verify(state, *candidate, assertion)
     }
 
     pub(super) fn start_sign_in(&self, binding: Binding) -> Result<Options> {

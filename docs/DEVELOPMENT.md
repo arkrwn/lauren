@@ -1,9 +1,10 @@
 # Development and release
 
-Use GitHub `main` as the maintained source. For changes, keep a small local
-commit series and verify the exact source before pushing. Do not create or
-run GitHub Actions unless the owner explicitly requests a run. Do not publish
-a tag, GitHub release, or deploy solely because a change was merged.
+Start development on a `dev/…` branch based on GitHub `main`. Keep a
+small commit series and verify the exact source before pushing. Follow the
+[production release process](RELEASE-PROCESS.md) for nightly, release CI,
+evidence requirements, and the owner-reviewed PR to `main`. No version
+tag, artifact publication or deployment is implied by a merge.
 
 ## Local gate
 

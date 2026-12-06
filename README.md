@@ -246,11 +246,12 @@ SIEM credential or public audit endpoint. [Audit setup, schema, and TLS samples]
 | Collect security audit records in a SIEM | [Audit and SIEM](docs/AUDIT-SIEM.md) |
 | Understand what gets stored or sent to a model | [Architecture](docs/ARCHITECTURE.md) · [Memory and Knowledge](docs/MEMORY-KNOWLEDGE.md) · [Chat sync](docs/CHAT-SYNC.md) |
 | Connect a messaging platform or another agent | [Channel onboarding](docs/CHANNEL-ONBOARDING.md) · [ACP/webhooks](docs/ACP.md) · [A2A preview](docs/A2A.md) |
-| Run tests, build packages, or check release readiness | [Development and release](docs/DEVELOPMENT.md) · [Build handoff](builds.md) |
+| Run tests, build packages, or check release readiness | [Development](docs/DEVELOPMENT.md) · [Production release gate](docs/RELEASE-PROCESS.md) |
+| Handle outages, failed upgrades, or security reports | [Operations runbook](docs/OPERATIONS-RUNBOOK.md) · [Security](SECURITY.md) |
 
 ## Contributing
 
-Use a small, focused pull request against `main`. Include the test command,
+Work in a small dev branch and follow the [release process](docs/RELEASE-PROCESS.md) before opening a release PR into `main`. Include the test command,
 OS and architecture, and whether you used a fixture or a live service.
 Start with the locked build and formatting checks:
 
