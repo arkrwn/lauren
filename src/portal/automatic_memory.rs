@@ -424,15 +424,31 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         })
         .transpose()?;
     let correction = body.get("correct");
+    let addition = body.get("remember");
+    ensure!(
+        addition.is_none()
+            || (correction.is_none() && enabled.is_none() && !clear && forget.is_none()),
+        "Add a single memory without other changes."
+    );
     ensure!(
         correction.is_none() || (enabled.is_none() && !clear && forget.is_none()),
         "Correct a single record without other changes."
     );
-    let update = enabled.is_some() || clear || forget.is_some() || correction.is_some();
+    let update = enabled.is_some()
+        || clear
+        || forget.is_some()
+        || correction.is_some()
+        || addition.is_some();
     if update && body["revision"].as_str() != Some(&revision) {
         return Err(crate::settings_store::Stale.into());
     }
-    let Some(mut db) = private_sql::open(config, profile, NAMESPACE, enabled == Some(true))? else {
+    let Some(mut db) = private_sql::open(
+        config,
+        profile,
+        NAMESPACE,
+        enabled == Some(true) || addition.is_some(),
+    )?
+    else {
         ensure!(
             correction.is_none(),
             "This record changed or expired. Reload memory first."
@@ -440,14 +456,45 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         return Ok(json!({"enabled":false,"records":[]}));
     };
     if update {
+        // Keep the empty schema on a rejected first addition; later reads
+        // must still be able to open a newly created profile store.
+        initialize(&db)?;
         let tx = db.transaction_with_behavior(Immediate)?;
-        initialize(&tx)?;
         prune_expired(&tx)?;
         tx.execute(
             "UPDATE state SET enabled=coalesce(?1,enabled),epoch=epoch+1 WHERE id=1",
             [enabled],
         )?;
-        if let Some(input) = correction {
+        if let Some(value) = addition {
+            let text = value.as_str().context("Enter an owner statement.")?.trim();
+            let Some(Candidate::Remember { kind, canonical }) = candidate(text) else {
+                anyhow::bail!(
+                    "Use an owner statement such as ‘I prefer …’ or ‘Gue rasa …’, without secrets."
+                );
+            };
+            let count: i64 = tx.query_row("SELECT count(*) FROM entries", [], |row| row.get(0))?;
+            ensure!(
+                count < LIMIT,
+                "Memory is full. Forget an existing statement first."
+            );
+            let prior: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE kind=?1 AND canonical=?2)",
+                params![kind, canonical],
+                |row| row.get(0),
+            )?;
+            ensure!(!prior, "That statement is already saved.");
+            save_observation(
+                &tx,
+                kind,
+                &canonical,
+                text,
+                if kind == "fact" {
+                    FACT_TTL
+                } else {
+                    ASSUMPTION_TTL
+                },
+            )?;
+        } else if let Some(input) = correction {
             correct(&tx, input)?;
         } else if clear {
             tx.execute("DELETE FROM entries", [])?;

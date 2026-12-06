@@ -116,7 +116,8 @@ with tempfile.TemporaryDirectory() as tmp:
             current = call("profile", {"name":"personal"})
             def payload(**kw):
                 return dict(name="personal", revision=call("profile", {"name":"personal"})["revision"], **kw)
-            assert not call("memory/automatic", payload())["enabled"]
+            call("memory/automatic", payload(remember="Rejected first statement"), want=400)
+            assert call("memory/automatic", payload()) == {"enabled": False, "records": []}
             call("create", {"name":"work", "revision":current["revision"]})
             call("provider", {"name":"dashboard","revision":payload()["revision"],"provider":{
                 "protocol":"openai_compatible","base_url":fixture_url + "/v1"}})

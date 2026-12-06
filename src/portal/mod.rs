@@ -630,6 +630,8 @@ impl App {
                     3_000_000
                 } else if route == "/api/chat/sync" && self.accounts.is_some() {
                     chat_sync::REQUEST_LIMIT
+                } else if route == "/api/knowledge" {
+                    550_000
                 } else if passkey_route {
                     65536
                 } else if account_route {

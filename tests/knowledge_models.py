@@ -105,6 +105,9 @@ with tempfile.TemporaryDirectory() as tmp:
             corpus.mkdir(mode=0o700, parents=True, exist_ok=True)
             for name, body in {"a.md":"Deployment of the gui process", "b.md":"Deployment docs highlight office wiring"}.items():
                 (corpus/name).write_text(body)
+            call("knowledge", payload(document={"action":"save","title":"bad.exe","text":"Rejected first upload"}), want=400)
+            empty = call("knowledge", payload(query="display"))
+            assert empty["hits"] == [] and empty["last_indexed_at"] is None
             first = call("knowledge", payload(rebuild=True, query="display"))
             assert first["hits"] == [] and not requests
             model = {"port":provider.server_port,"name":"fixture"}
@@ -131,7 +134,31 @@ with tempfile.TemporaryDirectory() as tmp:
             call("knowledge", payload(models={}))
             assert call("knowledge", payload(query="gui"))["hits"][0]["source"] == "a.md"
             assert latest_count == len(requests)
-            print("Optional local Knowledge models: vectors, isolated reranking, malformed fallback and atomic failure")
+            def doc(action, want=200, **fields):
+                return call("knowledge", payload(document=dict(action=action, **fields)), want=want)
+            title = "guide.md"
+            doc("save", title=title, text="A durable fictional capybara reference")
+            saved = doc("read", title=title)
+            assert doc("list")["files"] == [title]
+            assert call("knowledge", payload(query="capybara"))["hits"][0]["source"] == "/portal/guide.md"
+            doc("save", want=400, title=title, text="Duplicate should never replace the first")
+            doc("save", want=400, title="../operator.md", text="Not a permitted portal title")
+            doc("save", want=400, title=title, expected="expired", text="Stale edit")
+            assert doc("read", title=title) == saved
+            call("knowledge", payload(models={"embedding":dict(model,name="broken")}))
+            doc("save", want=400, title=title, expected=saved["revision"], text="Updated fictional koala reference")
+            doc("delete", want=400, title=title, expected=saved["revision"])
+            assert doc("read", title=title) == saved
+            call("knowledge", payload(models={}))
+            assert call("knowledge", payload(query="capybara"))["hits"]
+            doc("save", title=title, expected=saved["revision"], text="Updated fictional koala reference")
+            doc("delete", want=400, title=title, expected=saved["revision"])
+            assert not call("knowledge", payload(query="capybara"))["hits"]
+            call("knowledge", payload(rebuild=True))
+            assert call("knowledge", payload(query="koala"))["hits"]
+            assert (corpus/"b.md").exists()
+            print("Optional local Knowledge models and managed document indexing, lookups, stale edits and atomic rollback")
+
         finally:
             proc.terminate()
             proc.wait(timeout=10)

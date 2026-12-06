@@ -931,3 +931,14 @@ body[data-workspace-view="chat"] .page-heading{
  .topbar-actions{gap:1px}
  .topbar-actions :is(#theme-toggle,#owner-logout){width:36px;min-height:44px}
 }
+
+/* Compact management views inside the existing mobile-safe Settings surface. */
+.studio-tabs, .studio-fields { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .75rem; }
+.studio-tabs button[aria-pressed="true"] { font-weight: 700; box-shadow: inset 0 -2px currentColor; }
+.studio-fields > label { flex: 1 1 10rem; min-width: 0; }
+.studio-map { display: grid; justify-items: center; gap: .9rem; min-width: 0; }
+.studio-map-root { border: 1px solid currentColor; border-radius: 1rem; padding: .45rem .8rem; text-align: center; overflow-wrap: anywhere; }
+.studio-map-branches { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap: .75rem; width: 100%; }
+.studio-map-branch { border-inline-start: 2px solid currentColor; padding-inline-start: .6rem; min-width: 0; }
+.studio-map-branch button { display: block; max-width: 100%; text-align: start; white-space: normal; overflow-wrap: anywhere; margin-block: .25rem; }
+#studio-doc-form textarea { width: 100%; resize: vertical; }

@@ -361,7 +361,9 @@ async function main() {
   assert.equal(await memoryToggle.isChecked(),true);
   await memoryToggle.uncheck();
   await waitText(page.locator("#automatic-memory-status"),"No retained statements.");
+  await page.getByRole("button",{name:"Knowledge",exact:true}).click();
   await waitText(page.locator("#knowledge-status"),"No index yet.");
+  await page.getByRole("button",{name:"References",exact:true}).click();
   await page.getByText("Add a reference",{exact:true}).click();
   await page.getByLabel("Reference text").fill("A local browser fixture reference");
   await page.getByRole("button",{name:"Save reference",exact:true}).click();
@@ -1136,6 +1138,7 @@ async function main() {
   await page.evaluate(()=>window.fixtureMicContext.close());
 
   await mobileNav("Memory & knowledge");
+  await page.getByRole("button",{name:"Current memory",exact:true}).click();
   const ownerMemory = page.getByLabel("Recall and learn from local chat");
   if (!await ownerMemory.isChecked()) await ownerMemory.check();
   await waitText(page.locator("#automatic-memory-status"),"retained statements.");
@@ -1150,6 +1153,7 @@ async function main() {
     return result?.records.some(row=>row.text==="I prefer cobalt blue for fixture diagrams.");
   },null,{timeout:6000});
   await mobileNav("Memory & knowledge");
+  await page.getByRole("button",{name:"Current memory",exact:true}).click();
   const remembered = page.locator("#automatic-memory-list li").filter({hasText:"cobalt blue for fixture diagrams"});
   await remembered.waitFor();
   await remembered.getByText("Why remembered?",{exact:true}).click();
@@ -1168,6 +1172,7 @@ async function main() {
   for(let i=0;i<1024;i++) {
     fs.writeFileSync(path.join(knowledge,`fixture-${i}.md`),`# Source ${i}\nFixture atlas reference${i} is in the local corpus.\n`);
   }
+  await page.getByRole("button",{name:"Knowledge",exact:true}).click();
   await page.getByRole("button",{name:"Rebuild index",exact:true}).click();
   await waitText(page.locator("#knowledge-status"),"1024 documents");
   const searchLatency = [];
@@ -1184,6 +1189,53 @@ async function main() {
   const sortedSearch = [...searchLatency].sort((a,b)=>a-b);
   console.log("Knowledge browser 1024 docs, 10 click-to-visible searches: median="+((sortedSearch[4]+sortedSearch[5])/2)+"ms, max="+sortedSearch[9]+"ms.");
   assert.equal(chatCalls,memoryCalls,"local lexical search must not call the model");
+  await page.getByRole("button",{name:"Current memory",exact:true}).click();
+  await page.getByText("Add memory",{exact:true}).click();
+  await page.getByLabel("Owner statement",{exact:true}).fill("Gue rasa kereta malam lebih nyaman");
+  await page.getByRole("button",{name:"Save memory",exact:true}).click();
+  await waitText(page.locator("#automatic-memory-list"),"kereta malam");
+  await page.getByLabel("Search memory").fill("kereta");
+  assert.equal(await page.locator("#automatic-memory-list li").count(),1);
+  await page.locator("#studio-memory-kind").selectOption("fact");
+  await waitText(page.locator("#automatic-memory-status"),"0 matches");
+  await page.getByRole("button",{name:"Knowledge",exact:true}).click();
+  await page.getByRole("button",{name:"New document",exact:true}).click();
+  await page.getByLabel("Import Markdown or text").setInputFiles({
+    name:"studio-guide.md",mimeType:"text/markdown",buffer:Buffer.from("# Train guide\nExample of fictional Orion station.")
+  });
+  await waitText(page.locator("#studio-doc-status"),"File loaded");
+  await page.getByRole("button",{name:"Save and index",exact:true}).click();
+  await waitText(page.locator("#studio-doc-status"),"Document saved and indexed");
+  await page.getByLabel("Search indexed documents").fill("Orion station");
+  await page.getByRole("button",{name:"Search index",exact:true}).click();
+  await waitText(page.locator("#knowledge-results"),"/portal/studio-guide.md");
+  await page.getByRole("button",{name:"Brain Map",exact:true}).click();
+  await waitText(page.locator("#studio-map"),"kereta malam");
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"brain-map-mobile.png")});
+  await page.getByRole("button",{name:"studio-guide.md",exact:true}).click();
+  await page.getByLabel("Document text").fill("# Train guide\nExample of fictional Juniper terminal.");
+  await page.getByRole("button",{name:"Save and index",exact:true}).click();
+  await waitText(page.locator("#studio-doc-status"),"Document saved and indexed");
+  await page.getByLabel("Search indexed documents").fill("Orion station");
+  await page.getByRole("button",{name:"Search index",exact:true}).click();
+  await waitText(page.locator("#knowledge-status"),"No matching excerpts");
+  await page.getByLabel("Search indexed documents").fill("Juniper terminal");
+  await page.getByRole("button",{name:"Search index",exact:true}).click();
+  await waitText(page.locator("#knowledge-results"),"Juniper terminal");
+  await page.locator("#knowledge-results").getByRole("button",{name:"Open document"}).click();
+  page.once("dialog",dialog => dialog.accept());
+  await page.getByRole("button",{name:"Delete document",exact:true}).click();
+  await waitText(page.locator("#studio-doc-status"),"Document deleted");
+  await waitText(page.locator("#knowledge-status"),"No matching excerpts");
+  await page.getByRole("button",{name:"Brain Map",exact:true}).click();
+  await page.getByRole("button",{name:/kereta malam/}).click();
+  await waitText(page.locator("#automatic-memory-list"),"kereta malam");
+  page.once("dialog",dialog => dialog.accept());
+  await page.locator("#automatic-memory-list").getByRole("button",{name:"Forget",exact:true}).click();
+  await waitText(page.locator("#automatic-memory-status"),"0 matches");
+  assert.equal(chatCalls,memoryCalls,"studio imports, map, search and memory changes need no chat inference");
+
 
   await mobileNav("Tools & handoff");
   const learn = page.locator("#skill-learning");
