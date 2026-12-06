@@ -249,13 +249,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert drafts[worker["id"]]["draft"] == "Fixture dashboard reply"
             assert drafts[worker["id"]]["review"] == "pending"
             assert [item["id"] for item in call("chat/prepared", {"name":"work"})["drafts"]] == [consult["id"]]
-            call("chat/prepared/review", {"name":"work","id":worker["id"],"review":"reviewed"}, want=400)
-            call("chat/prepared/review", {"name":"personal","id":consult["id"],"review":"reviewed"}, want=400)
+            call("chat/prepared/review", {"name":"work","id":worker["id"],"run_ref":worker["run_ref"],"review":"reviewed"}, want=400)
+            call("chat/prepared/review", {"name":"personal","id":consult["id"],"run_ref":consult["run_ref"],"review":"reviewed"}, want=400)
             prior_calls = len(requests)
-            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"reviewed"})
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"run_ref":worker["run_ref"],"review":"reviewed"})
             assert call("chat/prepared", {"name":"personal"})["drafts"][0]["review"] == "reviewed"
-            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"dismissed"})
-            call("chat/prepared/review", {"name":"personal","id":worker["id"],"review":"pending"})
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"run_ref":worker["run_ref"],"review":"dismissed"})
+            call("chat/prepared/review", {"name":"personal","id":worker["id"],"run_ref":worker["run_ref"],"review":"pending"})
             assert len(requests) == prior_calls, "Review states must not dispatch a model or channel."
 
             slow = call("chat/jobs/start", profile_payload(mode="worker",prompt="Fixture stop running worker",passphrase=passphrase))
@@ -265,8 +265,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.05)
             else:
                 raise AssertionError("slow fixture never began")
-            call("chat/jobs/cancel", {"name":"work","id":slow["id"]}, want=400)
-            assert call("chat/jobs/cancel", {"name":"personal","id":slow["id"]})["state"] == "cancelled"
+            call("chat/jobs/cancel", {"name":"work","id":slow["id"],"run_ref":slow["run_ref"]}, want=400)
+            assert call("chat/jobs/cancel", {"name":"personal","id":slow["id"],"run_ref":slow["run_ref"]})["state"] == "cancelled"
             time.sleep(2.2)
             stopped = next(j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["id"] == slow["id"])
             assert stopped["state"] == "cancelled" and stopped["reply"] is None
@@ -279,8 +279,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert job_state(schedule["id"])["state"] == "scheduled"
             assert job_state(schedule["id"])["run_at"] == future
             assert all(j["id"] != schedule["id"] for j in call("chat/jobs", {"name":"work"})["jobs"])
-            call("chat/jobs/cancel", {"name":"work","id":schedule["id"]}, want=400)
-            assert call("chat/jobs/cancel", {"name":"personal","id":schedule["id"]})["state"] == "cancelled"
+            call("chat/jobs/cancel", {"name":"work","id":schedule["id"],"run_ref":schedule["run_ref"]}, want=400)
+            assert call("chat/jobs/cancel", {"name":"personal","id":schedule["id"],"run_ref":schedule["run_ref"]})["state"] == "cancelled"
             due = int(time.time())+5
             will_run = call("chat/jobs/schedule", profile_payload(prompt="scheduled approved route", run_at=due))
             assert not any("scheduled approved route" in str(req[2]) for req in requests)
@@ -383,13 +383,17 @@ with tempfile.TemporaryDirectory() as tmp:
         disk = home / "lauren.scheduled-jobs.vault"
         assert disk.exists() and disk.stat().st_mode & 0o077 == 0
         assert persisted_prompt.encode() not in disk.read_bytes()
-        assert call("chat/jobs", {"name":"personal"})["jobs"][0]["id"] == scheduled["id"]
+        row = call("chat/jobs", {"name":"personal"})["jobs"][0]
+        assert row["id"] == scheduled["id"] and row["run_ref"] == scheduled["run_ref"]
+        assert row["checkpoint"] == "pending"
         duplicate = subprocess.run([binary,"portal","--port","0"],env=env,capture_output=True,text=True,timeout=5)
         assert duplicate.returncode and "another portal is handling durable schedules" in duplicate.stderr
         cancelled = call("chat/jobs/schedule", profile_payload(prompt="Fixture cancelled durable task",
                          run_at=scheduled_for, durable=True))
-        call("chat/jobs/cancel", {"name":"work","id":cancelled["id"]}, want=400)
-        assert call("chat/jobs/cancel", {"name":"personal","id":cancelled["id"]})["state"] == "cancelled"
+        call("chat/jobs/cancel", {"name":"personal","id":cancelled["id"]}, want=400)
+        call("chat/jobs/cancel", {"name":"personal","id":cancelled["id"],"run_ref":"0" * 64}, want=400)
+        call("chat/jobs/cancel", {"name":"work","id":cancelled["id"],"run_ref":cancelled["run_ref"]}, want=400)
+        assert call("chat/jobs/cancel", {"name":"personal","id":cancelled["id"],"run_ref":cancelled["run_ref"]})["state"] == "cancelled"
         key_before_restart = len(requests)
     finally:
         child.terminate()
@@ -425,8 +429,10 @@ with tempfile.TemporaryDirectory() as tmp:
         active = call("chat/jobs", {"name":"personal"})["jobs"]
         restored, = [job for job in active if job["task"] == persisted_prompt]
         assert restored["state"] == "complete" and restored["reply"] == "Fixture dashboard reply"
+        assert restored["run_ref"] == scheduled["run_ref"] and restored["checkpoint"] == "completed"
         overdue, = [job for job in active if job["task"] == overdue_task]
         assert overdue["state"] == "needs_review" and overdue["reply"] is None
+        assert overdue["checkpoint"] == "missed"
         assert checked_count == len(requests), "Restart must not replay completed or missed work."
         call("chat/jobs/schedule", profile_payload(prompt=crash_task, run_at=int(time.time()) + 4, durable=True))
         assert waiting_on_provider.wait(12), "Provider was not contacted for the crash fixture."
@@ -441,7 +447,7 @@ with tempfile.TemporaryDirectory() as tmp:
         active = call("chat/jobs", {"name":"personal"})["jobs"]
         interrupted, = [job for job in active if job["task"] == crash_task]
         assert interrupted["state"] == "needs_review", active
-        assert interrupted["reply"] is None
+        assert interrupted["reply"] is None and interrupted["checkpoint"] == "interrupted"
         assert "Not rerun automatically" in interrupted["error"]
         assert all(job["task"] != crash_task for job in call("chat/jobs", {"name":"work"})["jobs"])
         time.sleep(.5)
@@ -478,17 +484,35 @@ with tempfile.TemporaryDirectory() as tmp:
         recovered = [j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["state"] == "scheduled"]
         assert len(recovered) == 3
         event_id = recovered[0]["id"]
-        call("chat/jobs/cancel", {"name":"work","id":event_id,"series":True}, want=400)
-        assert call("chat/jobs/cancel", {"name":"personal","id":event_id,"series":True})["cancelled"] == 3
+        event_ref = recovered[0]["run_ref"]
+        call("chat/jobs/cancel", {"name":"work","id":event_id,"run_ref":event_ref,"series":True}, want=400)
+        assert call("chat/jobs/cancel", {"name":"personal","id":event_id,"run_ref":event_ref,"series":True})["cancelled"] == 3
         assert all(j["state"] == "cancelled" for j in call("chat/jobs", {"name":"personal"})["jobs"] if j.get("series"))
         assert not any(recurring_prompt in str(req[2]) for req in requests)
     finally:
         child.terminate()
         child.wait(timeout=12)
 
+    stale_durable_prompt = "Fixture durable configuration checked on restart"
     child, origin, key = open_qa_portal()
     try:
         assert not any(j.get("series") for j in call("chat/jobs", {"name":"personal"})["jobs"])
+        stale_durable = call("chat/jobs/schedule", profile_payload(
+            prompt=stale_durable_prompt, run_at=int(time.time())+120, durable=True))
+        before = len(requests)
+    finally:
+        child.terminate()
+        child.wait(timeout=12)
+
+    with cfg.open("a") as f:
+        f.write("\n# never silently reuse a schedule with a changed revision\n")
+    child, origin, key = open_qa_portal()
+    try:
+        changed, = [job for job in call("chat/jobs", {"name":"personal"})["jobs"]
+                    if job["task"] == stale_durable_prompt]
+        assert changed["run_ref"] == stale_durable["run_ref"] and changed["state"] == "needs_review"
+        assert changed["checkpoint"] == "configuration_changed"
+        assert len(requests) == before, "A stale confirmed revision must not dispatch."
     finally:
         child.terminate()
         child.wait(timeout=12)

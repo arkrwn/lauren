@@ -77,3 +77,11 @@ model call, permission revocation, rename/delete, and bounded opt-in context.
 The team test also exercises an explicit Knowledge source and a user-level
 tool restriction. Both tests simulate the model and use the same loopback
 port; run them sequentially from a clean Linux environment.
+
+For audit acceptance, run `node tests/portal_audit_browser.cjs /absolute/path/to/lauren`
+sequentially with the other team browser suites. The fixture enrolls test
+accounts and asserts SIEM schema, redaction, and authorization outcomes.
+Run `python3 tests/audit_vector_mtls.py /absolute/path/to/vector` with
+OpenSSL installed to exercise a local Vector receiver, trusted client,
+untrusted certificate, wrong server hostname, and rejected plaintext.
+These fixtures do not use a production SIEM.

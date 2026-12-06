@@ -30,7 +30,7 @@ use std::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, oneshot},
 };
 use zeroize::Zeroizing;
 
@@ -41,23 +41,28 @@ const MAX_FRAME: usize = 32_768;
 const MAX_TEXT: usize = 16_384;
 const SEEN_MAX: usize = 120;
 const SEEN_TTL: Duration = Duration::from_secs(600);
+const TASKS_MAX: usize = 16;
+const TASK_TTL: Duration = Duration::from_secs(300);
+const MAX_TASK_REPLY: usize = 16_384;
 const TOKEN_LABEL: &[u8] = b"lauren-a2a-v1 bearer";
-const USAGE: &str = "Usage: lauren a2a PROFILE --token-file PATH [--port PORT] [--config PATH]";
+const USAGE: &str =
+    "Usage: lauren a2a PROFILE --token-file PATH [--port PORT] [--config PATH] [--tasks]";
 
 struct State {
     token_tag: hmac::Tag,
     port: u16,
-    in_flight: Semaphore,
+    in_flight: Arc<Semaphore>,
+    tasks: Option<Mutex<HashMap<String, Job>>>,
     seen: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
+struct Envelope<P> {
     jsonrpc: String,
     id: Value,
     method: String,
-    params: SendParams,
+    params: P,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +103,27 @@ struct Turn {
     id: Value,
     message_id: String,
     text: String,
+    task_requested: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetParams {
+    id: String,
+    #[serde(default, rename = "historyLength")]
+    _history_length: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelParams {
+    id: String,
+}
+
+enum Operation {
+    Send(Turn),
+    Get(Value, String),
+    Cancel(Value, String),
 }
 
 struct RpcFailure {
@@ -117,7 +143,7 @@ fn rpc_id(value: &Value) -> Option<Value> {
         .cloned()
 }
 
-fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
+fn parse_request(body: &[u8], tasks_enabled: bool) -> std::result::Result<Operation, RpcFailure> {
     let bad_envelope = |id| RpcFailure {
         id,
         code: -32600,
@@ -135,7 +161,7 @@ fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
         return Err(bad_envelope(id));
     }
     match value["method"].as_str() {
-        Some("SendMessage") => {}
+        Some("SendMessage" | "GetTask" | "CancelTask") => {}
         Some(
             "CreateTaskPushNotificationConfig"
             | "GetTaskPushNotificationConfig"
@@ -148,18 +174,11 @@ fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
                 message: "A2A push notifications are not supported.",
             });
         }
-        Some(
-            "SendStreamingMessage"
-            | "SubscribeToTask"
-            | "GetTask"
-            | "ListTasks"
-            | "CancelTask"
-            | "GetExtendedAgentCard",
-        ) => {
+        Some("SendStreamingMessage" | "SubscribeToTask" | "ListTasks" | "GetExtendedAgentCard") => {
             return Err(RpcFailure {
                 id,
                 code: -32004,
-                message: "Only a synchronous stateless text message is supported.",
+                message: "The requested A2A operation is not supported.",
             });
         }
         Some(_) => {
@@ -186,17 +205,44 @@ fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
         code: -32602,
         message: "Expected fresh text parts with no context, tasks, metadata, or callbacks.",
     };
-    let env: Envelope = serde_json::from_slice(body).map_err(|_| bad_params())?;
+    let method = value["method"].as_str().expect("checked method");
+    if matches!(method, "GetTask" | "CancelTask") {
+        if !tasks_enabled {
+            return Err(RpcFailure {
+                id,
+                code: -32004,
+                message: "Task operations are disabled.",
+            });
+        }
+        let parse_id = if method == "GetTask" {
+            serde_json::from_slice::<Envelope<GetParams>>(body)
+                .ok()
+                .filter(|e| e.jsonrpc == "2.0" && e.id == id && e.method == method)
+                .map(|e| e.params.id)
+        } else {
+            serde_json::from_slice::<Envelope<CancelParams>>(body)
+                .ok()
+                .filter(|e| e.jsonrpc == "2.0" && e.id == id && e.method == method)
+                .map(|e| e.params.id)
+        };
+        let task = parse_id.ok_or_else(bad_params)?;
+        return if method == "GetTask" {
+            Ok(Operation::Get(id, task))
+        } else {
+            Ok(Operation::Cancel(id, task))
+        };
+    }
+    let env: Envelope<SendParams> = serde_json::from_slice(body).map_err(|_| bad_params())?;
     debug_assert!(env.id == id && env.jsonrpc == "2.0" && env.method == "SendMessage");
     let SendParams {
         message,
         configuration,
     } = env.params;
-    if configuration.return_immediately || configuration.history_length != 0 {
+    if (!tasks_enabled && configuration.return_immediately) || configuration.history_length != 0 {
         return Err(RpcFailure {
             id,
             code: -32004,
-            message: "Asynchronous responses and task history are not supported.",
+            message: "The request asks for a disabled task mode or task history.",
         });
     }
     if !configuration.accepted_output_modes.is_empty()
@@ -241,11 +287,12 @@ fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
     if text.trim().is_empty() || text.len() > MAX_TEXT || text.contains('\0') {
         return Err(bad_params());
     }
-    Ok(Turn {
+    Ok(Operation::Send(Turn {
         id,
         text,
         message_id: message.message_id,
-    })
+        task_requested: configuration.return_immediately,
+    }))
 }
 
 fn token_shape(text: &str) -> bool {
@@ -314,10 +361,12 @@ fn expected_host(headers: &HeaderMap, port: u16) -> bool {
     })
 }
 
-fn agent_card(port: u16) -> Value {
+fn agent_card(port: u16, tasks_enabled: bool) -> Value {
     json!({
         "name": "Lauren Local A2A",
-        "description": "A stateless text-only Linux Foundation A2A preview.",
+        "description": if tasks_enabled {
+            "Local text-only A2A with opt-in ephemeral task polling and cancellation."
+        } else { "A stateless text-only Linux Foundation A2A preview." },
         "version": env!("CARGO_PKG_VERSION"),
         "supportedInterfaces": [{
             "url": format!("http://127.0.0.1:{port}{RPC}"),
@@ -356,6 +405,8 @@ fn reject(code: StatusCode, message: &str) -> Response<Full<Bytes>> {
 fn rpc_error(id: Value, code: i32, message: &str) -> Response<Full<Bytes>> {
     let mut error = json!({"code":code,"message":message});
     let reason = match code {
+        -32001 => Some("TASK_NOT_FOUND"),
+        -32002 => Some("TASK_NOT_CANCELABLE"),
         -32003 => Some("PUSH_NOTIFICATION_NOT_SUPPORTED"),
         -32004 => Some("UNSUPPORTED_OPERATION"),
         -32005 => Some("CONTENT_TYPE_NOT_SUPPORTED"),
@@ -446,12 +497,154 @@ fn claim(seen: &mut HashMap<[u8; 32], Instant>, id: &str, now: Instant) -> Claim
     Claim::Accepted
 }
 
-async fn handle<B, F, Fut>(req: Request<B>, state: &State, answer: F) -> Response<Full<Bytes>>
+enum JobStatus {
+    Working(oneshot::Sender<()>),
+    Completed(String),
+    Failed,
+    Canceled,
+}
+
+struct Job {
+    context: String,
+    artifact: String,
+    status: JobStatus,
+    expires: Instant,
+}
+
+impl Job {
+    fn response(&self, id: Value, task: &str, wrapped: bool) -> Response<Full<Bytes>> {
+        let state = match &self.status {
+            JobStatus::Working(_) => "TASK_STATE_WORKING",
+            JobStatus::Completed(_) => "TASK_STATE_COMPLETED",
+            JobStatus::Failed => "TASK_STATE_FAILED",
+            JobStatus::Canceled => "TASK_STATE_CANCELED",
+        };
+        let mut result = json!({"id":task,"contextId":self.context,"status":{"state":state}});
+        if let JobStatus::Completed(text) = &self.status {
+            result["artifacts"] = json!([{"artifactId":self.artifact,"parts":[{"text":text}]}]);
+        }
+        if wrapped {
+            result = json!({"task":result});
+        }
+        response(
+            StatusCode::OK,
+            json!({"jsonrpc":"2.0","id":id,"result":result}),
+        )
+    }
+}
+
+fn fresh_ids() -> Result<[String; 3]> {
+    let mut bytes = [0_u8; 48];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("Randomness unavailable."))?;
+    Ok(std::array::from_fn(|slot| {
+        bytes[slot * 16..(slot + 1) * 16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }))
+}
+
+async fn get_or_cancel(
+    tasks: &Mutex<HashMap<String, Job>>,
+    id: Value,
+    task: String,
+    cancel: bool,
+) -> Response<Full<Bytes>> {
+    if task.len() != 32 || !task.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return rpc_error(id, -32001, "Task not found.");
+    }
+    let mut tasks = tasks.lock().await;
+    let now = Instant::now();
+    tasks.retain(|_, job| now < job.expires);
+    let Some(job) = tasks.get_mut(&task) else {
+        return rpc_error(id, -32001, "Task not found.");
+    };
+    if cancel {
+        if !matches!(job.status, JobStatus::Working(_)) {
+            return rpc_error(id, -32002, "The task is already terminal.");
+        }
+        if let JobStatus::Working(signal) = std::mem::replace(&mut job.status, JobStatus::Canceled)
+        {
+            let _ = signal.send(());
+        }
+        job.expires = now + TASK_TTL;
+    }
+    job.response(id, &task, false)
+}
+
+async fn enqueue<Fut>(
+    state: &Arc<State>,
+    id: Value,
+    message_id: &str,
+    answer: impl FnOnce() -> Fut + Send + 'static,
+) -> Response<Full<Bytes>>
+where
+    Fut: Future<Output = Result<String>> + Send + 'static,
+{
+    let Ok(permit) = state.in_flight.clone().try_acquire_owned() else {
+        return rpc_error(id, -32000, "Another A2A turn is active.");
+    };
+    let tasks = state.tasks.as_ref().expect("tasks enabled by parser");
+    let mut jobs = tasks.lock().await;
+    let now = Instant::now();
+    jobs.retain(|_, job| now < job.expires);
+    if jobs.len() >= TASKS_MAX {
+        return rpc_error(id, -32000, "A2A task storage limit reached.");
+    }
+    let Ok([task, context, artifact]) = fresh_ids() else {
+        return rpc_error(id, -32603, "Cannot construct the agent task.");
+    };
+    if jobs.contains_key(&task) {
+        return rpc_error(id, -32603, "Cannot construct the agent task.");
+    }
+    match claim(&mut *state.seen.lock().await, message_id, now) {
+        Claim::Duplicate => return rpc_error(id, -32000, "A2A message id already accepted."),
+        Claim::Full => return rpc_error(id, -32000, "A2A request limit reached."),
+        Claim::Accepted => {}
+    }
+    let (cancel, mut cancellation) = oneshot::channel();
+    let job = Job {
+        context,
+        artifact,
+        status: JobStatus::Working(cancel),
+        expires: now + TASK_TTL,
+    };
+    let reply = job.response(id, &task, true);
+    jobs.insert(task.clone(), job);
+    drop(jobs);
+    let state = state.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        // Delay constructing the model future unless cancellation has not won.
+        let result = tokio::select! {
+            biased;
+            _ = &mut cancellation => return,
+            result = tokio::time::timeout(Duration::from_secs(60), async move { answer().await }) => result,
+        };
+        let mut tasks = state.tasks.as_ref().expect("configured tasks").lock().await;
+        if let Some(job) = tasks.get_mut(&task)
+            && matches!(job.status, JobStatus::Working(_))
+        {
+            job.status = match result {
+                Ok(Ok(text)) if !text.trim().is_empty() && text.len() <= MAX_TASK_REPLY => {
+                    JobStatus::Completed(text)
+                }
+                _ => JobStatus::Failed,
+            };
+            job.expires = Instant::now() + TASK_TTL;
+        }
+    });
+    reply
+}
+
+async fn handle<B, F, Fut>(req: Request<B>, state: &Arc<State>, answer: F) -> Response<Full<Bytes>>
 where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    F: FnOnce(String) -> Fut,
-    Fut: Future<Output = Result<String>>,
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<String>> + Send + 'static,
 {
     use StatusCode as C;
     let headers = req.headers();
@@ -475,7 +668,7 @@ where
         return reply;
     }
     if req.method() == Method::GET {
-        return response(C::OK, agent_card(state.port));
+        return response(C::OK, agent_card(state.port, state.tasks.is_some()));
     }
     if !json_media(headers) {
         return reject(C::UNSUPPORTED_MEDIA_TYPE, "Use application/json.");
@@ -506,10 +699,27 @@ where
         id,
         message_id,
         text,
-    } = match parse_turn(&body) {
-        Ok(turn) => turn,
+        task_requested,
+    } = match parse_request(&body, state.tasks.is_some()) {
+        Ok(Operation::Send(turn)) => turn,
+        Ok(Operation::Get(id, task)) => {
+            return get_or_cancel(
+                state.tasks.as_ref().expect("tasks enabled"),
+                id,
+                task,
+                false,
+            )
+            .await;
+        }
+        Ok(Operation::Cancel(id, task)) => {
+            return get_or_cancel(state.tasks.as_ref().expect("tasks enabled"), id, task, true)
+                .await;
+        }
         Err(e) => return rpc_error(e.id, e.code, e.message),
     };
+    if task_requested {
+        return enqueue(state, id, &message_id, move || answer(text)).await;
+    }
     let Ok(_permit) = state.in_flight.try_acquire() else {
         return rpc_error(id, -32000, "Another A2A turn is active.");
     };
@@ -537,8 +747,10 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
         .filter(|n| crate::settings_store::name_valid(n))
         .context(USAGE)?;
     let (mut config, mut token, mut port) = (None, None, None);
+    let mut tasks_enabled = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--tasks") if !tasks_enabled => tasks_enabled = true,
             Some("--token-file") if token.is_none() => {
                 token = Some(PathBuf::from(args.next().context(USAGE)?))
             }
@@ -566,9 +778,30 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
     let state = Arc::new(State {
         token_tag,
         port: addr.port(),
-        in_flight: Semaphore::new(1),
+        in_flight: Arc::new(Semaphore::new(1)),
         seen: Mutex::new(HashMap::new()),
+        tasks: tasks_enabled.then(|| Mutex::new(HashMap::new())),
     });
+    if tasks_enabled {
+        let state = Arc::downgrade(&state);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                tick.tick().await;
+                let Some(state) = state.upgrade() else {
+                    break;
+                };
+                let now = Instant::now();
+                state
+                    .tasks
+                    .as_ref()
+                    .expect("tasks enabled")
+                    .lock()
+                    .await
+                    .retain(|_, job| now < job.expires);
+            }
+        });
+    }
     let connections = Arc::new(Semaphore::new(24));
     println!("http://{addr}{RPC}");
     loop {
@@ -608,21 +841,26 @@ pub(crate) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, fs, os::unix::fs::PermissionsExt};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const VALID: &str = r#"{"jsonrpc":"2.0","id":"req-1","method":"SendMessage","params":{"message":{"messageId":"message-1","role":"ROLE_USER","parts":[{"text":"first"},{"text":"second"}]}}}"#;
 
-    fn state() -> State {
-        State {
+    fn state() -> Arc<State> {
+        Arc::new(State {
             token_tag: hmac::sign(
                 &hmac::Key::new(hmac::HMAC_SHA256, TOKEN.as_bytes()),
                 TOKEN_LABEL,
             ),
             port: 35150,
-            in_flight: Semaphore::new(1),
+            in_flight: Arc::new(Semaphore::new(1)),
             seen: Mutex::new(HashMap::new()),
-        }
+            tasks: None,
+        })
     }
 
     fn request(
@@ -645,6 +883,13 @@ mod tests {
 
     async fn payload(response: Response<Full<Bytes>>) -> Value {
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    fn parse_turn(body: &[u8]) -> std::result::Result<Turn, RpcFailure> {
+        parse_request(body, false).map(|op| match op {
+            Operation::Send(turn) => turn,
+            _ => unreachable!(),
+        })
     }
 
     #[test]
@@ -731,12 +976,13 @@ mod tests {
     #[tokio::test]
     async fn returns_v1_message_without_retained_context_and_rejects_replays() {
         let state = state();
-        let count = &Cell::new(0);
+        let count = Arc::new(AtomicUsize::new(0));
+        let called = count.clone();
         let reply = handle(
             request(Method::POST, RPC, Some(TOKEN), VALID),
             &state,
-            |text| async move {
-                count.set(count.get() + 1);
+            move |text| async move {
+                called.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(text, "first\nsecond");
                 Ok("fixture reply".into())
             },
@@ -763,7 +1009,7 @@ mod tests {
         )
         .await;
         assert_eq!(payload(reply).await["error"]["code"], -32000);
-        assert_eq!(count.get(), 1);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
@@ -839,6 +1085,36 @@ mod tests {
         fs::remove_file(&link).unwrap();
         fs::hard_link(&source, &link).unwrap();
         assert!(token_from_file(&source).is_err());
+    }
+
+    #[tokio::test]
+    async fn task_storage_refuses_overflow_and_drops_expired_results() {
+        let mut state = state();
+        Arc::get_mut(&mut state).unwrap().tasks = Some(Mutex::new(HashMap::new()));
+        let jobs = state.tasks.as_ref().unwrap();
+        let now = Instant::now();
+        let task_id = |n: usize| format!("{n:032x}");
+        for n in 0..TASKS_MAX {
+            jobs.lock().await.insert(
+                task_id(n),
+                Job {
+                    context: "x".into(),
+                    artifact: "y".into(),
+                    status: JobStatus::Completed("fixture result".into()),
+                    expires: now + TASK_TTL,
+                },
+            );
+        }
+        let unusable = enqueue(&state, json!("bounded"), "new-message", || async {
+            panic!("full storage admitted a model call")
+        })
+        .await;
+        assert_eq!(payload(unusable).await["error"]["code"], -32000);
+        assert_eq!(jobs.lock().await.len(), TASKS_MAX);
+        jobs.lock().await.get_mut(&task_id(0)).unwrap().expires = now;
+        let unavailable = get_or_cancel(jobs, json!("expired"), task_id(0), false).await;
+        assert_eq!(payload(unavailable).await["error"]["code"], -32001);
+        assert!(!jobs.lock().await.contains_key(&task_id(0)));
     }
 
     #[test]

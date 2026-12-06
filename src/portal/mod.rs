@@ -1,5 +1,6 @@
 mod access;
 mod account_auth;
+mod audit;
 mod automatic_memory;
 mod chat;
 mod chat_sync;
@@ -75,6 +76,7 @@ struct App {
     jobs: jobs::Jobs,
     offer_setup: bool,
     accounts: Option<Arc<PortalAccounts>>,
+    audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
 }
 enum Authorization {
@@ -334,6 +336,7 @@ SHA-256: {}",
         jobs: queued,
         offer_setup,
         accounts,
+        audit: audit::Audit::from_env()?,
         vault_checks: Arc::new(Semaphore::new(2)),
     });
     if app.accounts.is_some() {
@@ -471,7 +474,7 @@ fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
         };
         let event = match result {
             Ok(result) => {
-                let mut done = json!({"done":true,"usage":result.usage});
+                let mut done = json!({"done":true,"usage":result.usage,"memory_sources":result.memory_sources});
                 if let Some(review) = review {
                     done["review"] = review.finish();
                 }
@@ -496,6 +499,36 @@ fn error(code: StatusCode, message: &str) -> Reply {
 }
 impl App {
     async fn handle(&self, req: Request<Incoming>) -> Reply {
+        let Some(sink) = &self.audit else {
+            return self.handle_request(req, None).await;
+        };
+        let Some(action) = audit::classify(req.uri().path()) else {
+            return self.handle_request(req, None).await;
+        };
+        if req.method() != hyper::Method::POST {
+            return self.handle_request(req, None).await;
+        }
+        let Ok(mut event) = sink.event(action) else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Security audit is unavailable.",
+            );
+        };
+        let response = self.handle_request(req, Some(&mut event)).await;
+        let status = response.status();
+        if !status.is_success() || event.success {
+            // Never change the outcome of a mutation that has already run.
+            // Missing results are detectable from the committed attempt records.
+            sink.record(&event, "result", Some(status.as_u16())).await;
+        }
+        response
+    }
+
+    async fn handle_request(
+        &self,
+        req: Request<Incoming>,
+        event: Option<&mut audit::Event>,
+    ) -> Reply {
         let header = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
         let proxy = matches!(self.auth, Authorization::AccessProxy);
         if header("host") != Some(&*self.authority) || req.uri().authority().is_some() {
@@ -704,6 +737,89 @@ impl App {
         let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
             return error(StatusCode::BAD_REQUEST, "Invalid request.");
         };
+        if let (Some(sink), Some(event)) = (&self.audit, event) {
+            event.read_body(sink, &body);
+            let mut audit_claim = false;
+            if let Some(accounts) = &self.accounts {
+                event.actor_kind = "unauthenticated";
+                if let Some(cookie) = session.clone() {
+                    let accounts = Arc::clone(accounts);
+                    let actor = tokio::task::spawn_blocking(move || {
+                        accounts.store.audit_actor(&cookie, accounts.team)
+                    })
+                    .await;
+                    match actor {
+                        Ok(Ok(Some((kind, username)))) => {
+                            event.actor_kind = kind;
+                            event.principal = sink.principal(&username);
+                        }
+                        Ok(Ok(None)) => (),
+                        _ if event.required => {
+                            return error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "Security audit identity unavailable.",
+                            );
+                        }
+                        _ => (),
+                    }
+                }
+                if event.action == "owner.claim"
+                    && accounts.bootstrap.as_ref().is_some_and(|key| {
+                        body.get("setup_code")
+                            .and_then(Value::as_str)
+                            .is_some_and(|code| key.accepts(code))
+                    })
+                {
+                    let accounts = Arc::clone(accounts);
+                    audit_claim =
+                        match tokio::task::spawn_blocking(move || accounts.store.has_owner()).await
+                        {
+                            Ok(Ok(has_owner)) => !has_owner,
+                            _ => {
+                                return error(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "Owner enrollment unavailable.",
+                                );
+                            }
+                        };
+                }
+            } else {
+                event.actor_kind = "legacy_portal";
+            }
+            // Route handlers still authorize independently; do not grant a
+            // principal anything here. This admits only plausible mutations
+            // to the reserved durable audit lane.
+            let protected_write = if !account_route {
+                true // Existing owner/bearer + origin gates above already passed.
+            } else {
+                match route.as_str() {
+                    "/api/account/register" => audit_claim,
+                    "/api/team/admin" => event.actor_kind == "owner_account",
+                    "/api/team/enroll" => matches!(
+                        (event.actor_kind, event.action),
+                        ("member_password_setup", "member.password.rotate")
+                            | ("member_mfa_setup", "member.mfa.confirm")
+                    ),
+                    _ => matches!(event.actor_kind, "owner_account" | "owner_enrollment"),
+                }
+            };
+            if event.required && protected_write {
+                if route == "/api/team/enroll" && !sink.admit_enrollment(event.principal.as_deref())
+                {
+                    return error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Wait before trying account enrollment again.",
+                    );
+                }
+                if !sink.record(event, "attempt", None).await {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "No change was made because the security audit spool is unavailable.",
+                    );
+                }
+                event.attempted = true;
+            }
+        }
         if account_route {
             return match &self.accounts {
                 Some(accounts) if route.starts_with("/api/team/") && accounts.team => {

@@ -100,6 +100,10 @@ fn valid_sources(sources: &[String]) -> bool {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::portal) enum AdminAction {
     List,
+    Preview {
+        username: Option<String>,
+        group: Option<String>,
+    },
     SaveGroup {
         name: String,
         profile: String,
@@ -363,6 +367,52 @@ impl AccountStore {
                 let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?,"denied_tools":Tool::from_mask(r.get(5)?)})))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"groups":groups,"members":members})
+            }
+            AdminAction::Preview { username, group } => {
+                let (group, phase, restrictions) = match (username, group) {
+                    (None, Some(group)) => {
+                        let Some(group) = normalized_username(&group) else {
+                            return Ok(reject());
+                        };
+                        (group, "proposed", 0)
+                    }
+                    (Some(username), None) => {
+                        let Some(username) = normalized_username(&username) else {
+                            return Ok(reject());
+                        };
+                        let Some((group, phase, enabled, expires, denied)) = tx.query_row(
+                            "SELECT group_name,phase,enabled,temporary_expires,denied_tools FROM members WHERE username=?1",
+                            [username],
+                            |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,i64>(4)?)),
+                        ).optional()? else {
+                            return Ok(reject());
+                        };
+                        let phase = match (enabled, phase) {
+                            (false, _) => "disabled",
+                            (true, 0) if expires.is_some_and(|time| time <= now) => "expired",
+                            (true, 0) => "password_pending",
+                            (true, 1) => "mfa_pending",
+                            (true, 2) => "active",
+                            _ => return Ok(reject()),
+                        };
+                        (group, phase, denied)
+                    }
+                    _ => return Ok(reject()),
+                };
+                let Some((profile, chat, knowledge, tool_mask, sources)) = tx.query_row(
+                    "SELECT profile,allow_chat,allow_knowledge,tool_mask,knowledge_sources FROM account_groups WHERE name=?1",
+                    [&group],
+                    |r| Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?)),
+                ).optional()? else {
+                    return Ok(reject());
+                };
+                let sources = serde_json::from_str::<Vec<String>>(&sources)
+                    .ok()
+                    .filter(|paths| knowledge && valid_sources(paths))
+                    .unwrap_or_default();
+                json!({"group":group,"profile":profile,"state":phase,"chat":chat,
+                    "knowledge":knowledge,"sources":sources,"group_tools":Tool::from_mask(tool_mask),
+                    "tools":Tool::from_mask(tool_mask & !restrictions)})
             }
             AdminAction::SaveGroup {
                 name,

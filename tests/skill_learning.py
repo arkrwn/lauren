@@ -76,12 +76,19 @@ with tempfile.TemporaryDirectory() as tmp:
         assert draft["proposal"] == ["Read the report","Count pending items"]
         assert set(row["run"] for row in draft["observations"]) == {"one","two","three"}
         assert learn("list", name="work") == {"workflows":[]}
-        review = learn("review", workflow="daily", revision=draft["revision"])
+        learn("review", workflow="daily", revision=draft["revision"], status=400)
+        checked = learn("evaluate", workflow="daily", revision=draft["revision"],
+                        positive=old_steps + ["Verify pagination"], negative=list(reversed(old_steps)))
+        assert checked["evaluation"]["passed"] is True
+        review = learn("review", workflow="daily", revision=checked["revision"])
         assert review["reviewed"] is True
 
         stop()
         start()
         assert learn("inspect", workflow="daily") == review
+        restored = learn("rollback", workflow="daily", revision=review["revision"], version=review["revision"])
+        assert restored["reference"] == review["revision"] and not restored["reviewed"]
+        assert restored["observations"] == review["observations"]
         negative = learn("observe", workflow="daily", run="four", outcome="counterexample", steps=[])
         assert negative["state"] == "counterexample" and not negative["reviewed"]
         learn("review", workflow="daily", revision=review["revision"], status=409)

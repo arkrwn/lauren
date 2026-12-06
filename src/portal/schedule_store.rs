@@ -10,7 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-use super::jobs::Schedule;
+use super::jobs::{Review, Schedule};
 
 const NAMESPACE: &str = "portal-schedules-v1";
 const INDEX: &str = "index";
@@ -19,6 +19,66 @@ const HISTORY_LIMIT: usize = 16;
 const HISTORY: &str = "portal-schedules-history-v1";
 const OUTCOMES: &str = "portal-schedules-outcomes-v1";
 const REPLIES: &str = "portal-schedules-replies-v1";
+const CHECKPOINTS: &str = "portal-schedules-checkpoints-v1";
+const REVIEWS: &str = "portal-schedules-reviews-v1";
+
+/// This supplementary namespace leaves the original encrypted outcome schema
+/// readable by an older binary. A missing checkpoint is a legacy record.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Checkpoint {
+    Pending,
+    Claimed,
+    Completed,
+    Failed,
+    Stopped,
+    Interrupted,
+    Missed,
+    ConfigurationChanged,
+    Capacity,
+    Uncertain,
+}
+
+impl Checkpoint {
+    pub(super) fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Pending | Self::Completed => None,
+            Self::Claimed => {
+                Some("Dispatch claimed. The model request may already have been sent.")
+            }
+            Self::Failed => Some(
+                "No completed reply was saved. Check the provider’s usage before deciding whether a new task is needed.",
+            ),
+            Self::Stopped => {
+                Some("Stopped locally. Check the provider’s usage if this run had already started.")
+            }
+            Self::Interrupted => Some(
+                "Not rerun automatically. The portal stopped after claiming the run; the provider may already have received it. Check usage before creating a new task.",
+            ),
+            Self::Missed => Some(
+                "Not rerun automatically. The scheduled time elapsed before this portal could claim the run. Review the task and choose a new time if it’s still needed.",
+            ),
+            Self::ConfigurationChanged => Some(
+                "Not rerun automatically. The confirmed configuration is unavailable or changed. Verify the selected profile and model before creating a new schedule.",
+            ),
+            Self::Capacity => Some(
+                "Not rerun automatically. Two tasks were already running at the scheduled time. Choose a new time if the task is still needed.",
+            ),
+            Self::Uncertain => Some(
+                "Not rerun automatically. The outcome could not be verified. Check provider usage before creating a new task.",
+            ),
+        }
+    }
+}
+
+pub(super) struct Archived {
+    pub(super) id: String,
+    pub(super) entry: Schedule,
+    pub(super) outcome: Outcome,
+    pub(super) phase: Checkpoint,
+    pub(super) reply: Option<String>,
+    pub(super) review: Review,
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -31,18 +91,22 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    pub(super) fn reported(self) -> (&'static str, Option<&'static str>) {
+    pub(super) fn reported(self) -> &'static str {
         match self {
-            Self::Claimed | Self::NeedsReview => (
-                "needs_review",
-                Some("Not rerun automatically. Check the task before starting it again."),
-            ),
-            Self::Complete => ("complete", None),
-            Self::Failed => ("failed", Some("The previous run did not complete.")),
-            Self::Cancelled => (
-                "cancelled",
-                Some("Stopped locally; a request may already have been sent."),
-            ),
+            Self::Claimed | Self::NeedsReview => "needs_review",
+            Self::Complete => "complete",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn fallback_checkpoint(self) -> Checkpoint {
+        match self {
+            Self::Claimed => Checkpoint::Interrupted,
+            Self::NeedsReview => Checkpoint::Uncertain,
+            Self::Complete => Checkpoint::Completed,
+            Self::Failed => Checkpoint::Failed,
+            Self::Cancelled => Checkpoint::Stopped,
         }
     }
 }
@@ -165,7 +229,7 @@ impl ScheduleStore {
         Ok(pending.into_iter().map(|(id, _)| id).collect())
     }
 
-    pub(super) fn history(&self) -> Result<Vec<(Schedule, Outcome, Option<String>)>> {
+    pub(super) fn history(&self) -> Result<Vec<Archived>> {
         if !private_file(&self.path)? {
             return Ok(Vec::new());
         }
@@ -188,11 +252,25 @@ impl ScheduleStore {
             if outcome == Outcome::Claimed {
                 interrupted.push(id.clone());
             }
-            records.push((
-                schedule,
+            let phase = if outcome == Outcome::Claimed {
+                Checkpoint::Interrupted
+            } else {
+                vault
+                    .get(CHECKPOINTS, &id)
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_else(|| outcome.fallback_checkpoint())
+            };
+            records.push(Archived {
+                entry: schedule,
                 outcome,
-                vault.get(REPLIES, &id).map(str::to_owned),
-            ));
+                phase,
+                reply: vault.get(REPLIES, &id).map(str::to_owned),
+                review: vault
+                    .get(REVIEWS, &id)
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default(),
+                id,
+            });
         }
         if !interrupted.is_empty() {
             // The process holds the exclusive schedule lease. All existing
@@ -204,6 +282,11 @@ impl ScheduleStore {
                         &id,
                         &serde_json::to_string(&Outcome::NeedsReview)?,
                     )?;
+                    vault.set(
+                        CHECKPOINTS,
+                        &id,
+                        &serde_json::to_string(&Checkpoint::Interrupted)?,
+                    )?;
                 }
                 Ok(())
             })?;
@@ -213,11 +296,15 @@ impl ScheduleStore {
 
     /// Move a pending row to a bounded archive before any provider work.
     /// This transaction is the only path that can authorize a new dispatch.
-    pub(super) fn archive(&self, id: &str, outcome: Outcome) -> Result<()> {
-        ensure!(
-            matches!(outcome, Outcome::Claimed | Outcome::NeedsReview),
-            "invalid claim outcome"
-        );
+    pub(super) fn archive(&self, id: &str, phase: Checkpoint) -> Result<()> {
+        let outcome = match phase {
+            Checkpoint::Claimed => Outcome::Claimed,
+            Checkpoint::Missed
+            | Checkpoint::ConfigurationChanged
+            | Checkpoint::Capacity
+            | Checkpoint::Uncertain => Outcome::NeedsReview,
+            _ => anyhow::bail!("invalid claim checkpoint"),
+        };
         ensure!(
             private_file(&self.path)?,
             "encrypted schedule storage missing"
@@ -253,9 +340,12 @@ impl ScheduleStore {
                 vault.remove(HISTORY, &removed);
                 vault.remove(OUTCOMES, &removed);
                 vault.remove(REPLIES, &removed);
+                vault.remove(CHECKPOINTS, &removed);
+                vault.remove(REVIEWS, &removed);
             }
             vault.set(HISTORY, id, &raw)?;
             vault.set(OUTCOMES, id, &serde_json::to_string(&outcome)?)?;
+            vault.set(CHECKPOINTS, id, &serde_json::to_string(&phase)?)?;
             history.push(id.to_owned());
             pending.remove(position);
             vault.remove(NAMESPACE, id);
@@ -285,9 +375,32 @@ impl ScheduleStore {
             if let Some(reply) = reply.filter(|reply| !reply.trim().is_empty()) {
                 vault.set(REPLIES, id, &reply[..reply.floor_char_boundary(8192)])?;
             }
-            vault.set(OUTCOMES, id, &serde_json::to_string(&outcome)?)
+            vault.set(OUTCOMES, id, &serde_json::to_string(&outcome)?)?;
+            vault.set(
+                CHECKPOINTS,
+                id,
+                &serde_json::to_string(&outcome.fallback_checkpoint())?,
+            )
         })
         .context("could not store encrypted schedule result")
+    }
+
+    pub(super) fn review(&self, record: &str, review: Review) -> Result<()> {
+        ensure!(
+            private_file(&self.path)?,
+            "encrypted schedule storage missing"
+        );
+        Vault::update(&self.path, self.password.as_bytes(), |vault| {
+            let outcome = vault
+                .get(OUTCOMES, record)
+                .and_then(|raw| serde_json::from_str::<Outcome>(raw).ok());
+            ensure!(
+                outcome == Some(Outcome::Complete) && vault.get(REPLIES, record).is_some(),
+                "completed result is no longer available"
+            );
+            vault.set(REVIEWS, record, &serde_json::to_string(&review)?)
+        })
+        .context("could not update encrypted task review")
     }
 
     /// Discard pending records explicitly cancelled before dispatch.

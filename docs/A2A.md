@@ -62,12 +62,65 @@ parts and 16 KiB of combined UTF-8 text. The process allows one model turn
 at a time and at most 120 newly accepted messages per rolling ten minutes.
 It rejects duplicate IDs in that window, including after a provider error.
 The window and its hashed IDs are in memory only, not retained on restart.
-No peer content is stored by this endpoint; the selected model and decision
-provider can still receive it according to their configured destinations.
+In direct-message mode no peer content is retained by this endpoint. The selected model
+and decision provider can still receive it according to their configured destinations.
 
-The preview does not implement outbound peers, asynchronous tasks, job
-polling, streaming, cancellation, multi-turn context, callbacks, file
-parts, agent skills execution, or A2A protocol certification. Clients that
-always create a context ID or require task results must be adapted for this
-subset. Use a directly configured local peer with the minimal request above;
-compatibility with every third-party peer is not implied.
+Clients that always create a context ID on their first turn must omit it
+for this preview. No caller-supplied context or task ID can append messages
+to an existing request.
+
+## Opt-in task handoff (poll or cancel)
+
+Add `--tasks` to the trusted launcher when the one authorized local peer
+needs an addressable job. Do not give the same bearer to unrelated peers:
+each launcher/token is one authorization scope. With multiple independent
+peers, start separate loopback listeners, separate private token files and
+dedicated profiles. A browser session or another listener does not authorize
+polling or canceling a task on this listener. Do not expose this service as a
+remote endpoint. The token holder is authorized to submit **text to the
+configured model**; it receives no owner privileges.
+
+Set `"configuration": {"returnImmediately": true}` alongside `message` in
+`SendMessage.params`. The response contains `result.task` with the task's
+server-generated `id`, `contextId` and `status.state`. Leave this option out to
+keep the direct message behavior above.
+
+```json
+{"jsonrpc":"2.0","id":"status-1","method":"GetTask","params":{"id":"TASK_ID","historyLength":0}}
+```
+
+```json
+{"jsonrpc":"2.0","id":"cancel-1","method":"CancelTask","params":{"id":"TASK_ID"}}
+```
+
+Both return a Task directly in `result`. Check for `TASK_STATE_WORKING`,
+`TASK_STATE_COMPLETED`, `TASK_STATE_FAILED` or `TASK_STATE_CANCELED`. The
+completed result contains one text artifact in `artifacts[0].parts`; no task
+history is returned. Polling never triggers inference. Wait before polling
+again; a missing or expired task returns `-32001`. Canceling a terminal job
+returns `-32002`. A confirmed cancellation stops Lauren from waiting for the
+provider and ignores a late result. It does not undo work already received
+by the provider or guarantee no charge.
+
+Acceptance is bounded to one model request at a time, a 60-second task
+deadline and sixteen retained task records. Completed output over 16 KiB
+fails; only final result text is retained, in memory. It becomes inaccessible
+five minutes after the terminal transition and is pruned periodically. No
+job, output, pending input, or task ID survives a process restart, and no
+task is automatically retried. Replayed `messageId` values remain refused
+during the existing ten-minute replay window. The configured model and
+optional decision provider still see the submitted text per their own policies.
+
+This preview does not implement outbound peers, task listing, push
+notifications, streaming, callbacks, files, or multi-turn context. It has a
+JSON-RPC loopback simulator regression and an optional interoperability
+check using the official pinned Python SDK. Neither is protocol
+certification or a test of every third-party agent. The provider is always
+a synthetic local fixture in these tests.
+
+```sh
+python3 tests/a2a_local.py target/release/lauren
+python3 -m venv /tmp/lauren-a2a-sdk
+/tmp/lauren-a2a-sdk/bin/pip install 'a2a-sdk==1.4.0'
+LAUREN_TEST_A2A_SDK=1 /tmp/lauren-a2a-sdk/bin/python tests/a2a_local.py target/release/lauren
+```

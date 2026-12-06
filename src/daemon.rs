@@ -1,5 +1,8 @@
+pub(crate) mod channel_status;
+
 use crate::telegram_receipts::Outcome;
 use anyhow::{Context, Result, ensure};
+use channel_status::{Channel, Monitor, ReplyState, Transport};
 use futures_util::{SinkExt, StreamExt};
 use lauren::{
     config::{Config, Profile, Provider, Slack, Telegram, credential},
@@ -39,6 +42,7 @@ pub(crate) struct Runtime {
     http: Client,
     sessions: HashMap<(String, String), Session>,
     settings: PathBuf,
+    monitor: Monitor,
 }
 impl Runtime {
     #[cfg(test)]
@@ -50,7 +54,12 @@ impl Runtime {
             http: Client::builder().no_proxy().build().unwrap(),
             settings: "/unused/settings.toml".into(),
             sessions: HashMap::new(),
+            monitor: Monitor::default(),
         }
+    }
+
+    pub(crate) fn channel_status(&self, channel: Channel) -> channel_status::Reporter {
+        self.monitor.channel(&self.name, channel)
     }
 
     fn check_secrets(&self) -> Result<()> {
@@ -463,12 +472,13 @@ fn require_distinct_slack_credentials<'a>(
 }
 
 pub async fn run(cfg: Config, settings: &Path) -> Result<()> {
-    run_inner(cfg, settings, || Ok(())).await
+    run_inner(cfg, settings, Monitor::default(), || Ok(())).await
 }
 
 pub(crate) async fn run_inner(
     cfg: Config,
     settings: &Path,
+    monitor: Monitor,
     ready: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     use crate::telegram_receipts::Receipts;
@@ -499,6 +509,7 @@ pub(crate) async fn run_inner(
             http: http.clone(),
             sessions: HashMap::new(),
             settings: settings.clone(),
+            monitor: monitor.clone(),
         };
         runtime
             .check_secrets()
@@ -710,6 +721,7 @@ async fn telegram_forever(
     mut receipts: crate::telegram_receipts::Receipts,
 ) {
     use crate::reconnect::{RECONNECT_INITIAL_BACKOFF, jittered, next_backoff};
+    let status = rt.channel_status(Channel::Telegram);
     let mut cursor = crate::telegram_poll::Cursor::default();
     let mut backoff = RECONNECT_INITIAL_BACKOFF;
     report_interrupted(&receipts, &name, "Telegram");
@@ -719,10 +731,12 @@ async fn telegram_forever(
         let mut offset = cursor.for_poll(observed_at);
         let updates = match telegram_updates(&rt.http, &api, offset).await {
             Ok(updates) => {
+                status.transport(Transport::Ready);
                 backoff = RECONNECT_INITIAL_BACKOFF;
                 updates
             }
             Err(failure) => {
+                status.transport(Transport::Reconnecting);
                 let delay = crate::telegram_poll::delay(&failure, jittered(backoff));
                 eprintln!(
                     "{name}: Telegram {}; retrying in {}s",
@@ -766,6 +780,7 @@ async fn telegram_forever(
                     break;
                 }
             }
+            status.inbound();
             let route = Route::Telegram {
                 sender,
                 api: &api,
@@ -783,9 +798,11 @@ async fn telegram_forever(
                     .await
                     .is_err()
                     {
+                        status.reply(ReplyState::Unconfirmed);
                         eprintln!("{name}: Telegram reply unconfirmed; not automatically resent");
                         false
                     } else {
+                        status.reply(ReplyState::Accepted);
                         true
                     }
                 }
@@ -1072,6 +1089,7 @@ async fn slack_forever(
     bot: String,
     receipts: SlackReceipts,
 ) {
+    let status = rt.channel_status(Channel::Slack);
     report_interrupted(&receipts, &name, "Slack");
     let receipts = std::sync::Mutex::new(receipts);
     let (tx, mut rx) = mpsc::channel::<Value>(64);
@@ -1083,12 +1101,13 @@ async fn slack_forever(
         let mut backoff = RECONNECT_INITIAL_BACKOFF;
         loop {
             let started = std::time::Instant::now();
-            if slack_connection(&http, &app, &cfg, &receipts, &tx)
+            if slack_connection(&http, &app, &cfg, &receipts, &tx, &status)
                 .await
                 .is_err()
             {
                 eprintln!("{name}: Slack transport disconnected");
             }
+            status.transport(Transport::Reconnecting);
             if started.elapsed() >= RECONNECT_STABLE_AFTER {
                 backoff = RECONNECT_INITIAL_BACKOFF;
             }
@@ -1105,6 +1124,7 @@ async fn slack_forever(
             let Some((channel, sender, root, text)) = slack_ingress(event) else {
                 continue;
             };
+            status.inbound();
             let route = Route::Slack {
                 sender,
                 private: event["channel_type"] == "im",
@@ -1123,9 +1143,11 @@ async fn slack_forever(
                     .await
                     .is_err()
                     {
+                        status.reply(ReplyState::Unconfirmed);
                         eprintln!("{name}: Slack reply unconfirmed; not automatically resent");
                         false
                     } else {
+                        status.reply(ReplyState::Accepted);
                         true
                     }
                 }
@@ -1157,6 +1179,7 @@ async fn slack_connection(
     cfg: &Slack,
     receipts: &std::sync::Mutex<SlackReceipts>,
     tx: &mpsc::Sender<Value>,
+    status: &channel_status::Reporter,
 ) -> Result<()> {
     let response = http
         .post("https://slack.com/api/apps.connections.open")
@@ -1189,7 +1212,7 @@ async fn slack_connection(
     )
     .await??;
     eprintln!("Slack Socket Mode connected");
-    slack_frames(ws, cfg, receipts, tx).await
+    slack_frames(ws, cfg, receipts, tx, status).await
 }
 
 async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -1197,6 +1220,7 @@ async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     cfg: &Slack,
     receipts: &std::sync::Mutex<SlackReceipts>,
     tx: &mpsc::Sender<Value>,
+    status: &channel_status::Reporter,
 ) -> Result<()> {
     while let Some(frame) = tokio::time::timeout(Duration::from_secs(90), ws.next()).await? {
         match frame? {
@@ -1204,6 +1228,10 @@ async fn slack_frames<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 let Ok(env) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
+                if env["type"] == "hello" {
+                    status.transport(Transport::Ready);
+                    continue;
+                }
                 if env["type"] == "disconnect" {
                     return Ok(());
                 }

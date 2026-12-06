@@ -204,11 +204,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 ("fact", "I prefer warm green for diagrams."),
                 ("assumption", "Gue rasa Cedar bakal rilis besok."),
             }, rows
-            chat("Which color should I use for diagrams?")
+            proof = stream("Which color should I use for diagrams?")[-1]["memory_sources"]
+            assert any(row["kind"] == "fact" and row["source"] == "Owner statement in chat"
+                       and "warm green" in row["text"] for row in proof), proof
+            assert all("dark blue" not in row["text"] for row in proof)
             recollection = json.dumps(requests[-1])
             assert "warm green for diagrams" in recollection and "dark blue" not in recollection
             chosen = next(row for row in records() if row["kind"] == "fact")
-            assert chosen["source"] == "owner input" and "not independently verified" in chosen["reason"]
+            assert chosen["source"] == "Owner statement in chat" and "not independently verified" in chosen["reason"]
             assert chosen["expires_at"] > chosen["observed_at"] > 0
             def correction(text, want=200):
                 return call("memory/automatic", payload(correct={
@@ -216,8 +219,15 @@ with tempfile.TemporaryDirectory() as tmp:
                 }), want=want)
             count = len(requests)
             correction("I think light orange is nice.", want=400)
-            correction("I prefer light orange for diagrams.")
+            orange = "I prefer light orange for diagrams."
+            result = correction(orange)
             correction("I prefer a stale edit.", want=400)
+            restore = {"id":chosen["id"],"expected":orange,
+                       "text":chosen["text"],"expected_version":result["correction_version"]}
+            undone = call("memory/automatic", payload(correct=restore))
+            assert any(row["text"] == chosen["text"] for row in undone["records"])
+            call("memory/automatic", payload(correct=restore), want=400)
+            correction(orange)
             assert len(requests) == count
             chat("Which color should I use for diagrams?")
             assert "light orange for diagrams" in json.dumps(requests[-1])

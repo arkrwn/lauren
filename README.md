@@ -15,8 +15,8 @@ optional messaging gateway. Give each assistant profile its own model route,
 persona, credentials, memory, and knowledge. Start with browser chat; add
 accounts or messaging channels only when you need them.
 
-> **Early preview.** This README describes the current `main` source
-> (`0.0.4`), not every feature of older release assets. Linux x86-64 is the
+> **Early preview.** This README describes development on `main` (0.0.5), not
+> every feature of the published v0.0.4 prerelease. Linux x86-64 is the
 > primary tested platform. macOS build instructions are provided below;
 > equivalent native end-to-end coverage is not claimed.
 
@@ -137,8 +137,8 @@ do not need to install Lauren on both systems.
 | **Knowledge** | Separate searchable document index with source excerpts, Markdown/text ingestion, edit/delete, and a Brain Map. Lexical search needs no model; loopback embeddings and reranking are optional. [Knowledge and Brain Map](docs/MEMORY-KNOWLEDGE.md) |
 | **Chats across devices** | Owners can opt into sync. Members have private saved conversations scoped to their account and profile. Reopening does not call the model; drafts are not synced. [Chat sync](docs/CHAT-SYNC.md) |
 | **Tasks and learning** | Text tasks, optional durable schedules, reviewable skill drafts from repeated labeled outcomes, and opt-in format checks. Missed or interrupted durable runs are reviewed, not auto-replayed. Drafts never enable themselves. [Task recovery](docs/DURABLE-TASK-RECOVERY.md) · [Skill learning](docs/SKILL-LEARNING.md) · [Adaptive assistant](docs/ADAPTIVE-ASSISTANT.md) |
-| **Messaging** | Slack Socket Mode, Telegram bots, and WhatsApp QR linking. Link an account, configure access, then start the gateway; linking by itself does not enable replies. [Channel onboarding](docs/CHANNEL-ONBOARDING.md) |
-| **Agent interfaces** | Text-only ACP over stdio, signed loopback webhooks, and a separate inbound single-turn A2A preview. They are not interchangeable and do not expose the owner portal or grant tools. [ACP and webhooks](docs/ACP.md) · [A2A](docs/A2A.md) |
+| **Messaging** | Slack Socket Mode, Telegram bots, and WhatsApp QR linking. The portal distinguishes linking, a connected gateway, and an observed platform acknowledgement. None of those proves someone read the message. [Channel onboarding](docs/CHANNEL-ONBOARDING.md) |
+| **Agent interfaces** | Text-only ACP over stdio, signed loopback webhooks, and a separate inbound A2A preview with optional local task status and cancellation. They are not interchangeable and do not expose the owner portal or grant tools. [ACP and webhooks](docs/ACP.md) · [A2A](docs/A2A.md) |
 
 ### Model access and billing
 
@@ -229,12 +229,21 @@ See [team accounts](docs/TEAM-ACCOUNTS.md) for resets and revocation.
   A linked device or running gateway does not prove live message delivery.
   Test with a dedicated account and an allowlisted sender.
 
+### Security audit and SIEM
+
+Set `LAUREN_AUDIT_DIR` to a dedicated private spool directory to enable
+structured portal security events. Forward JSONL with an enrolled Wazuh
+agent or a separate Vector edge shipper over mutual TLS; Lauren needs no
+SIEM credential or public audit endpoint. [Audit setup, schema, and TLS samples](docs/AUDIT-SIEM.md).
+
 ## Documentation
 
 | Start here if you want to… | Read |
 | --- | --- |
 | Install, configure models, run channels, or recover a deployment | [Setup and operations](docs/SETUP.md) |
-| Invite users, restrict group access, or enroll passkeys | [Team accounts](docs/TEAM-ACCOUNTS.md) · [Passkeys](docs/PASSKEYS.md) |
+| Complete first run, preview effective member access, or enroll passkeys | [Onboarding](docs/ONBOARDING.md) · [Team accounts](docs/TEAM-ACCOUNTS.md) · [Passkeys](docs/PASSKEYS.md) |
+| Upgrade or roll back a managed Linux workspace | [Verified Linux upgrade and rollback](docs/UPGRADE.md) |
+| Collect security audit records in a SIEM | [Audit and SIEM](docs/AUDIT-SIEM.md) |
 | Understand what gets stored or sent to a model | [Architecture](docs/ARCHITECTURE.md) · [Memory and Knowledge](docs/MEMORY-KNOWLEDGE.md) · [Chat sync](docs/CHAT-SYNC.md) |
 | Connect a messaging platform or another agent | [Channel onboarding](docs/CHANNEL-ONBOARDING.md) · [ACP/webhooks](docs/ACP.md) · [A2A preview](docs/A2A.md) |
 | Run tests, build packages, or check release readiness | [Development and release](docs/DEVELOPMENT.md) · [Build handoff](builds.md) |

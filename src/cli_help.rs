@@ -69,7 +69,7 @@ pub fn show(command: Option<&str>) -> Result<()> {
             "Usage: lauren acp PROFILE [--config PATH]\n\nConnect an ACP v1 client over stdin/stdout. The launcher selects the only profile. Text and cancellation are supported; tools, external MCP servers, filesystem access, and session persistence are disabled. Use the private vault unlock file if the selected profile uses a vault."
         }
         Some("a2a") => {
-            "Usage: lauren a2a PROFILE --token-file PATH [--port PORT] [--config PATH]\n\nStart a separate loopback-only Agent2Agent v1.0 JSON-RPC preview on port 35150. Uses an owner-only file containing a random 32-byte hex bearer token. Supports one synchronous text reply with no conversation history, tools, memory or knowledge. See docs/A2A.md."
+            "Usage: lauren a2a PROFILE --token-file PATH [--port PORT] [--config PATH] [--tasks]\n\nStart a separate loopback-only Agent2Agent v1.0 JSON-RPC preview on port 35150. Uses an owner-only file containing a random 32-byte hex bearer token. Supports one synchronous text reply with no conversation history, tools, memory or knowledge. --tasks enables short-lived, in-memory task status and local cancellation. See docs/A2A.md."
         }
         Some("chatgpt-plan") => {
             "Usage: lauren chatgpt-plan connect|models|disconnect PRIVATE_DIR\n       lauren chatgpt-plan ask PRIVATE_DIR MODEL < prompt.txt\n\nPersonal local preview. Provide an existing absolute 0700 directory. Open the official sign-in link on the same computer. No API key, remote portal access, or automatic billing fallback. Reconnect when the access token expires."

@@ -9,6 +9,7 @@ use std::path::Path;
 const STORE: &str = "skill-learning-v1";
 const MAX_WORKFLOWS: i64 = 32;
 const MAX_RUNS: i64 = 16;
+const MAX_VERSIONS: i64 = 6;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +48,19 @@ enum Request {
         workflow: String,
         revision: String,
     },
+    Evaluate {
+        name: String,
+        workflow: String,
+        revision: String,
+        positive: Vec<String>,
+        negative: Vec<String>,
+    },
+    Rollback {
+        name: String,
+        workflow: String,
+        revision: String,
+        version: String,
+    },
     Forget {
         name: String,
         workflow: String,
@@ -61,6 +75,8 @@ impl Request {
             | Self::Inspect { name, .. }
             | Self::Observe { name, .. }
             | Self::Review { name, .. }
+            | Self::Evaluate { name, .. }
+            | Self::Rollback { name, .. }
             | Self::Forget { name, .. } => name,
         }
     }
@@ -89,7 +105,21 @@ fn initialize(db: &Connection) -> Result<()> {
             steps TEXT NOT NULL,
             recorded_at INTEGER NOT NULL DEFAULT (unixepoch()),
             PRIMARY KEY(workflow,run)
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS evaluations (
+            workflow TEXT PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL, cases TEXT NOT NULL
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS reviewed_versions (
+            workflow TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL, steps TEXT NOT NULL, evaluated TEXT NOT NULL,
+            reviewed_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            PRIMARY KEY(workflow,revision)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS review_reference (
+            workflow TEXT PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL
+         ) STRICT;",
     )?;
     Ok(())
 }
@@ -227,13 +257,78 @@ fn scan(db: &Connection, key: &str) -> Result<Vec<Observation>> {
     Ok(result)
 }
 
+#[derive(Deserialize, Serialize)]
+struct Cases {
+    positive: Vec<String>,
+    negative: Vec<String>,
+}
+
+fn contains_steps(sequence: &[String], expected: &[String]) -> bool {
+    let mut remaining = sequence.iter();
+    expected
+        .iter()
+        .all(|wanted| remaining.by_ref().any(|step| step == wanted))
+}
+
+fn matching_cases(proposal: &[String], cases: &Cases) -> (bool, bool) {
+    (
+        !proposal.is_empty() && contains_steps(&cases.positive, proposal),
+        !proposal.is_empty() && !contains_steps(&cases.negative, proposal),
+    )
+}
+
+fn evaluated(db: &Connection, key: &str, revision: &str) -> Result<Option<Cases>> {
+    let saved: Option<String> = db
+        .query_row(
+            "SELECT cases FROM evaluations WHERE workflow=?1 AND revision=?2",
+            params![key, revision],
+            |r| r.get(0),
+        )
+        .optional()?;
+    saved.map(|raw| Ok(serde_json::from_str(&raw)?)).transpose()
+}
+
 fn inspect(db: &Connection, key: &str) -> Result<Value> {
-    let (revision, reviewed) = current(db, key)?;
+    let (revision, marked_reviewed) = current(db, key)?;
     let observations = scan(db, key)?;
     let (state, proposal) = derive(&observations);
+    let evaluation = evaluated(db, key, &revision)?.map(|cases| {
+        let (positive_ok, negative_ok) = matching_cases(&proposal, &cases);
+        json!({"positive":cases.positive,"negative":cases.negative,"positive_ok":positive_ok,
+               "negative_ok":negative_ok,"passed":positive_ok&&negative_ok})
+    });
+    let reviewed = marked_reviewed
+        && evaluation
+            .as_ref()
+            .is_some_and(|value| value["passed"] == true);
+    let mut stmt = db.prepare(
+        "SELECT revision,steps,reviewed_at FROM reviewed_versions
+        WHERE workflow=?1 ORDER BY reviewed_at DESC,rowid DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![key, MAX_VERSIONS], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut versions = Vec::new();
+    for row in rows {
+        let (saved_revision, steps, at) = row?;
+        let steps: Vec<String> = serde_json::from_str(&steps)?;
+        versions.push(json!({"revision":saved_revision,"steps":steps,"reviewed_at":at}));
+    }
+    let reference: Option<String> = db
+        .query_row(
+            "SELECT revision FROM review_reference WHERE workflow=?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
     Ok(
         json!({"workflow":key,"revision":revision,"reviewed":reviewed,"state":state,
-        "proposal":proposal,"observations":observations,"source":"owner_labeled_runs"}),
+        "proposal":proposal,"observations":observations,"source":"owner_labeled_runs",
+        "evaluation":evaluation,"versions":versions,"reference":reference}),
     )
 }
 
@@ -249,8 +344,11 @@ fn operation(db: &mut Connection, req: Request) -> Result<Value> {
     initialize(db)?;
     match req {
         Request::List { .. } => {
-            let mut stmt =
-                db.prepare("SELECT id,revision,reviewed FROM workflows ORDER BY id LIMIT 32")?;
+            let mut stmt = db.prepare(
+                "SELECT id,revision,reviewed AND EXISTS(SELECT 1 FROM evaluations
+                    WHERE workflow=workflows.id AND revision=workflows.revision)
+                    FROM workflows ORDER BY id LIMIT 32",
+            )?;
             let workflows = stmt
                 .query_map([], |r| {
                     Ok(
@@ -321,6 +419,54 @@ fn operation(db: &mut Connection, req: Request) -> Result<Value> {
             tx.commit()?;
             Ok(value)
         }
+        Request::Evaluate {
+            workflow,
+            revision,
+            positive,
+            negative,
+            ..
+        } => {
+            let key = identifier(&workflow, 48)?;
+            let cases = Cases {
+                positive: normalize_steps(positive, Outcome::Success)?,
+                negative: normalize_steps(negative, Outcome::Success)?,
+            };
+            ensure!(
+                cases.positive != cases.negative,
+                "Use distinct positive and negative fixtures."
+            );
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (actual, reviewed) = current(&tx, &key)?;
+            if actual != revision {
+                return Err(crate::settings_store::Stale.into());
+            }
+            ensure!(
+                !reviewed || evaluated(&tx, &key, &actual)?.is_none(),
+                "Roll back the review before replacing its fixtures."
+            );
+            let evidence = scan(&tx, &key)?;
+            ensure!(
+                derive(&evidence).0 == "ready",
+                "There is no stable proposal to evaluate."
+            );
+            ensure!(
+                evidence
+                    .iter()
+                    .all(|row| row.steps != cases.positive && row.steps != cases.negative),
+                "Use held-out fixtures, not an already recorded observation."
+            );
+            // A new fixture run invalidates an earlier result, even for the
+            // same observations. A stale tab cannot review different tests.
+            update_revision(&tx, &key)?;
+            let (new_revision, _) = current(&tx, &key)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO evaluations(workflow,revision,cases) VALUES(?1,?2,?3)",
+                params![key, new_revision, serde_json::to_string(&cases)?],
+            )?;
+            let value = inspect(&tx, &key)?;
+            tx.commit()?;
+            Ok(value)
+        }
         Request::Review {
             workflow, revision, ..
         } => {
@@ -329,11 +475,60 @@ fn operation(db: &mut Connection, req: Request) -> Result<Value> {
             if current(&tx, &key)?.0 != revision {
                 return Err(crate::settings_store::Stale.into());
             }
+            let (state, proposal) = derive(&scan(&tx, &key)?);
             ensure!(
-                derive(&scan(&tx, &key)?).0 == "ready",
+                state == "ready",
                 "The workflow does not have a stable draft."
             );
+            let cases = evaluated(&tx, &key, &revision)?
+                .context("Evaluate a positive and a negative fixture first.")?;
+            ensure!(
+                matching_cases(&proposal, &cases) == (true, true),
+                "Both offline fixtures must pass before review."
+            );
             tx.execute("UPDATE workflows SET reviewed=1 WHERE id=?1", [&key])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO reviewed_versions(workflow,revision,steps,evaluated)
+                VALUES(?1,?2,?3,?4)",
+                params![
+                    key,
+                    revision,
+                    serde_json::to_string(&proposal)?,
+                    serde_json::to_string(&cases)?
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM reviewed_versions WHERE workflow=?1 AND revision IN (
+                SELECT revision FROM reviewed_versions WHERE workflow=?1
+                ORDER BY reviewed_at DESC,rowid DESC LIMIT -1 OFFSET ?2)",
+                params![key, MAX_VERSIONS],
+            )?;
+            tx.execute("DELETE FROM review_reference WHERE workflow=?1", [&key])?;
+            let value = inspect(&tx, &key)?;
+            tx.commit()?;
+            Ok(value)
+        }
+        Request::Rollback {
+            workflow,
+            revision,
+            version,
+            ..
+        } => {
+            let key = identifier(&workflow, 48)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if current(&tx, &key)?.0 != revision {
+                return Err(crate::settings_store::Stale.into());
+            }
+            ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM reviewed_versions WHERE workflow=?1 AND revision=?2)",
+                params![key,version], |r| r.get::<_,bool>(0))?, "That reviewed version is unavailable.");
+            // Restoring a candidate is for comparison only. Never reinstate
+            // an older approval, erase contradictory runs, or enable a skill.
+            update_revision(&tx, &key)?;
+            tx.execute("DELETE FROM evaluations WHERE workflow=?1", [&key])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO review_reference(workflow,revision) VALUES(?1,?2)",
+                params![key, version],
+            )?;
             let value = inspect(&tx, &key)?;
             tx.commit()?;
             Ok(value)
@@ -480,7 +675,31 @@ mod tests {
             json!({"name":"personal","action":"review","workflow":"daily_report",
             "revision":revision})
         };
-        let reviewed = input(&mut db, review(&draft["revision"]))?;
+        assert!(input(&mut db, review(&draft["revision"])).is_err());
+        let cases = |revision: &Value, negative: &[&str]| {
+            json!({
+                "name":"personal","action":"evaluate","workflow":"daily_report","revision":revision,
+                "positive":["Read the report","Count pending items","Add heading"],"negative":negative
+            })
+        };
+        let failed = input(
+            &mut db,
+            cases(
+                &draft["revision"],
+                &["Scan cover", "Read the report", "Count pending items"],
+            ),
+        )?;
+        assert_eq!(failed["evaluation"]["negative_ok"], false);
+        assert!(input(&mut db, review(&failed["revision"])).is_err());
+        let checked = input(
+            &mut db,
+            cases(
+                &failed["revision"],
+                &["Count pending items", "Read the report"],
+            ),
+        )?;
+        let reviewed = input(&mut db, review(&checked["revision"]))?;
+        assert_eq!(reviewed["versions"].as_array().map(Vec::len), Some(1));
         assert_eq!(reviewed["reviewed"], true);
         drop(db);
         let mut db = Connection::open(file)?;
@@ -489,6 +708,16 @@ mod tests {
             json!({"name":"personal","action":"inspect","workflow":"daily_report"}),
         )?;
         assert_eq!(persisted, reviewed);
+        let rolled = input(
+            &mut db,
+            json!({"name":"personal","action":"rollback","workflow":"daily_report",
+            "revision":reviewed["revision"],"version":reviewed["revision"]}),
+        )?;
+        assert_eq!(rolled["reference"], reviewed["revision"]);
+        assert_eq!(rolled["reviewed"], false);
+        assert!(rolled["evaluation"].is_null());
+        assert_eq!(rolled["observations"], reviewed["observations"]);
+        assert!(input(&mut db, review(&rolled["revision"])).is_err());
         let negative = input(
             &mut db,
             json!({"name":"personal","action":"observe","workflow":"daily_report",

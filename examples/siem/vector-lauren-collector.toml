@@ -1,0 +1,44 @@
+# Run on the collector, not the Lauren host. Bind ONLY the collector's private
+# address and restrict the firewall to approved shippers. Replace examples.
+data_dir = "/var/lib/vector-lauren-collector"
+
+[sources.from_lauren]
+type = "vector"
+version = "2"
+address = "10.0.0.20:7443"
+tls.enabled = true
+tls.ca_file = "/etc/vector/pki/lauren-client-ca.pem"
+tls.crt_file = "/etc/vector/pki/siem-server.pem"
+tls.key_file = "/etc/vector/pki/siem-server.key"
+tls.verify_certificate = true
+
+[transforms.valid_lauren]
+type = "filter"
+inputs = ["from_lauren"]
+condition = '.schema == "lauren.audit.v1" && .service == "lauren"'
+
+[transforms.siem_fields]
+type = "remap"
+inputs = ["valid_lauren"]
+# Reapply the field allowlist at the receiving boundary.
+source = '''
+. = {
+  "schema": .schema, "service": .service, "source": .source,
+  "event_id": .event_id, "request_id": .request_id, "instance": .instance,
+  "ts": .ts, "action": .action, "stage": .stage, "outcome": .outcome,
+  "status_code": .status_code, "actor_kind": .actor_kind, "actor_id": .actor_id,
+  "claimed_actor_id": .claimed_actor_id, "target_id": .target_id,
+  "suppressed_rejections_total": .suppressed_rejections_total,
+  "suppressed_observations_total": .suppressed_observations_total
+}
+'''
+
+# Example local collector-side ingest handoff. Replace with your SIEM sink
+# if your collector already has an authenticated integration. Protect this
+# directory and never source the spool and collector handoff simultaneously.
+[sinks.siem_handoff]
+type = "file"
+inputs = ["siem_fields"]
+path = "/var/log/vector-lauren/for-siem-%Y-%m-%d.jsonl"
+encoding.codec = "json"
+acknowledgements.enabled = true

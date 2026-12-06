@@ -71,7 +71,8 @@ const server = http.createServer((req, res) => {
         setTimeout(()=>res.end(delta("\n\n```text\nexample output\n```")+"data: [DONE]\n\n"),1250);
         return;
       }
-      if (ownerText.endsWith("I prefer cobalt blue for fixture diagrams.")) {
+      if (ownerText.endsWith("I prefer cobalt blue for fixture diagrams.") ||
+          ownerText.endsWith("Which color should I use for fixture diagrams?")) {
         res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
           choices:[{message:{content:"Memory fixture replied uniquely"}}]
         }));
@@ -459,7 +460,7 @@ async function main() {
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"profile-dock-desktop.png"),animations:"disabled"});
     await page.keyboard.press("Escape");
   }
-  const promptInput = page.getByLabel("Message", {exact:true});
+  const promptInput = page.locator("#chat-form").getByLabel("Message", {exact:true});
   assert.equal(await page.locator('#chat-form input[type="password"]').count(),0,"the composer never carries credentials");
   assert.equal(await page.locator("#chat-provider-access").isVisible(),false,"a server-managed Vault needs no button in chat");
   await page.evaluate(()=>{ dirty=true; updateDirty(); });
@@ -534,7 +535,7 @@ async function main() {
   await pickProfile(page,"personal");
   assert.equal(await promptInput.inputValue(),"This draft stays in my profile");
   await waitText(page.locator("#chat-lines"),"Browser fixture chat reply");
-  await page.getByLabel("Message",{exact:true}).fill("/usage");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("/usage");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"1 replied turns");
   await workspacePage(page,"Tasks",{timeout:4000});
@@ -617,7 +618,7 @@ async function main() {
   await pickProfile(page,"personal");
   await waitText(runningJob,"cancelled");
   await workspacePage(page,"Chat");
-  await page.getByLabel("Message",{exact:true}).fill("/activity");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("/activity");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#page-title"),"Tasks");
   await workspacePage(page,"Chat");
@@ -912,8 +913,8 @@ async function main() {
   await connect.waitFor({state:"hidden"});
   await modal.waitFor({state:"hidden"});
   await page.getByRole("heading",{level:1,name:"Chat",exact:true}).waitFor();
-  assert(await page.getByLabel("Message",{exact:true}).evaluate(el=>el === document.activeElement));
-  await page.getByLabel("Message",{exact:true}).fill("Browser streaming proof");
+  assert(await page.locator("#chat-form").getByLabel("Message",{exact:true}).evaluate(el=>el === document.activeElement));
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Browser streaming proof");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-lines"),"First fragment");
   assert.equal(finishedStreaming,false,"first delta must be visible before end of response");
@@ -928,7 +929,7 @@ async function main() {
   const reference = formatted.getByRole("link",{name:"Reference"});
   assert.equal(await reference.getAttribute("href"),"https://example.test/reference");
   assert.equal(await reference.getAttribute("rel"),"noopener noreferrer");
-  await page.getByLabel("Message",{exact:true}).fill("/usage");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("/usage");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"51 input · 12 output");
   await waitText(page.locator("#chat-status"),"Not a billing total.");
@@ -945,9 +946,9 @@ async function main() {
   const latestPrompt = page.locator('#chat-lines li[data-role="You"]').last();
   await latestPrompt.getByRole("button",{name:"Edit in new chat",exact:true}).click({timeout:4000});
   assert.notEqual(await currentChat(),originalThread);
-  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Browser streaming proof");
+  assert.equal(await page.locator("#chat-form").getByLabel("Message",{exact:true}).inputValue(),"Browser streaming proof");
   assert.equal(chatCalls,beforeEdit,"Opening an edit must not send a model request");
-  await page.getByLabel("Message",{exact:true}).fill("Fixture edited prompt");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Fixture edited prompt");
   // The successful first turn unlocked the provider for this tab. Nobody
   // should have to re-enter a vault password to send the next message.
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -959,19 +960,19 @@ async function main() {
   const formatReview = chatOptions.getByLabel("Check next reply format");
   assert.equal(await formatReview.isChecked(),false);
   await formatReview.check();
-  await page.getByLabel("Message",{exact:true}).fill("JSON only\nBrowser review fixture");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("JSON only\nBrowser review fixture");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"Format check: Expected plain JSON");
   assert.equal(await formatReview.isChecked(),false);
   assert.equal(chatCalls,beforeEdit+2,"format review uses only the original model request");
   await waitText(page.locator('#chat-lines li[data-role="Lauren"]').last(),"Browser fixture chat reply");
   fs.writeFileSync(passwordFile,"temporarily-invalid-fixture-unlock");
-  await page.getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"Draft kept. Check model access in Settings → Vault.");
   fs.writeFileSync(passwordFile,fakePassphrase);
   assert(await page.getByRole("button",{name:"Open Vault settings",exact:true}).isVisible(),"the only recovery route is Vault settings");
-  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
+  assert.equal(await page.locator("#chat-form").getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
   assert.equal(chatCalls,beforeEdit+2,"a vault rejection must not contact the provider");
   assert.equal(await page.evaluate(() => [sessionStorage,localStorage].some(storage=>JSON.stringify(storage).includes("fixture-browser-passphrase"))),false);
   page.once("dialog", dialog=>dialog.accept());
@@ -982,10 +983,10 @@ async function main() {
 
 
   const openChatStorage = async () => settingsPage(page,"Data Control");
-  await page.getByLabel("Message",{exact:true}).fill("Unsent draft that survives refreshing");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Unsent draft that survives refreshing");
   await page.reload();
   await waitText(page.locator("#chat-lines"),"First fragment and the rest");
-  assert.equal(await page.getByLabel("Message",{exact:true}).inputValue(),"Unsent draft that survives refreshing");
+  assert.equal(await page.locator("#chat-form").getByLabel("Message",{exact:true}).inputValue(),"Unsent draft that survives refreshing");
   await openChatStorage();
   assert.equal(await page.getByRole("checkbox",{name:"Temporary mode for this profile"}).isChecked(),false);
   const archivePassword = "fixture separate archive password";
@@ -1190,14 +1191,18 @@ async function main() {
   await page.waitForFunction(()=>!document.querySelector("#automatic-memory-toggle").disabled
     && document.querySelector("#automatic-memory-toggle").checked);
   await mobileNav("Chat");
-  await page.getByLabel("Message",{exact:true}).fill("I prefer cobalt blue for fixture diagrams.");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("I prefer cobalt blue for fixture diagrams.");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator('#chat-lines li[data-role="Lauren"]').last(),"Memory fixture replied uniquely");
   await page.waitForFunction(async ()=>{
     const result = await api("memory/automatic",{name:"personal"}).catch(()=>null);
     return result?.records.some(row=>row.text==="I prefer cobalt blue for fixture diagrams.");
   },null,{timeout:6000});
-  await mobileNav("Memory & knowledge");
+  await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Which color should I use for fixture diagrams?");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await page.getByText("Memory included in this reply",{exact:true}).click();
+  await waitText(page.locator('#chat-lines li[data-role="Lauren"]').last(),"Owner-stated fact · Owner statement in chat");
+  await page.getByRole("button",{name:"Review or correct memory",exact:true}).click();
   await page.getByRole("button",{name:"Current memory",exact:true}).click();
   const remembered = page.locator("#automatic-memory-list li").filter({hasText:"cobalt blue for fixture diagrams"});
   await remembered.waitFor();
@@ -1210,6 +1215,8 @@ async function main() {
   await remembered.getByRole("button",{name:"Save correction",exact:true}).click();
   await waitText(page.locator("#automatic-memory-list"),"amber yellow for fixture diagrams");
   assert.equal(await remembered.count(),0);
+  await page.getByRole("button",{name:"Undo last correction",exact:true}).click();
+  await waitText(page.locator("#automatic-memory-list"),"cobalt blue for fixture diagrams");
   assert.equal(chatCalls,memoryCalls,"editing memory must not call the model");
 
   const knowledge = path.join(env.LAUREN_HOME,"profiles","personal","knowledge");
@@ -1331,16 +1338,23 @@ async function main() {
     await learn.getByRole("button",{name:"Record run"}).click();
     await waitText(learn.locator("#skill-learning-evidence"),run);
   }
+  await waitText(learn.locator("#skill-learning-status"),"Check this proposal with offline fixtures.");
+  await learn.getByLabel("Positive fixture, one step per line").fill("Read the report\nCount pending items\nCheck title");
+  await learn.getByLabel("Negative fixture, one step per line").fill("Count pending items\nRead the report");
+  await learn.getByRole("button",{name:"Evaluate fixtures"}).click();
   await waitText(learn.locator("#skill-learning-status"),"Proposal ready to review.");
   assert.deepEqual(await learn.locator("#skill-learning-proposal li").allTextContents(),["Read the report","Count pending items"]);
   await learn.getByRole("button",{name:"Mark proposal reviewed"}).click();
   await waitText(learn.locator("#skill-learning-status"),"Proposal reviewed; not enabled.");
+  page.once("dialog",dialog=>dialog.accept());
+  await learn.getByRole("button",{name:"Reopen for review"}).click();
+  await waitText(learn.locator("#skill-learning-history"),"Reference draft");
   assert.equal(await page.locator("#skill-rows").getByText("weekly-fixture-report").count(),0);
   assert.equal(chatCalls,memoryCalls,"skill proposal and review do not call the model");
 
   await mobileNav("Chat");
   const attach = page.locator("#chat-file-input");
-  const message = page.getByLabel("Message",{exact:true});
+  const message = page.locator("#chat-form").getByLabel("Message",{exact:true});
   const paperclip = page.getByRole("button",{name:"Attach files",exact:true});
   const send = page.getByRole("button",{name:"Send message",exact:true});
   const modelProgress = page.locator("#chat-progress");

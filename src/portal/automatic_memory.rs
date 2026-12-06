@@ -4,6 +4,7 @@
 //! background worker. An untouched database can still contain expired records.
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
@@ -12,6 +13,64 @@ use super::private_sql;
 type Row = (i64, String, String, i64, String, i64, i64);
 const LIMIT: i64 = 128;
 const MAX_RECALL: usize = 4;
+
+#[derive(Serialize)]
+pub(super) struct MemorySource {
+    pub id: i64,
+    pub kind: String,
+    pub text: String,
+    pub source: &'static str,
+    pub observed_at: i64,
+}
+
+fn source(db: &Connection, id: i64, tagged: bool) -> Result<&'static str> {
+    let value: Option<String> = if tagged {
+        db.query_row("SELECT origin FROM entry_sources WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+    } else {
+        None
+    };
+    Ok(match value.as_deref() {
+        Some("chat") => "Owner statement in chat",
+        Some("manual") => "Owner added in Memory settings",
+        Some("corrected") => "Owner corrected in Memory settings",
+        _ => "Owner input (older record)",
+    })
+}
+
+fn has_sources(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_sources')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn set_source(db: &Connection, id: i64, origin: &str) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS entry_sources (
+        id INTEGER PRIMARY KEY, origin TEXT NOT NULL CHECK(origin IN ('chat','manual','corrected')),
+        version TEXT NOT NULL DEFAULT(lower(hex(randomblob(16))) )
+    ) STRICT;",
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO entry_sources(id,origin) VALUES(?1,?2)",
+        params![id, origin],
+    )?;
+    Ok(())
+}
+
+fn prune_sources(db: &Connection) -> Result<()> {
+    if has_sources(db)? {
+        db.execute(
+            "DELETE FROM entry_sources WHERE id NOT IN (SELECT id FROM entries)",
+            [],
+        )?;
+    }
+    Ok(())
+}
 const NAMESPACE: &str = "memory-v1";
 const FACT_TTL: i64 = 90 * 86400;
 const ASSUMPTION_TTL: i64 = 14 * 86400;
@@ -262,13 +321,15 @@ fn single_statement(text: &str) -> Option<Candidate> {
 pub(super) struct Recall {
     pub epoch: i64,
     pub excerpts: Vec<Value>,
+    pub sources: Vec<MemorySource>,
 }
 
 pub(super) fn recall(config: &Path, profile: &str, prompt: &str) -> Result<Option<Recall>> {
     let Some(db) = private_sql::open(config, profile, NAMESPACE, false)? else {
         return Ok(None);
     };
-    let (enabled, epoch) = state(&db)?;
+    let snapshot = db.unchecked_transaction()?;
+    let (enabled, epoch) = state(&snapshot)?;
     if !enabled {
         return Ok(None);
     }
@@ -279,21 +340,37 @@ pub(super) fn recall(config: &Path, profile: &str, prompt: &str) -> Result<Optio
         _ => None,
     };
     if !query.is_empty() {
-        for (_, kind, text, count, canonical, _, _) in read(&db)? {
+        for (id, kind, text, count, canonical, observed, _) in read(&snapshot)? {
             if correction.as_deref() == Some(&canonical) {
                 continue;
             }
             let score = terms(&text).intersection(&query).count();
             if score != 0 {
-                hits.push((score, count, kind, text));
+                hits.push((score, count, id, kind, text, observed));
             }
         }
     }
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    let excerpts = hits.into_iter().take(MAX_RECALL).map(|(_,count,kind,text)|
-        json!({"kind":kind,"source":"owner statement in local portal chat","observations":count,"excerpt":text})
-    ).collect();
-    Ok(Some(Recall { epoch, excerpts }))
+    let tagged = has_sources(&snapshot)?;
+    let mut excerpts = Vec::new();
+    let mut sources = Vec::new();
+    for (_, count, id, kind, text, observed_at) in hits.into_iter().take(MAX_RECALL) {
+        let source = source(&snapshot, id, tagged)?;
+        excerpts.push(json!({"kind":kind,"source":source,"observations":count,"excerpt":text}));
+        sources.push(MemorySource {
+            id,
+            kind,
+            text,
+            source,
+            observed_at,
+        });
+    }
+    snapshot.commit()?;
+    Ok(Some(Recall {
+        epoch,
+        excerpts,
+        sources,
+    }))
 }
 
 pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> Result<()> {
@@ -328,6 +405,7 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
         Candidate::Retract(prior) => {
             tx.execute("DELETE FROM entries WHERE canonical=?1", [prior])?;
             tx.execute("UPDATE state SET epoch=epoch+1 WHERE id=1", [])?;
+            prune_sources(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -338,16 +416,23 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
         ASSUMPTION_TTL
     };
     save_observation(&tx, kind, &canonical, &body, ttl)?;
+    let id = tx.query_row(
+        "SELECT id FROM entries WHERE kind=?1 AND canonical=?2",
+        params![kind, canonical],
+        |row| row.get(0),
+    )?;
+    set_source(&tx, id, "chat")?;
     tx.execute(
         "DELETE FROM entries WHERE id IN (SELECT id FROM entries ORDER BY
          observed DESC,id DESC LIMIT -1 OFFSET ?1)",
         [LIMIT],
     )?;
+    prune_sources(&tx)?;
     tx.commit()?;
     Ok(())
 }
 
-fn correct(db: &Connection, input: &Value) -> Result<()> {
+fn correct(db: &Connection, input: &Value) -> Result<String> {
     let id = input["id"]
         .as_i64()
         .filter(|id| *id > 0)
@@ -365,6 +450,24 @@ fn correct(db: &Connection, input: &Value) -> Result<()> {
             "Use a short owner statement such as ‘I prefer …’ or ‘Gue rasa …’, without secrets."
         );
     };
+    if let Some(expected) = input.get("expected_version") {
+        let expected = expected
+            .as_str()
+            .filter(|v| v.len() == 32)
+            .context("Reload memory before undoing the correction.")?;
+        let current = if has_sources(db)? {
+            db.query_row("SELECT version FROM entry_sources WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        } else {
+            None
+        };
+        ensure!(
+            current.as_deref() == Some(expected),
+            "This record changed. The correction cannot be undone."
+        );
+    }
     let original: Option<String> = db
         .query_row(
             "SELECT kind FROM entries WHERE id=?1 AND body=?2 AND expires>unixepoch()",
@@ -395,7 +498,12 @@ fn correct(db: &Connection, input: &Value) -> Result<()> {
         "UPDATE entries SET body=?2,canonical=?3,observations=1,observed=unixepoch(),expires=unixepoch()+?4 WHERE id=?1",
         params![id,new_text,canonical,ttl],
     )?;
-    Ok(())
+    set_source(db, id, "corrected")?;
+    Ok(
+        db.query_row("SELECT version FROM entry_sources WHERE id=?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
 }
 
 pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
@@ -455,6 +563,7 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         );
         return Ok(json!({"enabled":false,"records":[]}));
     };
+    let mut correction_version = None;
     if update {
         // Keep the empty schema on a rejected first addition; later reads
         // must still be able to open a newly created profile store.
@@ -494,13 +603,20 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
                     ASSUMPTION_TTL
                 },
             )?;
+            let id = tx.query_row(
+                "SELECT id FROM entries WHERE kind=?1 AND canonical=?2",
+                params![kind, canonical],
+                |row| row.get(0),
+            )?;
+            set_source(&tx, id, "manual")?;
         } else if let Some(input) = correction {
-            correct(&tx, input)?;
+            correction_version = Some(correct(&tx, input)?);
         } else if clear {
             tx.execute("DELETE FROM entries", [])?;
         } else if let Some(id) = forget {
             tx.execute("DELETE FROM entries WHERE id=?1", [id])?;
         }
+        prune_sources(&tx)?;
         tx.commit()?;
     } else if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM entries WHERE expires<=unixepoch())",
@@ -512,22 +628,28 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         let tx = db.transaction_with_behavior(Immediate)?;
         initialize_entry_ids(&tx)?;
         prune_expired(&tx)?;
+        prune_sources(&tx)?;
         tx.commit()?;
     }
     let enabled: bool = db
         .query_row("SELECT enabled FROM state WHERE id=1", [], |r| r.get(0))
         .optional()?
         .unwrap_or(false);
+    let tagged = has_sources(&db)?;
     let rows = read(&db)?
         .into_iter()
         .map(|(id, kind, text, count, _, observed, expires)| {
-            json!({"id":id,"kind":kind,"text":text,"observations":count,"source":"owner input",
+            Ok(json!({"id":id,"kind":kind,"text":text,"observations":count,"source":source(&db,id,tagged)?,
             "observed_at":observed,"expires_at":expires,
             "reason":if kind == "fact" {"Recognized owner assertion; not independently verified."}
-            else {"Recognized tentative wording; never treated as a verified fact."}})
+            else {"Recognized tentative wording; never treated as a verified fact."}}))
         })
-        .collect::<Vec<_>>();
-    Ok(json!({"enabled":enabled,"records":rows}))
+        .collect::<Result<Vec<_>>>()?;
+    let mut response = json!({"enabled":enabled,"records":rows});
+    if let Some(version) = correction_version {
+        response["correction_version"] = json!(version);
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
