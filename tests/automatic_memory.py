@@ -205,6 +205,21 @@ with tempfile.TemporaryDirectory() as tmp:
             chat("Which color should I use for diagrams?")
             recollection = json.dumps(requests[-1])
             assert "warm green for diagrams" in recollection and "dark blue" not in recollection
+            chosen = next(row for row in records() if row["kind"] == "fact")
+            assert chosen["source"] == "owner input" and "not independently verified" in chosen["reason"]
+            assert chosen["expires_at"] > chosen["observed_at"] > 0
+            def correction(text, want=200):
+                return call("memory/automatic", payload(correct={
+                    "id":chosen["id"], "expected":chosen["text"], "text":text,
+                }), want=want)
+            count = len(requests)
+            correction("I think light orange is nice.", want=400)
+            correction("I prefer light orange for diagrams.")
+            correction("I prefer a stale edit.", want=400)
+            assert len(requests) == count
+            chat("Which color should I use for diagrams?")
+            assert "light orange for diagrams" in json.dumps(requests[-1])
+            assert "warm green for diagrams" not in json.dumps(requests[-1])
             call("memory/automatic", payload(enabled=False))
             chat("What tools should I use for Rust?")
             assert "Rust for personal services" not in json.dumps(requests[-1])

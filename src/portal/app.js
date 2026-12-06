@@ -415,6 +415,12 @@ async function openProfile(name) {
   }
   if (selected !== name) {
     telegramFlow = null;
+    learningEpoch++;
+    $("skill-learning-form").reset();
+    $("skill-learning-status").textContent = "";
+    $("skill-learning-proposal").replaceChildren();
+    $("skill-learning-evidence").replaceChildren();
+    $("skill-learning-review").hidden = true;
     clearTimeout(telegramTimer);
     $("telegram-link-passphrase").value = "";
   }
@@ -456,12 +462,15 @@ async function openProfile(name) {
       const threads = saved.threads.slice(0,12).filter(t=>t && typeof t.id==="string" && Array.isArray(t.turns)).map(item=>({
         ...newThread(), id:item.id,title:typeof item.title==="string" ? item.title : "New chat",
         turns:item.turns.slice(-40).filter(t=>Array.isArray(t)&&typeof t[0]==="string"&&typeof t[1]==="string"),
-        count:Number.isSafeInteger(item.count)?item.count:0,draft:typeof item.draft==="string" ? item.draft.slice(0,8192) : ""
+        count:Number.isSafeInteger(item.count)?item.count:0,
+        syncRevision:Number.isSafeInteger(item.syncRevision) && item.syncRevision>0 ? item.syncRevision : undefined,
+        syncDirty:item.syncDirty===true,syncPaused:item.syncPaused===true,draft:typeof item.draft==="string" ? item.draft.slice(0,8192) : ""
       }));
       if (threads.length) chats.set(name,{threads,current:threads.some(t=>t.id===saved.current)?saved.current:threads[0].id, route:routeIdentity,keep:true});
     } else if (saved) forgetHistory(name);
   }
   botChat(name).route = routeIdentity;
+  closeServerChats();
   savedProfileFields = {...result.settings};
   clearProfileImport();
   renderSkills(result.skill_library);
@@ -1534,8 +1543,8 @@ let historyTimer, browserSessionClosing = false;
 function saveHistory(name) {
   const state = chats.get(name);
   if (browserSessionClosing || !state?.route || !state.keep) return;
-  const threads = state.threads.map(({id,title,turns,count,draft,pendingPrompt})=>({
-    id,title,count,turns,draft:draft || pendingPrompt || ""
+  const threads = state.threads.map(({id,title,turns,count,draft,pendingPrompt,syncRevision,syncDirty,syncPaused})=>({
+    id,title,count,turns,syncRevision,syncDirty,syncPaused,draft:draft || pendingPrompt || ""
   }));
   try {
     sessionStorage.setItem(historyKey(name),JSON.stringify({route:state.route,current:state.current,threads}));
@@ -1548,7 +1557,17 @@ function saveHistory(name) {
 }
 function setTemporaryHistory(name) {
   const state = botChat(name);
+  if (state.threads.some(thread=>thread.syncPending)) {
+    $("chat-private-history").checked = !state.keep;
+    $("chat-data-status").textContent = "Wait for the current server save to finish.";
+    return;
+  }
   state.keep = false;
+  for (const thread of state.threads) {
+    if (thread.syncRevision) thread.syncPaused = true;
+    thread.syncNotice = "";
+  }
+  closeServerChats();
   forgetHistory(name);
   try { sessionStorage.setItem(historyKey(name),JSON.stringify({route:state.route,temporary:true})); } catch {}
 }
@@ -1556,6 +1575,7 @@ $("chat-private-history").onchange = event => {
   if (!selected) return;
   if (event.target.checked) setTemporaryHistory(selected);
   else { botChat(selected).keep = true; saveHistory(selected); }
+  renderServerChat();
 };
 window.addEventListener("pagehide", () => {
   if (!selected) return;
@@ -1730,6 +1750,7 @@ function renderChat() {
   const lines = $("chat-lines");
   const button = $("chat-send");
   renderConversations(session,thread);
+  renderServerChat();
   fitChatComposer();
   lines.replaceChildren();
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
@@ -1746,7 +1767,7 @@ function renderChat() {
   const transcript = $("chat-transcript");
   transcript.scrollTop = transcript.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : thread.reviewNote || "");
-  button.disabled = thread.pending;
+  button.disabled = thread.pending || !!thread.syncPending;
   $("chat-lock").disabled = session.threads.some(chat => chat.pending);
   refreshChatUnlock();
   $("chat-delete").disabled = thread.pending;
@@ -1801,9 +1822,148 @@ function resetChat() {
   closeChatSidebarAfterSelect();
   $("chat-form").elements.prompt.focus({preventScroll:true});
 }
+// Synced conversations are loaded on demand and never feed model context directly.
+let serverChatTicket = 0;
+const syncChatApi = (name,command) => api("chat/sync",{name,command},AbortSignal.timeout(8000));
+function closeServerChats() {
+  serverChatTicket++;
+  $("server-chat-picker").hidden = true;
+  $("server-chat-list").replaceChildren();
+}
+function renderServerChat() {
+  if (!selected) return;
+  const state = botChat(selected), thread = currentThread(selected);
+  const available = ownerAccounts && state.keep;
+  $("server-chat-actions").hidden = !available;
+  if (!available && !$("server-chat-picker").hidden) closeServerChats();
+  const button = $("server-chat-save");
+  button.disabled = !thread.turns.length || thread.pending || !!thread.syncPending;
+  button.textContent = thread.syncPaused || thread.syncDirty ? "Save a server copy"
+    : thread.syncRevision ? "Synced to server" : "Sync this chat";
+  if (thread.syncRevision && !thread.syncPaused && !thread.syncDirty) button.disabled = true;
+  $("server-chat-option-status").textContent = !available ? "" : thread.syncNotice || "";
+  $("server-chat-feedback").textContent = !available ? "" : thread.syncNotice || "";
+}
+async function saveServerChat(name,thread,copy=false) {
+  const state = chats.get(name);
+  if (!ownerAccounts || !state?.keep || thread.syncPending || !state.threads.includes(thread)) return;
+  const id = copy ? crypto.randomUUID() : thread.id;
+  const revision = copy ? null : thread.syncRevision ?? null;
+  const chat = {title:thread.title.replace(/\p{Cc}/gu," ").trim() || "Chat",turns:thread.turns.slice(-40)};
+  thread.syncPending = true;
+  thread.syncNotice = "Saving to server…";
+  if (selected===name) renderChat();
+  try {
+    const result = await syncChatApi(name,{op:"save",id,revision,chat});
+    if (!Number.isSafeInteger(result.revision) || result.revision < 1) throw Error("Server did not confirm the save.");
+    if (!state.threads.includes(thread)) return;
+    if (state.current === thread.id) state.current = id;
+    thread.id = id;
+    thread.syncRevision = result.revision;
+    thread.syncDirty = false;
+    thread.syncPaused = false;
+    thread.syncNotice = "Saved on the server.";
+  } catch (error) {
+    thread.syncDirty = true;
+    thread.syncNotice = "Not synced. " + error.message;
+  } finally {
+    thread.syncPending = false;
+    saveHistory(name);
+    if (selected===name && state.threads.includes(thread)) renderChat();
+  }
+}
+$("server-chat-save").onclick = () => {
+  const name = selected, thread = currentThread(name);
+  if (thread.pending || !thread.turns.length) return;
+  if (!confirm("Save these completed messages on the server? Server storage is private to the owner but not encrypted at rest. Drafts stay in this tab.")) return;
+  saveServerChat(name,thread,thread.syncDirty || thread.syncPaused);
+};
+$("server-chat-close").onclick = closeServerChats;
+$("server-chat-open").onclick = async () => {
+  const name = selected, state = botChat(name);
+  if (!ownerAccounts || !state.keep) return;
+  const ticket = ++serverChatTicket;
+  const current = () => ticket===serverChatTicket && name===selected && state===chats.get(name) && state.keep;
+  const list = $("server-chat-list"), status = $("server-chat-picker-status");
+  $("chat-options").open = false;
+  $("server-chat-picker").hidden = false;
+  list.replaceChildren();
+  status.textContent = "Loading…";
+  try {
+    const result = await syncChatApi(name,{op:"list"});
+    if (!current()) return;
+    status.textContent = result.chats.length ? "Only completed messages are saved." : "No server chats yet.";
+    for (const item of result.chats) {
+      const row = document.createElement("li"), open = document.createElement("button"), remove = document.createElement("button");
+      open.type = remove.type = "button";
+      open.textContent = item.title;
+      remove.textContent = "Remove from server";
+      remove.setAttribute("aria-label","Remove " + item.title + " from server");
+      open.onclick = async () => {
+        const existing = state.threads.find(t=>t.id===item.id);
+        if (existing?.pending || existing?.syncPending || existing?.syncDirty || existing?.syncPaused) {
+          status.textContent = "A local version has changes. Save a copy or close that local chat before opening the server version.";
+          return;
+        }
+        if (!existing && state.threads.length >= 12 && state.threads.every(t=>t.turns.length || t.draft || t.pending)) {
+          status.textContent = "Close a chat in this tab before opening another.";
+          return;
+        }
+        open.disabled = true;
+        try {
+          const result = await syncChatApi(name,{op:"read",id:item.id});
+          if (!current()) return;
+          if (existing && (!state.threads.includes(existing) || existing.pending || existing.syncPending || existing.syncDirty || existing.syncPaused)) {
+            status.textContent = "The local chat changed. Open the server chat again when it is idle.";
+            return;
+          }
+          if (!existing && state.threads.some(t=>t.id===item.id)) return;
+          if (!existing && state.threads.length >= 12) {
+            const i = state.threads.findIndex(t=>!t.turns.length && !t.draft && !t.pending && t.id!==state.current);
+            if (i<0) { status.textContent = "Close a chat in this tab before opening another."; return; }
+            state.threads.splice(i,1);
+          }
+          const form = $("chat-form"), previous = currentThread(name);
+          previous.draft = form.elements.prompt.value;
+          const thread = existing || {...newThread(),id:item.id};
+          Object.assign(thread,result.chat,{count:result.chat.turns.length,syncRevision:result.revision,syncDirty:false,syncNotice:"Opened from the server."});
+          if (!existing) state.threads.unshift(thread);
+          state.current = thread.id;
+          form.reset();
+          form.elements.prompt.value = thread.draft || "";
+          closeServerChats();
+          saveHistory(name);
+          renderChat();
+        } catch (error) { if (current()) status.textContent = error.message; }
+        finally { open.disabled = false; }
+      };
+      remove.onclick = async () => {
+        if (!confirm("Remove this saved server chat? Copies already open in a tab are kept.")) return;
+        remove.disabled = true;
+        try {
+          await syncChatApi(name,{op:"delete",id:item.id,revision:item.revision});
+          if (!current()) return;
+          const thread = state.threads.find(t=>t.id===item.id);
+          if (thread) {
+            // A retained browser copy must be explicitly saved as a new conversation.
+            thread.syncPaused = true;
+            thread.syncNotice = "Server copy removed. This tab still has a local copy.";
+            saveHistory(name);
+            renderServerChat();
+          }
+          row.remove();
+          if (!list.children.length) status.textContent = "No server chats yet.";
+        } catch (error) { if (current()) status.textContent = error.message; }
+        finally { remove.disabled = false; }
+      };
+      row.append(open,remove);
+      list.append(row);
+    }
+  } catch (error) { if (current()) status.textContent = error.message; }
+};
 $("chat-delete").onclick = () => {
   const name = selected, session = botChat(name), thread = currentThread(name);
-  if (thread.pending || !confirm("Delete this conversation from this tab? This cannot be undone.")) return;
+  if (thread.pending || thread.syncPending || !confirm("Delete this conversation from this tab? Any saved server copy is kept.")) return;
   window.laurenVoice?.stop();
   session.threads = session.threads.filter(candidate => candidate.id !== thread.id);
   if (!session.threads.length) session.threads.push(newThread());
@@ -1995,7 +2155,7 @@ chatPrompt.onkeydown = event => {
 $("chat-form").onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget, name = selected, thread = currentThread(name);
-  if (thread.pending) return;
+  if (thread.pending || thread.syncPending) return;
   window.laurenVoice?.stop();
 
   // Chat uses the saved revision and never submits draft settings.
@@ -2060,6 +2220,11 @@ $("chat-form").onsubmit = async event => {
     thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);
+    const state = chats.get(name);
+    if (ownerAccounts && state?.keep && state.threads.includes(thread) && thread.syncRevision && !thread.syncPaused) {
+      thread.syncDirty = true;
+      await saveServerChat(name,thread);
+    }
   } catch(error) {
     const missing = error.message === "Save the selected route credential in Vault.";
     const locked = ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server."].includes(error.message);
@@ -2114,7 +2279,8 @@ async function refreshTasks() {
     const rank = job => job.state === "running" ? 0 : job.state === "scheduled" ? 1 : 2;
     jobs.sort((a,b)=>rank(a)-rank(b) || (rank(a) === 1 ? a.run_at-b.run_at : b.id-a.id));
     for (const job of jobs) {
-      const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + job.state;
+      const state = job.state === "needs_review" ? "Needs review" : job.state;
+      const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + state;
       const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() + (job.durable && job.state === "scheduled" ? " · Survives portal restart" : "") : "";
       const row = appendRecord(list,title,job.task + time + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
       if (["scheduled","running"].includes(job.state) && job.source === name) {
@@ -2344,6 +2510,55 @@ action($("recurring-form"), async () => {
   }
 });
 let automaticEpoch = 0;
+let learningEpoch = 0;
+const learningForm = $("skill-learning-form");
+async function skillLearning(action, values = {}) {
+  const name = selected, epoch = ++learningEpoch;
+  const status = $("skill-learning-status"), proposal = $("skill-learning-proposal");
+  const evidence = $("skill-learning-evidence"), review = $("skill-learning-review");
+  const current = () => name === selected && epoch === learningEpoch;
+  review.hidden = true;
+  proposal.replaceChildren();
+  evidence.replaceChildren();
+  status.textContent = "Loading workflow evidence…";
+  try {
+    const result = await api("skills/learning", {name, action,
+      workflow:learningForm.elements.workflow.value.trim(), ...values});
+    if (!current()) return;
+    const states = {insufficient:"Needs three distinct successful runs.",
+      inconsistent:"The runs do not agree on a clear procedure.",
+      counterexample:"A counterexample blocks the proposal.",
+      ready:result.reviewed ? "Proposal reviewed; not enabled." : "Proposal ready to review."};
+    status.textContent = result.deleted ? "No evidence remains." : states[result.state] || "No workflow evidence.";
+    for (const step of result.proposal || []) {
+      const item = document.createElement("li");
+      item.textContent = step;
+      proposal.append(item);
+    }
+    for (const record of result.observations || []) {
+      const item = appendRecord(evidence, record.run + " · " + record.outcome, record.steps.join("\n"));
+      const forget = document.createElement("button");
+      forget.textContent = "Forget run";
+      forget.onclick = () => skillLearning("forget",{workflow:result.workflow,run:record.run,revision:result.revision});
+      item.append(forget);
+    }
+    review.hidden = result.state !== "ready" || result.reviewed;
+    review.onclick = () => skillLearning("review",{workflow:result.workflow,revision:result.revision});
+    if (action === "observe") {
+      learningForm.elements.run.value = "";
+      learningForm.elements.steps.value = "";
+    }
+  } catch (error) {
+    if (current()) status.textContent = error.message;
+  }
+}
+learningForm.onsubmit = event => {
+  event.preventDefault();
+  skillLearning("observe",{run:learningForm.elements.run.value.trim(),
+    outcome:learningForm.elements.outcome.value,
+    steps:learningForm.elements.steps.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)});
+};
+$("skill-learning-load").onclick = () => skillLearning("inspect");
 async function updateAutomaticMemory(change = {}) {
   const name = selected, epoch = ++automaticEpoch;
   const toggle = $("automatic-memory-toggle");
@@ -2363,12 +2578,51 @@ async function updateAutomaticMemory(change = {}) {
     label.textContent = result.records.length ? result.records.length + " retained statements." : "No retained statements.";
     for (const row of result.records) {
       const title = (row.kind === "fact" ? "Owner-stated fact" : "Tentative assumption") + " · " + row.observations + " observations";
-      appendRecord(list, title, row.text);
+      const item = appendRecord(list, title, row.text);
+      const explain = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Why remembered?";
+      const provenance = document.createElement("p");
+      const date = value => new Date(value * 1000).toLocaleDateString();
+      provenance.textContent = row.reason + " Source: " + row.source +
+        ". Last observed " + date(row.observed_at) + "; expires " + date(row.expires_at) + ".";
+      explain.append(summary, provenance);
+      const editor = document.createElement("form");
+      editor.hidden = true;
+      const field = document.createElement("textarea");
+      field.setAttribute("aria-label", "Corrected owner statement");
+      field.value = row.text;
+      field.required = true;
+      field.maxLength = 300;
+      const save = document.createElement("button");
+      save.textContent = "Save correction";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => { field.value = row.text; editor.hidden = true; };
+      const notice = document.createElement("p");
+      notice.setAttribute("role","status");
+      editor.append(field, save, cancel, notice);
+      editor.onsubmit = async event => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          await api("memory/automatic", {name, revision,
+            correct:{id:row.id, expected:row.text, text:field.value}});
+          if (renderable()) await updateAutomaticMemory();
+        } catch (error) {
+          if (renderable()) notice.textContent = error.message;
+        } finally { save.disabled = false; }
+      };
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "Correct";
+      edit.onclick = () => { editor.hidden = !editor.hidden; if (!editor.hidden) field.focus(); };
       const forget = document.createElement("button");
       forget.type = "button";
       forget.textContent = "Forget";
       forget.onclick = () => updateAutomaticMemory({forget:row.id});
-      list.lastElementChild.append(forget);
+      item.append(explain,edit,forget,editor);
     }
   } catch (error) {
     if (!renderable()) return;

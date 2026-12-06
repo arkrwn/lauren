@@ -28,6 +28,19 @@ It does not change the reply, call the model again, log or learn from the
 review, or represent a factual or semantic quality check. Other formats
 and replies above 32 KiB are not checked. The note is not retained on refresh.
 
+## Private chat, task recovery, and learning
+
+- [Server chat sync](CHAT-SYNC.md) is enabled per conversation with owner
+  sign-in. Browsing or reopening the archive calls no model. When the owner
+  sends a new message, the normal six-turn history window is capped at
+  4,096 UTF-8 bytes including a fixed per-pair allowance; this cap is not a
+  tokenizer estimate and does not include instructions or the new message.
+- [Durable task recovery](DURABLE-TASK-RECOVERY.md) applies to opted-in
+  scheduled tasks. An interrupted running task needs owner review rather than
+  another model request. Immediate temporary tasks are still ephemeral.
+- [Skill learning](SKILL-LEARNING.md) uses explicit owner-labeled evidence.
+  It creates a proposal for review; it does not activate a skill.
+
 ## Authority and performance
 
 - Remote agent text enters an isolated route. It cannot add tools, approve a

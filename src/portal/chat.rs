@@ -61,6 +61,53 @@ pub(super) struct RunReply {
     pub usage: Option<lauren::stream::Usage>,
 }
 
+// Use the same modest history window for every portal turn. Reopening a
+// persisted chat must not change what gets sent upstream.
+const HISTORY_BUDGET: usize = 4096;
+const HISTORY_FIELD_LIMIT: usize = 1400;
+
+fn bound_history(history: &mut History) {
+    let mut remaining = HISTORY_BUDGET;
+    let mut keep = 0;
+    for (user, assistant) in history.iter_mut().rev() {
+        let user_len = user.floor_char_boundary(user.len().min(HISTORY_FIELD_LIMIT));
+        let assistant_len = assistant.floor_char_boundary(assistant.len().min(HISTORY_FIELD_LIMIT));
+        let cost = user_len + assistant_len + 32;
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        keep += 1;
+        user.truncate(user_len);
+        assistant.truncate(assistant_len);
+    }
+    history.drain(..history.len() - keep);
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_budget_keeps_recent_complete_pairs_with_valid_utf8() {
+        let mut history: History = (0..6)
+            .map(|i| (format!("turn {i} {}", "猫".repeat(690)), "🙂".repeat(580)))
+            .collect();
+        bound_history(&mut history);
+        assert_eq!(history.len(), 1);
+        assert!(history[0].0.starts_with("turn 5"));
+        assert!(history[0].0.len() <= HISTORY_FIELD_LIMIT);
+        assert!(history[0].1.len() <= HISTORY_FIELD_LIMIT);
+        assert!(
+            history
+                .iter()
+                .map(|(a, b)| a.len() + b.len() + 32)
+                .sum::<usize>()
+                <= HISTORY_BUDGET
+        );
+    }
+}
+
 struct TurnContext {
     config: Config,
     vault: Option<Vault>,
@@ -155,6 +202,7 @@ pub async fn run(
                 .all(|(a, b)| a.len() <= 2400 && b.len() <= 2400),
         "Chat history is too large."
     );
+    bound_history(&mut turn.history);
     let pass = Zeroizing::new(std::mem::take(&mut turn.passphrase));
     ensure!(pass.len() <= 4096, "Vault passphrase is too long.");
     let name = turn.name.clone();

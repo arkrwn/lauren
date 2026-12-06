@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use super::private_sql;
 
-type Row = (i64, String, String, i64, String);
+type Row = (i64, String, String, i64, String, i64, i64);
 const LIMIT: i64 = 128;
 const MAX_RECALL: usize = 4;
 const NAMESPACE: &str = "memory-v1";
@@ -106,12 +106,20 @@ fn state(db: &Connection) -> Result<(bool, i64)> {
 
 fn read(db: &Connection) -> Result<Vec<Row>> {
     let mut stmt = db.prepare(
-        "SELECT id,kind,body,observations,canonical FROM entries WHERE expires>unixepoch()
+        "SELECT id,kind,body,observations,canonical,observed,expires FROM entries WHERE expires>unixepoch()
          ORDER BY observed DESC,id DESC LIMIT ?1",
     )?;
     Ok(stmt
         .query_map([LIMIT], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
@@ -271,7 +279,7 @@ pub(super) fn recall(config: &Path, profile: &str, prompt: &str) -> Result<Optio
         _ => None,
     };
     if !query.is_empty() {
-        for (_, kind, text, count, canonical) in read(&db)? {
+        for (_, kind, text, count, canonical, _, _) in read(&db)? {
             if correction.as_deref() == Some(&canonical) {
                 continue;
             }
@@ -339,6 +347,57 @@ pub(super) fn retain(config: &Path, profile: &str, epoch: i64, prompt: &str) -> 
     Ok(())
 }
 
+fn correct(db: &Connection, input: &Value) -> Result<()> {
+    let id = input["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .context("Invalid record ID.")?;
+    let previous = input["expected"]
+        .as_str()
+        .filter(|text| text.len() <= 8192)
+        .context("Reload memory before correcting it.")?;
+    let new_text = input["text"]
+        .as_str()
+        .context("Enter a replacement statement.")?
+        .trim();
+    let Some(Candidate::Remember { kind, canonical }) = candidate(new_text) else {
+        anyhow::bail!(
+            "Use a short owner statement such as ‘I prefer …’ or ‘Gue rasa …’, without secrets."
+        );
+    };
+    let original: Option<String> = db
+        .query_row(
+            "SELECT kind FROM entries WHERE id=?1 AND body=?2 AND expires>unixepoch()",
+            params![id, previous],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let original = original.context("This record changed or expired. Reload memory first.")?;
+    ensure!(
+        original == kind,
+        "A correction cannot change a fact into an assumption, or vice versa."
+    );
+    let duplicate: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE id<>?1 AND kind=?2 AND canonical=?3)",
+        params![id, kind, canonical],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        !duplicate,
+        "That statement is already saved. Forget the old statement if it is obsolete."
+    );
+    let ttl = if kind == "fact" {
+        FACT_TTL
+    } else {
+        ASSUMPTION_TTL
+    };
+    db.execute(
+        "UPDATE entries SET body=?2,canonical=?3,observations=1,observed=unixepoch(),expires=unixepoch()+?4 WHERE id=?1",
+        params![id,new_text,canonical,ttl],
+    )?;
+    Ok(())
+}
+
 pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
     let profile = body["name"].as_str().context("Choose a saved profile.")?;
     let (revision, cfg) = crate::settings_store::snapshot(config)?;
@@ -364,11 +423,20 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
                 .context("Invalid record ID.")
         })
         .transpose()?;
-    let update = enabled.is_some() || clear || forget.is_some();
+    let correction = body.get("correct");
+    ensure!(
+        correction.is_none() || (enabled.is_none() && !clear && forget.is_none()),
+        "Correct a single record without other changes."
+    );
+    let update = enabled.is_some() || clear || forget.is_some() || correction.is_some();
     if update && body["revision"].as_str() != Some(&revision) {
         return Err(crate::settings_store::Stale.into());
     }
     let Some(mut db) = private_sql::open(config, profile, NAMESPACE, enabled == Some(true))? else {
+        ensure!(
+            correction.is_none(),
+            "This record changed or expired. Reload memory first."
+        );
         return Ok(json!({"enabled":false,"records":[]}));
     };
     if update {
@@ -379,7 +447,9 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
             "UPDATE state SET enabled=coalesce(?1,enabled),epoch=epoch+1 WHERE id=1",
             [enabled],
         )?;
-        if clear {
+        if let Some(input) = correction {
+            correct(&tx, input)?;
+        } else if clear {
             tx.execute("DELETE FROM entries", [])?;
         } else if let Some(id) = forget {
             tx.execute("DELETE FROM entries WHERE id=?1", [id])?;
@@ -401,9 +471,15 @@ pub(super) fn dispatch(config: &Path, body: Value) -> Result<Value> {
         .query_row("SELECT enabled FROM state WHERE id=1", [], |r| r.get(0))
         .optional()?
         .unwrap_or(false);
-    let rows = read(&db)?.into_iter().map(|(id,kind,text,count,_)| {
-        json!({"id":id,"kind":kind,"text":text,"observations":count,"source":"local portal chat"})
-    }).collect::<Vec<_>>();
+    let rows = read(&db)?
+        .into_iter()
+        .map(|(id, kind, text, count, _, observed, expires)| {
+            json!({"id":id,"kind":kind,"text":text,"observations":count,"source":"owner input",
+            "observed_at":observed,"expires_at":expires,
+            "reason":if kind == "fact" {"Recognized owner assertion; not independently verified."}
+            else {"Recognized tentative wording; never treated as a verified fact."}})
+        })
+        .collect::<Vec<_>>();
     Ok(json!({"enabled":enabled,"records":rows}))
 }
 

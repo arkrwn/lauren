@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use super::{
     chat::{self, Turn},
-    schedule_store::ScheduleStore,
+    schedule_store::{Outcome, ScheduleStore},
 };
 
 const MAX_ACTIVE: usize = 2;
@@ -152,31 +152,82 @@ pub struct Jobs(
 impl Jobs {
     pub(super) async fn open(path: &Path) -> Result<Self> {
         let file = path.to_owned();
-        let (disk, entries) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (disk, entries, history) = tokio::task::spawn_blocking(move || -> Result<_> {
             let disk = ScheduleStore::open(&file)?;
             let entries = disk
                 .as_ref()
                 .map(ScheduleStore::entries)
                 .transpose()?
                 .unwrap_or_default();
-            Ok((disk.map(Arc::new), entries))
+            let history = disk
+                .as_ref()
+                .map(ScheduleStore::history)
+                .transpose()?
+                .unwrap_or_default();
+            Ok((disk.map(Arc::new), entries, history))
         })
         .await??;
         let jobs = Self(Arc::default(), disk, Arc::default());
+        for (entry, outcome, reply) in history {
+            jobs.show_archived(entry, outcome, reply)?;
+        }
         for (id, entry) in entries {
             if jobs
-                .queue_schedule(path.to_owned(), entry, Some(id.clone()))
+                .queue_schedule(path.to_owned(), entry.clone(), Some(id.clone()))
                 .await
                 .is_err()
             {
                 // A due time or configuration that no longer matches the
                 // owner's confirmation must not run on startup.
                 let disk = Arc::clone(jobs.1.as_ref().expect("entries require a store"));
-                tokio::task::spawn_blocking(move || disk.take(&id)).await??;
-                eprintln!("Discarded a scheduled task: time or configuration no longer matches.");
+                tokio::task::spawn_blocking(move || disk.archive(&id, Outcome::NeedsReview))
+                    .await??;
+                jobs.show_archived(entry, Outcome::NeedsReview, None)?;
             }
         }
         Ok(jobs)
+    }
+
+    fn show_archived(
+        &self,
+        entry: Schedule,
+        outcome: Outcome,
+        reply: Option<String>,
+    ) -> Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
+        if state.items.len() == MAX_RECORDS {
+            let index = state
+                .items
+                .iter()
+                .position(|job| !matches!(job.state, "scheduled" | "running"))
+                .context("Activity is full.")?;
+            state.items.remove(index);
+        }
+        state.last = state
+            .last
+            .checked_add(1)
+            .context("Activity ID limit reached.")?;
+        let id = state.last;
+        let (label, error) = outcome.reported();
+        state.items.push_back(Job {
+            id,
+            mode: Mode::Worker,
+            source: entry.name.clone(),
+            target: entry.name,
+            task: entry.prompt,
+            state: label,
+            run_at: Some(entry.run_at),
+            durable_record: None,
+            series: None,
+            durable: true,
+            review: Review::Pending,
+            reply,
+            error: error.map(str::to_owned),
+        });
+        Ok(())
     }
 
     pub fn list(&self, path: &Path, request: Value) -> Result<Value> {
@@ -317,6 +368,14 @@ impl Jobs {
                 .as_ref()
                 .context("schedule storage is unavailable")?
                 .take(id)?;
+        }
+        if job.state == "running"
+            && let Some(record) = &job.durable_record
+        {
+            self.1
+                .as_ref()
+                .context("schedule storage is unavailable")?
+                .finish(record, Outcome::Cancelled, None)?;
         }
         job.state = "cancelled";
         if let Some(stop) = state.stops.remove(&id) {
@@ -621,18 +680,29 @@ impl Jobs {
                     if let Some((_, due)) = schedule {
                         tokio::time::sleep_until(due).await;
                         let queue = Arc::clone(&ledger);
-                        tokio::task::spawn_blocking(move || -> Result<()> {
+                        let claim_store = disk.clone();
+                        let claimed = tokio::task::spawn_blocking(move || -> Result<bool> {
                             let mut state = queue.lock().map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
                             let active = state.items.iter().filter(|job| job.state == "running").count();
                             let job = state.items.iter_mut().find(|job| job.id == id && job.state == "scheduled")
                                 .context("Schedule no longer active.")?;
                             if let Some(record) = &job.durable_record {
-                                disk.as_ref().context("schedule storage is unavailable")?.take(record)?;
+                                let store = claim_store.as_ref().context("schedule storage is unavailable")?;
+                                if active >= MAX_ACTIVE {
+                                    store.archive(record, Outcome::NeedsReview)?;
+                                    job.state = "needs_review";
+                                    job.error = Some("Two tasks were already running; check this task before starting it again.".into());
+                                    return Ok(false);
+                                }
+                                store.archive(record, Outcome::Claimed)?;
                             }
                             ensure!(active < MAX_ACTIVE, "Two tasks were already running at this scheduled time.");
                             job.state = "running";
-                            Ok(())
+                            Ok(true)
                         }).await??;
+                        if !claimed {
+                            bail!("The task needs review.");
+                        }
                     }
                     let pass = if needs_server_unlock {
                         let config = path.clone();
@@ -645,26 +715,51 @@ impl Jobs {
                     chat::answer(path, turn).await
                 } => result,
             };
-            if let Ok(mut state) = ledger.lock() {
-                state.stops.remove(&id);
-                let Some(job) = state
-                    .items
-                    .iter_mut()
-                    .find(|job| job.id == id && matches!(job.state, "running" | "scheduled"))
-                else {
-                    return;
-                };
-                match result {
-                    Ok(reply) => {
-                        job.state = "complete";
-                        job.reply = Some(reply[..reply.floor_char_boundary(24_576)].to_owned());
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut state) = ledger.lock() {
+                    state.stops.remove(&id);
+                    let Some(job) = state
+                        .items
+                        .iter_mut()
+                        .find(|job| job.id == id && matches!(job.state, "running" | "scheduled"))
+                    else {
+                        return;
+                    };
+                    if job.state == "running"
+                        && let Some(record) = &job.durable_record
+                        && let Some(store) = &disk
+                    {
+                        let outcome = if result.is_ok() {
+                            Outcome::Complete
+                        } else {
+                            Outcome::Failed
+                        };
+                        if store
+                            .finish(record, outcome, result.as_ref().ok().map(String::as_str))
+                            .is_err()
+                        {
+                            job.state = "needs_review";
+                            job.error = Some(
+                                "Could not save the task outcome. Check before starting it again."
+                                    .into(),
+                            );
+                            return;
+                        }
                     }
-                    Err(error) => {
-                        job.state = "failed";
-                        job.error = Some(error.to_string());
+                    match result {
+                        Ok(reply) => {
+                            job.state = "complete";
+                            let limit = if job.durable { 8192 } else { 24_576 };
+                            job.reply = Some(reply[..reply.floor_char_boundary(limit)].to_owned());
+                        }
+                        Err(error) => {
+                            job.state = "failed";
+                            job.error = Some(error.to_string());
+                        }
                     }
                 }
-            }
+            })
+            .await;
         });
         Ok(json!({"id":id}))
     }

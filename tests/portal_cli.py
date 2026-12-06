@@ -2,7 +2,7 @@
 """Exercise a clean launch, verified saves, profile separation and CLI help."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 import os
 from pathlib import Path
 import re
@@ -19,6 +19,9 @@ import sys
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as tmp:
     requests = []
+    crash_task = "Fixture wait for interrupted durable task"
+    waiting_on_provider = Event()
+    release_provider = Event()
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -46,10 +49,18 @@ with tempfile.TemporaryDirectory() as tmp:
             if payload.get("model") == "dashboard-rate-limit":
                 self.send_error(429)
                 return
+            if any(m.get("content") == crash_task for m in payload.get("messages", [])):
+                waiting_on_provider.set()
+                if not release_provider.wait(20):
+                    return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"choices":[{"message":{"content":"Fixture dashboard reply"}}]}')
+            try:
+                self.wfile.write(b'{"choices":[{"message":{"content":"Fixture dashboard reply"}}]}')
+            except (BrokenPipeError, ConnectionResetError):
+                if not any(m.get("content") == crash_task for m in payload.get("messages", [])):
+                    raise
     provider = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     Thread(target=provider.serve_forever, daemon=True).start()
     fixture_url = f"http://127.0.0.1:{provider.server_port}"
@@ -362,7 +373,7 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError(child.stderr.read())
         return child, *match.groups()
 
-    scheduled_for = int(time.time()) + 9
+    scheduled_for = int(time.time()) + 16
     persisted_prompt = "Fixture private durable restart task"
     child, origin, key = open_qa_portal()
     try:
@@ -389,7 +400,7 @@ with tempfile.TemporaryDirectory() as tmp:
         active = call("chat/jobs", {"name":"personal"})["jobs"]
         assert any(job["task"] == persisted_prompt and job["durable"] for job in active)
         assert all("Fixture cancelled durable task" != job["task"] for job in active)
-        for _ in range(150):
+        for _ in range(320):
             active = call("chat/jobs", {"name":"personal"})["jobs"]
             if any(job["task"] == persisted_prompt and job["state"] == "complete" for job in active):
                 break
@@ -399,14 +410,47 @@ with tempfile.TemporaryDirectory() as tmp:
                 if persisted_prompt in str(req[2])] == ["dashboard-rate-limit", "dashboard-backup"]
         assert not any("Fixture cancelled durable task" in str(req[2]) for req in requests)
         checked_count = len(requests)
+        assert b"Fixture dashboard reply" not in disk.read_bytes()
+        overdue_task = "Fixture missed durable task needs review"
+        overdue_at = int(time.time()) + 4
+        call("chat/jobs/schedule", profile_payload(prompt=overdue_task, run_at=overdue_at, durable=True))
     finally:
         child.terminate()
         child.wait(timeout=12)
 
+    time.sleep(max(0, overdue_at + 0.1 - time.time()))
     child, origin, key = open_qa_portal()
     try:
-        assert not call("chat/jobs", {"name":"personal"})["jobs"]
-        assert checked_count == len(requests), "Restart must not replay a claimed schedule."
+        active = call("chat/jobs", {"name":"personal"})["jobs"]
+        restored, = [job for job in active if job["task"] == persisted_prompt]
+        assert restored["state"] == "complete" and restored["reply"] == "Fixture dashboard reply"
+        overdue, = [job for job in active if job["task"] == overdue_task]
+        assert overdue["state"] == "needs_review" and overdue["reply"] is None
+        assert checked_count == len(requests), "Restart must not replay completed or missed work."
+        call("chat/jobs/schedule", profile_payload(prompt=crash_task, run_at=int(time.time()) + 4, durable=True))
+        assert waiting_on_provider.wait(12), "Provider was not contacted for the crash fixture."
+        crashed_count = len(requests)
+    finally:
+        child.kill()
+        child.wait(timeout=12)
+        release_provider.set()
+
+    child, origin, key = open_qa_portal()
+    try:
+        active = call("chat/jobs", {"name":"personal"})["jobs"]
+        interrupted, = [job for job in active if job["task"] == crash_task]
+        assert interrupted["state"] == "needs_review", active
+        assert interrupted["reply"] is None
+        assert "Not rerun automatically" in interrupted["error"]
+        assert all(job["task"] != crash_task for job in call("chat/jobs", {"name":"work"})["jobs"])
+        time.sleep(.5)
+        assert len(requests) == crashed_count, "A claimed task must never replay after restart."
+        task_requests = [body for _, _, body in requests if body.get("messages") and body["messages"][-1]["content"] == crash_task]
+        assert [body["model"] for body in task_requests] == ["dashboard-rate-limit", "dashboard-backup"]
+        for body in task_requests:
+            user_messages = [m["content"] for m in body["messages"] if m["role"] == "user"]
+            assert user_messages == [crash_task], "Only the isolated task prompt can reach the model."
+            assert len(json.dumps(body["messages"]).encode()) < 4096
     finally:
         child.terminate()
         child.wait(timeout=12)
@@ -420,7 +464,7 @@ with tempfile.TemporaryDirectory() as tmp:
         call("chat/jobs/plan", dict(params,interval="minute"), want=400)
         plan = call("chat/jobs/plan", params)
         assert len(plan["ids"]) == 3
-        rows = call("chat/jobs", {"name":"personal"})["jobs"]
+        rows = [j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["state"] == "scheduled"]
         assert sorted(j["run_at"] for j in rows) == [first, first+86400, first+172800]
         assert all(j["series"] for j in rows)
         assert call("chat/jobs", {"name":"work"})["jobs"] == []
@@ -430,12 +474,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
     child, origin, key = open_qa_portal()
     try:
-        recovered = call("chat/jobs", {"name":"personal"})["jobs"]
+        recovered = [j for j in call("chat/jobs", {"name":"personal"})["jobs"] if j["state"] == "scheduled"]
         assert len(recovered) == 3
         event_id = recovered[0]["id"]
         call("chat/jobs/cancel", {"name":"work","id":event_id,"series":True}, want=400)
         assert call("chat/jobs/cancel", {"name":"personal","id":event_id,"series":True})["cancelled"] == 3
-        assert all(j["state"] == "cancelled" for j in call("chat/jobs", {"name":"personal"})["jobs"])
+        assert all(j["state"] == "cancelled" for j in call("chat/jobs", {"name":"personal"})["jobs"] if j.get("series"))
         assert not any(recurring_prompt in str(req[2]) for req in requests)
     finally:
         child.terminate()
@@ -443,7 +487,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     child, origin, key = open_qa_portal()
     try:
-        assert not call("chat/jobs", {"name":"personal"})["jobs"]
+        assert not any(j.get("series") for j in call("chat/jobs", {"name":"personal"})["jobs"])
     finally:
         child.terminate()
         child.wait(timeout=12)

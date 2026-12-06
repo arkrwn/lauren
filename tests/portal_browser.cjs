@@ -55,6 +55,12 @@ const server = http.createServer((req, res) => {
     req.on("data", chunk=>body+=chunk);
     req.on("end", () => {
       const input = JSON.parse(body);
+      if (input.messages.at(-1).content.endsWith("I prefer cobalt blue for fixture diagrams.")) {
+        res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+          choices:[{message:{content:"Memory fixture replied uniquely"}}]
+        }));
+        return;
+      }
       if (input.messages.at(-1).content === "Browser stop running worker") {
         setTimeout(()=>res.end(JSON.stringify({choices:[{message:{content:"Late browser worker answer"}}]})),3500);
         return;
@@ -1128,6 +1134,79 @@ async function main() {
   await page.getByRole("button",{name:"Stop Live Mode"}).click();
   assert.equal(await page.evaluate(()=>window.fixtureMicrophone.readyState),"ended");
   await page.evaluate(()=>window.fixtureMicContext.close());
+
+  await mobileNav("Memory & knowledge");
+  const ownerMemory = page.getByLabel("Recall and learn from local chat");
+  if (!await ownerMemory.isChecked()) await ownerMemory.check();
+  await waitText(page.locator("#automatic-memory-status"),"retained statements.");
+  await page.waitForFunction(()=>!document.querySelector("#automatic-memory-toggle").disabled
+    && document.querySelector("#automatic-memory-toggle").checked);
+  await mobileNav("Chat");
+  await page.getByLabel("Message",{exact:true}).fill("I prefer cobalt blue for fixture diagrams.");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await waitText(page.locator('#chat-lines li[data-role="Lauren"]').last(),"Memory fixture replied uniquely");
+  await page.waitForFunction(async ()=>{
+    const result = await api("memory/automatic",{name:"personal"}).catch(()=>null);
+    return result?.records.some(row=>row.text==="I prefer cobalt blue for fixture diagrams.");
+  },null,{timeout:6000});
+  await mobileNav("Memory & knowledge");
+  const remembered = page.locator("#automatic-memory-list li").filter({hasText:"cobalt blue for fixture diagrams"});
+  await remembered.waitFor();
+  await remembered.getByText("Why remembered?",{exact:true}).click();
+  await waitText(remembered,"not independently verified");
+  await waitText(remembered,"expires");
+  const memoryCalls = chatCalls;
+  await remembered.getByRole("button",{name:"Correct",exact:true}).click();
+  await remembered.getByLabel("Corrected owner statement").fill("I prefer amber yellow for fixture diagrams.");
+  await remembered.getByRole("button",{name:"Save correction",exact:true}).click();
+  await waitText(page.locator("#automatic-memory-list"),"amber yellow for fixture diagrams");
+  assert.equal(await remembered.count(),0);
+  assert.equal(chatCalls,memoryCalls,"editing memory must not call the model");
+
+  const knowledge = path.join(env.LAUREN_HOME,"profiles","personal","knowledge");
+  fs.mkdirSync(knowledge,{recursive:true,mode:0o700});
+  for(let i=0;i<1024;i++) {
+    fs.writeFileSync(path.join(knowledge,`fixture-${i}.md`),`# Source ${i}\nFixture atlas reference${i} is in the local corpus.\n`);
+  }
+  await page.getByRole("button",{name:"Rebuild index",exact:true}).click();
+  await waitText(page.locator("#knowledge-status"),"1024 documents");
+  const searchLatency = [];
+  for(const n of [37,101,202,303,404,505,606,707,808,909]) {
+    const query = page.getByLabel("Search indexed documents");
+    await query.fill("reference"+n);
+    const response = page.waitForResponse(r=>r.url().endsWith("/api/knowledge") && r.request().method()==="POST");
+    const start = Date.now();
+    await page.getByRole("button",{name:"Search index",exact:true}).click();
+    assert((await response).ok());
+    await waitText(page.locator("#knowledge-results"),`fixture-${n}.md:`);
+    searchLatency.push(Date.now()-start);
+  }
+  const sortedSearch = [...searchLatency].sort((a,b)=>a-b);
+  console.log("Knowledge browser 1024 docs, 10 click-to-visible searches: median="+((sortedSearch[4]+sortedSearch[5])/2)+"ms, max="+sortedSearch[9]+"ms.");
+  assert.equal(chatCalls,memoryCalls,"local lexical search must not call the model");
+
+  await mobileNav("Tools & handoff");
+  const learn = page.locator("#skill-learning");
+  await learn.getByText("Learn a repeatable workflow",{exact:true}).click();
+  await learn.getByLabel("Workflow ID").fill("weekly-fixture-report");
+  const observations = [
+    "Read the report\nCount pending items\nCheck cover text",
+    "Open the approved folder\nRead the report\nCount pending items",
+    "Read the report\nCount pending items",
+  ];
+  for (let i=0;i<observations.length;i++) {
+    const run = "fixture-" + (i+1);
+    await learn.getByLabel("Run ID").fill(run);
+    await learn.getByLabel("Run steps, one per line").fill(observations[i]);
+    await learn.getByRole("button",{name:"Record run"}).click();
+    await waitText(learn.locator("#skill-learning-evidence"),run);
+  }
+  await waitText(learn.locator("#skill-learning-status"),"Proposal ready to review.");
+  assert.deepEqual(await learn.locator("#skill-learning-proposal li").allTextContents(),["Read the report","Count pending items"]);
+  await learn.getByRole("button",{name:"Mark proposal reviewed"}).click();
+  await waitText(learn.locator("#skill-learning-status"),"Proposal reviewed; not enabled.");
+  assert.equal(await page.locator("#skill-rows").getByText("weekly-fixture-report").count(),0);
+  assert.equal(chatCalls,memoryCalls,"skill proposal and review do not call the model");
 
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
   assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase) && !saved.includes("fixture-backup-secret"));
