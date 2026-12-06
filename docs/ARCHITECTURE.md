@@ -7,7 +7,7 @@ agent runtime. A gateway process can serve multiple configured profiles.
 ```text
 src/
   main.rs, cli_help.rs       Command routing, arguments and help
-  portal/                    Local HTTPS, profile forms, QR display; no agent turns
+  portal/                    HTTPS, browser chat, accounts, settings and QR linking
     settings.rs              Profile/provider/vault operations exposed to the portal
     models.rs                Read-only catalog for the saved provider route
     pairing.rs               Operator-controlled, expiring WhatsApp QR display
@@ -26,10 +26,17 @@ starter/                     Default profile, persona files, skills and MCP exam
 tests/                       CLI, portal, native packages and channel simulations
 ```
 
-The portal only serves HTTPS on loopback, accepts its own origin, requires a per-process admin
-credential, and validates updates under the same settings lock used by CLI
-writes. Save operations use an atomic replacement and reject stale revisions.
-Browser responses do not expose vault values. Do not proxy the portal publicly.
+The default local setup serves HTTPS on IPv4 loopback and enables team
+accounts. Remote access requires a verified identity-aware connector over a
+private Unix socket and a matching HTTPS origin. The connector validates
+the access assertion; Lauren independently checks the application session
+in account mode. Do not expose the portal through an unauthenticated proxy.
+CLI and portal settings writes share a lock, atomically replace files, and
+reject stale revisions. Saved Vault credentials are not returned in full.
+
+See the [request flow and platform support](../README.md#how-it-works),
+[verified proxy setup](SETUP.md#browser-access-through-a-verified-proxy),
+and [account lifecycle](TEAM-ACCOUNTS.md).
 
 ## Delegation boundaries
 
