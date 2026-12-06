@@ -149,12 +149,10 @@ let workspacePanel = settingsGroups[panel] ? "overview" : panel;
 const profile = $("profile");
 let profileRequest = 0, pairing = null, loadedProvider = "", fallbackDirty = false;
 let referenceEpoch = 0, activeVault = false, botProfiles = [], providerKeyMissing = false;
-let providerUnlockMode = "ready", providerCanRemember = false, providerRemembered = false, tasksRemembered = false;
+let providerUnlockMode = "ready", providerCanRemember = false, providerRemembered = false, tasksRemembered = false, chatSessionActive = false;
 let telegramManager = false, telegramLinked = "", telegramSavedEnabled = false, telegramOwner = null;
 let telegramFlow = null, telegramTimer = null;
 const chats = new Map();
-// Tab memory only: do not serialize vault unlocks with chat drafts or archives.
-const chatUnlocks = new Map();
 let taskEpoch = 0, taskTimer = null, handoffEpoch = 0, preparedEpoch = 0, historyScope = "";
 let referencePage = 1, referenceFilter = {query:"",kind:""}, platform = "telegram";
 let taskView = ["#prepared","#task-drafts"].includes(location.hash) ? "drafts" : "runs", overviewEpoch = 0, lastTaskLaunch = null;
@@ -397,6 +395,7 @@ async function openProfile(name) {
     showPlatform("telegram");
   }
   if (selected !== name || revision !== result.revision) {
+    closeChatCommandPanels();
     if (selected && selected !== name) { currentThread(selected).draft = $("chat-form").elements.prompt.value; saveHistory(selected); }
     window.laurenVoice?.stop();
     $("chat-form").reset();
@@ -428,6 +427,7 @@ async function openProfile(name) {
   providerCanRemember = Boolean(result.chat_unlock_can_remember);
   providerRemembered = Boolean(result.chat_unlock_remembered);
   tasksRemembered = Boolean(result.task_unlock_remembered);
+  chatSessionActive = Boolean(result.chat_session_active);
   telegramManager = result.telegram_manager === true;
   telegramLinked = result.telegram_link?.username || "";
   telegramOwner = result.telegram_link?.owner_user ?? null;
@@ -522,7 +522,7 @@ async function openProfile(name) {
   $("overview-setup").hidden = !needsSetup;
   $("get-started").hidden = !needsSetup;
   $("overview-insight").textContent = needsSetup ? "Connect a model to start using this profile."
-    : providerUnlockMode === "manual" && !chatUnlocks.has(name) ? "Model configured. Unlock model access from Chat when needed."
+    : providerUnlockMode === "manual" ? "Enable model access in Settings → Vault."
     : "Your model and recent activity at a glance.";
   dirty = false;
   updateDirty();
@@ -659,7 +659,7 @@ function action(form, handler) {
   });
 }
 function navigate(view, updateUrl = true, preserveFocus = false, opener = null) {
-  if (view !== "chat" && inlineScope) closeInlineUnlock();
+  if (view !== "chat") closeChatCommandPanels();
   if (view === "settings") view = lastSettingsPage;
   if (view === "tasks" && updateUrl && !settingsDialog.open) taskView = "runs";
   if (!selected || !Object.hasOwn(pages,view)) return;
@@ -957,7 +957,6 @@ setup.onsubmit = async event => {
     await openProfile(configured.name);
     wizard.close();
     navigate("chat");
-    if (secret && activeVault) chatUnlocks.set(configured.name, passphrase);
     refreshChatUnlock();
     $("chat-form").elements.prompt.focus();
   } catch (error) {
@@ -980,10 +979,12 @@ function addRow(table,cells) {
   table.append(row);
 }
 function renderProviderAccess() {
-  $("chat-access-card").hidden = providerUnlockMode === "ready" && !providerRemembered;
-  $("chat-access-note").textContent = providerUnlockMode === "server"
-    ? "Automatic unlock is set up."
-    : providerCanRemember ? "Unlock for this tab, or remember on this server." : "Unlock once for this tab.";
+  $("chat-access-card").hidden = !activeVault;
+  $("chat-access-end").hidden = !chatSessionActive;
+  $("chat-access-note").textContent = chatSessionActive
+    ? "Temporary server access is active."
+    : providerUnlockMode === "server" ? "Automatic server access is set up."
+    : "Allow access here for up to 8 hours or until the server restarts. Chat won’t ask again while access is active.";
   $("chat-remember-row").hidden = !providerCanRemember;
   $("chat-remember-note").hidden = !providerCanRemember;
   $("chat-access-forget").hidden = !providerCanRemember || !providerRemembered;
@@ -991,11 +992,11 @@ function renderProviderAccess() {
   $("task-remember-note").hidden = !providerCanRemember;
   $("task-access-forget").hidden = !providerCanRemember || !tasksRemembered;
 }
-async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock, taskUnlock) {
+async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock, taskUnlock, chatSession = false) {
   const name = selected, current = revision;
   $("credential-rows").replaceChildren();
   try {
-    const result = await api("credentials",{name,revision:current,passphrase,chat_unlock:chatUnlock,task_unlock:taskUnlock});
+    const result = await api("credentials",{name,revision:current,passphrase,chat_unlock:chatUnlock,task_unlock:taskUnlock,chat_session:chatSession});
     if (name !== selected || current !== revision || panel !== "vault") return;
     for (const entry of result.entries) {
       const label = {saved:"Saved in vault",locked:"Locked",missing:"Not set",environment:"Set in environment"}[entry.status];
@@ -1034,6 +1035,15 @@ action($("credential-check"), async () => {
   field.value = "";
   await loadCredentials(pass);
 });
+$("chat-access-end").onclick = async () => {
+  const name = selected, current = revision;
+  try {
+    await api("credentials",{name,revision:current,end_chat_session:true});
+    if (name!==selected || current!==revision) return;
+    await openProfile(name);
+    $("chat-access-status").textContent = "Temporary access ended.";
+  } catch (error) { if(name===selected) $("chat-access-status").textContent=error.message; }
+};
 action($("chat-access-form"), async event => {
   const fields = $("chat-access-form").elements;
   const name = selected, current = revision, pass = fields.passphrase.value;
@@ -1045,7 +1055,7 @@ action($("chat-access-form"), async event => {
   fields.passphrase.value = "";
   if (!pass || !activeVault) return;
   // Apply separately; each write is deliberately scoped to its labeled opt-in.
-  let result = await loadCredentials(pass,$("chat-access-status"),change);
+  let result = await loadCredentials(pass,$("chat-access-status"),change,undefined,!change && !taskChange);
   if (!result || result.locked || selected !== name || current !== revision || panel !== "vault") return;
   if (taskChange) {
     result = await loadCredentials(pass,$("chat-access-status"),undefined,taskChange);
@@ -1055,18 +1065,19 @@ action($("chat-access-form"), async event => {
     renderProviderAccess();
     if (!change) { $("chat-access-status").textContent = tasksRemembered ? "Run Task can now use saved model keys." : "Automatic Task access disabled."; return; }
   }
+  chatSessionActive = Boolean(result.chat_session_active);
   if (change) {
     providerRemembered = Boolean(result.chat_unlock_remembered);
     providerUnlockMode = providerRemembered ? "server" : "manual";
-    chatUnlocks.clear();
     fields.remember.checked = false;
     renderProviderAccess();
     if (change === "forget") {
       $("chat-access-status").textContent = "The saved server unlock was removed.";
       return;
     }
-  } else {
-    chatUnlocks.set(name,pass);
+  } else if (result.chat_session_active) {
+    providerUnlockMode = "server";
+    renderProviderAccess();
   }
   const thread = currentThread(name);
   thread.error = "";
@@ -1242,7 +1253,6 @@ $("fallback-save").onclick = async () => {
 $("load-models").onclick = async () => {
   const name = selected, loaded = revision;
   const button = $("load-models"), message = $("catalog-status");
-  const passphrase = chatUnlocks.get(name) || "";
   $("catalog-open-vault").hidden = true;
   if (profile.elements.provider.value !== loadedProvider) {
     message.textContent = "Save the new provider and reference before loading models.";
@@ -1251,7 +1261,7 @@ $("load-models").onclick = async () => {
   message.textContent = "";
   button.disabled = true;
   try {
-    const result = await api("models", {name, revision: loaded, passphrase});
+    const result = await api("models", {name, revision: loaded});
     if (name !== selected || loaded !== revision || profile.elements.provider.value !== loadedProvider) return;
     const menu = $("catalog-model");
     menu.replaceChildren();
@@ -1331,7 +1341,7 @@ async function telegramRequest(flow, action) {
     let body = {name:flow.name,action};
     if (action === "save") {
       const input = $("telegram-link-passphrase");
-      body = {...body, revision, passphrase:input.value || chatUnlocks.get(flow.name) || ""};
+      body = {...body, revision, passphrase:input.value};
       input.value = "";
     }
     const result = await api("telegram/connect",body,AbortSignal.timeout(14000));
@@ -1658,84 +1668,16 @@ function renderConversations(session, thread) {
     if (focusedId === candidate.id) button.focus({preventScroll:true});
   }
 }
-const inlineUnlock = $("chat-inline-unlock");
-let inlineScope = null;
-function closeInlineUnlock() {
-  inlineScope = null;
-  inlineUnlock.reset();
-  inlineUnlock.hidden = true;
-  $("chat-inline-error").textContent = "";
-  $("chat-access-open").setAttribute("aria-expanded","false");
-}
-function openInlineUnlock() {
-  if ($("chat-access-open").hidden) return;
-  inlineScope = {name:selected,revision,thread:currentThread(selected)};
-  inlineUnlock.hidden = false;
-  $("chat-access-open").setAttribute("aria-expanded","true");
-  inlineUnlock.elements.passphrase.focus({preventScroll:true});
-}
 function refreshChatUnlock() {
-  const unlocked = chatUnlocks.has(selected), thread = currentThread(selected);
+  const thread = currentThread(selected);
   const issue = thread.accessRevision === revision ? thread.accessIssue : "";
   const missing = providerKeyMissing || issue === "missing";
-  const blocked = !missing && ((providerUnlockMode === "manual" && !unlocked) || issue === "locked");
+  const blocked = !missing && (providerUnlockMode === "manual" || issue === "locked");
   $("chat-provider-access").hidden = !missing && !blocked;
-  $("chat-provider-message").textContent = missing ? "The selected model route needs a saved credential."
-    : "Unlock model access to use saved keys.";
-  $("chat-access-credentials").hidden = !missing;
-  $("chat-access-open").hidden = !blocked;
-  $("chat-inline-remember").hidden = $("chat-inline-notice").hidden = !providerCanRemember;
-  if (!blocked || (inlineScope && (inlineScope.name !== selected || inlineScope.revision !== revision ||
-      inlineScope.thread !== thread))) closeInlineUnlock();
-  $("chat-lock").hidden = !unlocked;
+  $("chat-provider-message").textContent = missing ? "The selected model needs a saved credential."
+    : "Model access is managed in Vault settings.";
   renderBotInspectorChatActivity();
 }
-$("chat-access-open").onclick = () => {
-  if (inlineUnlock.hidden) openInlineUnlock();
-  else closeInlineUnlock();
-};
-$("chat-access-cancel").onclick = () => {
-  closeInlineUnlock();
-  $("chat-access-open").focus({preventScroll:true});
-};
-action(inlineUnlock, async () => {
-  const scope = inlineScope;
-  if (!scope) return;
-  const passphrase = inlineUnlock.elements.passphrase.value;
-  inlineUnlock.elements.passphrase.value = "";
-  const remember = providerCanRemember && inlineUnlock.elements.remember.checked;
-  const current = () => inlineScope === scope && panel === "chat" && selected === scope.name &&
-    revision === scope.revision && currentThread(selected) === scope.thread;
-  $("chat-inline-error").textContent = "Checking access…";
-  try {
-    const result = await api("chat/access",{name:scope.name,revision:scope.revision,passphrase,remember});
-    // Remember was an explicit server action even if the user navigated while saving.
-    if (!current()) return;
-    providerRemembered = Boolean(result.chat_unlock_remembered);
-    providerUnlockMode = result.provider_unlock || providerUnlockMode;
-    if (remember) chatUnlocks.clear();
-    else chatUnlocks.set(scope.name,passphrase);
-    scope.thread.accessIssue = "";
-    scope.thread.accessFailed = false;
-    scope.thread.error = scope.thread.draft ? "Model access unlocked. Your draft is ready to send." : "Model access unlocked.";
-    closeInlineUnlock();
-    renderProviderAccess();
-    renderChat();
-    $("chat-form").elements.prompt.focus({preventScroll:true});
-  } catch(error) {
-    if (!current()) return;
-    $("chat-inline-error").textContent = error.message;
-    inlineUnlock.elements.passphrase.focus({preventScroll:true});
-  }
-});
-$("chat-lock").onclick = () => {
-  if (botChat(selected).threads.some(chat => chat.pending)) return;
-  chatUnlocks.delete(selected);
-  refreshChatUnlock();
-  $("chat-options").open = false;
-  $("chat-form").elements.prompt.focus({preventScroll:true});
-  $("chat-status").textContent = "Tab access cleared.";
-};
 $("chat-options").addEventListener("keydown",event => {
   const details = $("chat-options");
   if (event.key !== "Escape" || !details.open) return;
@@ -1771,7 +1713,6 @@ function renderChat() {
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : thread.reviewNote || "");
   button.disabled = thread.pending || !!thread.syncPending;
   presentation?.render(thread);
-  $("chat-lock").disabled = session.threads.some(chat => chat.pending);
   refreshChatUnlock();
   $("chat-delete").disabled = thread.pending;
   $("chat-stop").hidden = !thread.abort;
@@ -2029,40 +1970,201 @@ function boundedText(value) {
   return Array.from(value).slice(0,600).join("");
 }
 $("chat-reset").onclick = resetChat;
-function handleCommand(command,name) {
-  const thread = currentThread(name);
-  if (command === "/new") { resetChat(); return; }
-  if (command === "/activity") { navigate("tasks"); return; }
-  if (command === "/help") {
-    $("chat-options").open = true;
-    $("chat-command-list").hidden = false;
-    $("chat-command-list").open = true;
+const modelDialog = $("chat-model-dialog"), modelQuery = $("chat-model-query");
+const modelList = $("chat-model-list"), modelStatus = $("chat-model-status");
+let modelRequest = null, modelMenu = null, modelCache = null, modelEpoch = 0, usageEpoch = 0;
+function closeChatCommandPanels() {
+  ++usageEpoch;
+  $("chat-usage-panel").hidden = true;
+  if (modelDialog.open) modelDialog.close();
+  modelRequest?.abort();
+  modelMenu = null;
+}
+modelDialog.addEventListener("close", () => {
+  modelRequest?.abort();
+  modelMenu = null;
+});
+$("chat-model-close").onclick = () => modelDialog.close();
+$("chat-usage-close").onclick = () => { ++usageEpoch; $("chat-usage-panel").hidden = true; };
+function markModel() {
+  [...modelList.children].forEach((option,i)=>option.setAttribute("aria-selected",String(i===modelMenu.index)));
+  const row = modelList.children[modelMenu.index];
+  if (row) modelQuery.setAttribute("aria-activedescendant",row.id);
+  else modelQuery.removeAttribute("aria-activedescendant");
+}
+function renderModelMenu() {
+  if (!modelMenu) return;
+  $("chat-model-swap").hidden = true;
+  const query = modelQuery.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = modelMenu.rows.filter(value=>query.every(word=>value.toLocaleLowerCase().includes(word)));
+  modelMenu.shown = matches.slice(0,48);
+  modelMenu.index = 0;
+  modelList.replaceChildren(...modelMenu.shown.map((name,i)=>{
+    const option = document.createElement("li");
+    option.setAttribute("role","option");
+    option.id = "chat-model-option-"+i;
+    option.textContent = name;
+    option.title = name;
+    option.onpointerdown = event => event.preventDefault();
+    option.onclick = () => void pickModel(name);
+    return option;
+  }));
+  modelQuery.setAttribute("aria-expanded",String(Boolean(modelMenu.shown.length)));
+  markModel();
+  modelStatus.textContent = !matches.length ? "No matching models."
+    : matches.length > 48 ? "Showing 48 of "+matches.length+" models. Type to narrow the list."
+    : matches.length+" models.";
+}
+async function fetchModelMenu(force = false) {
+  if (!modelMenu) return;
+  const menu = modelMenu, epoch = ++modelEpoch;
+  $("chat-model-swap").hidden = true;
+  menu.rows = menu.shown = [];
+  modelList.replaceChildren();
+  modelQuery.setAttribute("aria-expanded","false");
+  modelQuery.removeAttribute("aria-activedescendant");
+  modelStatus.textContent = "Fetching models from the saved provider…";
+  const key = menu.name+"\n"+menu.revision;
+  if (!force && modelCache?.key===key && Date.now()-modelCache.at<60_000) {
+    menu.rows = modelCache.rows;
+    renderModelMenu();
     return;
   }
-  if (command === "/model") {
-    $("chat-status").textContent = "Configured route: " + $("chat-route").textContent;
+  modelRequest?.abort();
+  const pending = modelRequest = new AbortController();
+  try {
+    const response = await api("models",{name:menu.name,revision:menu.revision},pending.signal);
+    if (modelMenu!==menu || epoch!==modelEpoch || !modelDialog.open) return;
+    menu.rows = response.models;
+    modelCache = {key,rows:menu.rows,at:Date.now()};
+    renderModelMenu();
+  } catch(error) {
+    if (modelMenu===menu && epoch===modelEpoch && !pending.signal.aborted) modelStatus.textContent = error.message;
+  }
+}
+function openModelMenu(query = "") {
+  if (!selected || modelDialog.open) return;
+  $("chat-options").open = false;
+  window.laurenChatWorkspace?.close();
+  modelMenu = {name:selected,revision,rows:[],shown:[],index:0,saving:false};
+  modelQuery.value = query;
+  modelDialog.showModal();
+  modelQuery.focus({preventScroll:true});
+  void fetchModelMenu();
+}
+const modelTrigger = $("chat-route");
+modelTrigger.onclick = () => openModelMenu();
+$("chat-model-refresh").onclick = () => void fetchModelMenu(true);
+modelQuery.oninput = () => { if (modelMenu?.rows.length) renderModelMenu(); };
+modelQuery.onkeydown = event => {
+  if (event.isComposing || !modelMenu?.shown.length) return;
+  const shown = modelMenu.shown.length;
+  if (event.key==="ArrowDown" || event.key==="ArrowUp") {
+    event.preventDefault();
+    modelMenu.index = (modelMenu.index+(event.key==="ArrowDown"?1:-1)+shown)%shown;
+    markModel();
+    modelList.children[modelMenu.index].scrollIntoView({block:"nearest"});
+  } else if (event.key==="Enter") {
+    event.preventDefault();
+    void pickModel(modelMenu.shown[modelMenu.index]);
+  }
+};
+async function pickModel(model, swapFallback=false) {
+  const menu = modelMenu;
+  if (!menu || menu.saving || !menu.rows.includes(model) || selected!==menu.name) return;
+  if (botChat(selected).threads.some(thread=>thread.pending || thread.syncPending)) {
+    modelStatus.textContent = "Finish the current reply before switching models.";
     return;
   }
-  if (command === "/usage") {
-    const count = thread.count + " replied turns in this conversation.";
-    const usage = thread.reportedUsage;
-    if (!usage) {
-      $("chat-status").textContent = count + " No provider token counts were reported for this tab.";
+  menu.saving = true;
+  modelStatus.textContent = "Saving model selection…";
+  try {
+    const saved = await api("chat/model",{name:menu.name,revision:menu.revision,model,swap_fallback:swapFallback});
+    if (selected!==menu.name || revision!==menu.revision) return;
+    if (saved.requires_fallback_swap) {
+      if (modelMenu!==menu) return;
+      modelStatus.textContent = model+" is already a fallback. Swapping moves "+saved.previous_model+" into its fallback slot. Credential references stay in their current slots.";
+      const swap = $("chat-model-swap");
+      swap.hidden = false;
+      swap.onclick = () => void pickModel(model,true);
+      swap.focus({preventScroll:true});
       return;
     }
-    const input = usage.inputTurns ? usage.input : "unknown";
-    const output = usage.outputTurns ? usage.output : "unknown";
-    $("chat-status").textContent = count + " Provider-reported in this tab: " + input
-      + " input · " + output + " output. Counts reported for " + usage.inputTurns
-      + " input turns and " + usage.outputTurns + " output turns. Not a billing total.";
-    return;
+    const session = botChat(menu.name);
+    const route = JSON.parse(session.route);
+    route[1] = saved.model;
+    session.route = JSON.stringify(route);
+    revision = saved.revision;
+    modelCache = {key:menu.name+"\n"+revision,rows:menu.rows,at:Date.now()};
+    // Update only the saved model; unrelated forms and draft attachments
+    // should never disappear or be submitted by a local command.
+    if (profile.elements.model.value === savedProfileFields.model || !dirty) {
+      profile.elements.model.value = saved.model;
+    }
+    savedProfileFields.model = saved.model;
+    if (saved.swapped && !fallbackDirty) renderFallback(saved.fallback);
+    const bot = botProfiles.find(item=>item.name===menu.name);
+    if (bot) bot.model = saved.model;
+    modelTrigger.textContent = saved.model + " · " + loadedProvider;
+    modelTrigger.title = modelTrigger.textContent;
+    saveHistory(menu.name);
+    if (modelDialog.open) modelDialog.close();
+    renderChat();
+    $("chat-status").textContent = "Model selected: "+saved.model;
+  } catch(error) {
+    if (modelMenu===menu) modelStatus.textContent = error.message;
+  } finally { menu.saving = false; }
+}
+function showChatUsage(name, thread) {
+  const epoch = ++usageEpoch, rev = revision;
+  const usage = thread.reportedUsage;
+  const count = thread.count + " replied turns in this conversation.";
+  const input = usage?.inputTurns ? usage.input : "unknown";
+  const output = usage?.outputTurns ? usage.output : "unknown";
+  $("chat-status").textContent = usage ? count+" Provider-reported in this tab: "+input
+    +" input · "+output+" output. Not a billing total."
+    : count+" No provider token counts were reported for this tab.";
+  $("chat-usage-panel").hidden = false;
+  $("chat-usage-profile").textContent = "Loading saved profile usage…";
+  $("chat-usage-provider").textContent = "Checking the saved provider…";
+  const current = () => epoch===usageEpoch && selected===name && revision===rev;
+  api("usage",{name}).then(t=>{
+    if (!current()) return;
+    const totals = (t.input_reports ? t.input.toLocaleString() : "unknown")+" input · "
+      +(t.output_reports ? t.output.toLocaleString() : "unknown")+" output";
+    $("chat-usage-profile").textContent = "This profile · last 7 days: "+totals
+      +" across "+t.chat+" replies and "+t.tasks+" tasks. Reported-token totals, not billing.";
+  },()=>{ if(current()) $("chat-usage-profile").textContent="Saved profile usage unavailable."; });
+  const money = (n,c) => n.toLocaleString(undefined,{style:"currency",currency:c,maximumFractionDigits:6});
+  api("chat/billing",{name,revision:rev}).then(b=>{
+    if (!current()) return;
+    let text;
+    if (!b.supported) text="This route has no supported balance or spend endpoint.";
+    else if (!b.available) text="Provider did not report balance or spend for this key.";
+    else if (b.provider==="deepseek") text = "DeepSeek account balance: "+b.balances.map(a=>money(a.total,a.currency)).join(" · ")+". Balance, not spend.";
+    else {
+      const periods = [["today","Today"],["week","This week"],["month","This month"],["total","Key total"],["limit_remaining","Key limit remaining"]];
+      text = "OpenRouter API-key usage: "+periods.filter(([k])=>typeof b[k]==="number").map(([k,label])=>label+" "+money(b[k],"USD")).join(" · ")+".";
+    }
+    $("chat-usage-provider").textContent = text;
+  },error=>{ if(current()) $("chat-usage-provider").textContent=error.message; });
+}
+function handleCommand(command,name) {
+  const thread = currentThread(name);
+  const [verb,...args] = command.trim().split(/\s+/);
+  switch (verb.toLowerCase()) {
+    case "/new": resetChat(); return;
+    case "/activity": navigate("tasks"); return;
+    case "/help": $("chat-options").open = true; $("chat-command-list").hidden = false; $("chat-command-list").open = true; return;
+    case "/model": openModelMenu(args.join(" ")); return;
+    case "/usage": showChatUsage(name,thread); return;
+    default: $("chat-status").textContent = "Unknown local command. Try /help.";
   }
-  $("chat-status").textContent = "Unknown local command. Try /help.";
 }
 $("chat-help").onclick = () => handleCommand("/help",selected);
 $("chat-stop").onclick = () => currentThread(selected).abort?.abort();
 const slashCommands = [
-  ["/help","Show commands"], ["/model","Show the current model"], ["/new","Start a new chat"],
+  ["/help","Show commands"], ["/model","Find and select a model"], ["/new","Start a new chat"],
   ["/usage","Show token usage"], ["/activity","Open Tasks"]
 ];
 let slashIndex = 0, slashMatches = [];
@@ -2090,7 +2192,7 @@ function closeSlashPicker() {
   chatPrompt.removeAttribute("aria-activedescendant");
 }
 function displaySlashPicker() {
-  const value = chatPrompt.value;
+  const value = chatPrompt.value.trimStart();
   slashMatches = /^\/[a-z]*$/i.test(value) ? slashCommands.filter(([name])=>name.startsWith(value.toLowerCase())) : [];
   if (!slashMatches.length) { closeSlashPicker(); return; }
   slashIndex = 0;
@@ -2103,7 +2205,7 @@ function displaySlashPicker() {
     detail.textContent=about;
     item.append(command,detail);
     item.onpointerdown = e => e.preventDefault();
-    item.onclick = () => selectSlash(i);
+    item.onclick = () => { selectSlash(i); $("chat-form").requestSubmit(); };
     return item;
   }));
   $("slash-picker").hidden = false;
@@ -2134,6 +2236,7 @@ chatPrompt.oninput = () => {
   displaySlashPicker();
 };
 chatPrompt.onblur = closeSlashPicker;
+chatPrompt.addEventListener("focus",displaySlashPicker);
 chatPrompt.onkeydown = event => {
   if (event.isComposing || !selected) return;
   if (!$("slash-picker").hidden) {
@@ -2144,9 +2247,11 @@ chatPrompt.onkeydown = event => {
       markSlash();
       return;
     }
-    if (event.key === "Tab" && !event.shiftKey ||
-        event.key === "Enter" && !event.shiftKey && chatPrompt.value !== slashMatches[slashIndex]?.[0]) {
+    if (event.key === "Tab" && !event.shiftKey) {
       event.preventDefault(); selectSlash(slashIndex); return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault(); selectSlash(slashIndex); $("chat-form").requestSubmit(); return;
     }
   }
   if (event.key === "Enter" && !event.shiftKey && !event.repeat) {
@@ -2167,26 +2272,28 @@ $("chat-form").onsubmit = async event => {
   const prompt = form.elements.prompt.value.trim();
   if (!prompt) return;
   if (prompt.startsWith("/")) {
+    if (!slashCommands.some(([verb])=>verb===prompt.split(/\s+/,1)[0].toLowerCase())) {
+      $("chat-status").textContent = "Unknown local command. Try /help. Draft kept.";
+      return;
+    }
     form.elements.prompt.value = thread.draft = "";
     fitChatComposer();
     saveHistory(name);
     handleCommand(prompt,name);
     return;
   }
-  const passphrase = providerUnlockMode === "ready" ? "" : chatUnlocks.get(name) || "";
-  if (providerKeyMissing || (providerUnlockMode === "manual" && !passphrase)) {
+  if (providerKeyMissing || providerUnlockMode === "manual") {
     thread.draft = form.elements.prompt.value;
     thread.error = providerKeyMissing ? "Draft kept. Save a key for the selected model."
-      : "Draft kept. Unlock model access here, then send it.";
+      : "Draft kept. Enable model access in Settings → Vault.";
     $("chat-status").textContent = thread.error;
     refreshChatUnlock();
-    if (!providerKeyMissing) openInlineUnlock();
     saveHistory(name);
     return;
   }
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
-    use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
+    use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked};
   const attachments = presentation?.begin(thread) ?? [];
   if (attachments.length) body.attachments = attachments.map(item=>item.payload);
   if (form.elements.reviewFormat.checked) {
@@ -2237,15 +2344,13 @@ $("chat-form").onsubmit = async event => {
     }
   } catch(error) {
     const missing = error.message === "Save the selected route credential in Vault.";
-    const locked = ["Enter the vault passphrase to chat.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server."].includes(error.message);
+    const locked = ["Enable model access in Settings → Vault.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server."].includes(error.message);
     thread.accessIssue = missing ? "missing" : locked ? "locked" : "";
     thread.accessRevision = body.revision;
     thread.accessFailed = missing || locked;
-    // A missing key does not make an already verified passphrase invalid.
-    if (locked && chatUnlocks.get(name) === passphrase) chatUnlocks.delete(name);
     thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
       : missing ? "Draft kept. Save a key for the selected model."
-      : locked ? "Draft kept. Unlock model access here, then send it."
+      : locked ? "Draft kept. Check model access in Settings → Vault."
       : "No complete reply. Your draft was kept. " + error.message;
     if (!thread.draft) thread.draft = prompt;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = thread.draft;
@@ -3330,8 +3435,7 @@ function clearBrowserSession() {
   clearAccountSecrets();
   ownerForm.reset();
   closeGatewayUnlock();
-  closeInlineUnlock();
-  chatUnlocks.clear();
+  closeChatCommandPanels();
   window.laurenArchive?.clear();
   window.laurenVoice?.stop();
   try {
@@ -3850,7 +3954,7 @@ function renderBotInspectorChatActivity() {
   const bot = botProfiles.find(item => item.name === selected);
   $("bot-inspector-ready").textContent = pending ? "Reply in progress"
     : !bot?.model || providerKeyMissing ? "Model setup needed"
-    : (providerUnlockMode === "manual" && !chatUnlocks.has(selected)) || currentThread(selected).accessFailed
+    : providerUnlockMode === "manual" || currentThread(selected).accessFailed
       ? "Provider access needed" : "Model configured";
   $("bot-inspector-chat-activity").textContent = (count ? count + (count === 1 ? " assistant reply" : " assistant replies") + " in this tab."
     : "No assistant replies in this browser tab yet.") + (pending ? " Waiting for a reply." : "");

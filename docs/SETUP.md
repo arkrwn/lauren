@@ -168,14 +168,26 @@ symlink or a shared/writable credential directory.
 
 ## Chat provider access
 
-`/model` shows the configured provider and model without contacting them.
-If Chat needs the Vault, choose **Unlock model access** next to the composer.
-The separate unlock form does not send any chat message. By default it unlocks
-the current tab; select **Remember on this server** if your operator enables
-that option and you want access to survive browser reloads. Your draft stays
-intact; choose **Send** when ready. If the selected route lacks a key, Chat
-instead links to **Manage credentials**. The passphrase is still required to
-preview or edit saved credentials.
+`/` opens the command list, with keyboard and touch selection. `/model` fetches
+the saved provider's catalog automatically and offers a searchable picker.
+Picking a model saves it for this profile without sending a message or
+clearing the conversation. If that model is already a fallback on the same
+provider, confirm the swap to move the old primary into its slot. Provider
+credential references stay in their original slots. Configure or change the provider itself in Model
+settings. `/usage` shows provider-reported tokens in the current tab and the
+saved profile's last seven days. It separately fetches OpenRouter key usage
+or DeepSeek account balance from the saved official route when available.
+These figures are not interchangeable; unsupported routes report no balance
+rather than estimating one.
+
+Chat and Live Mode do not ask for or send a Vault passphrase. When model
+access is needed, the draft stays intact and the banner links to
+**Settings → Configurations → Vault**. **Allow Chat access** verifies the
+Vault there and grants temporary access in this portal process for up to
+eight hours. It is shared only by already-authorized portal sessions and
+ends when the process stops or you select **End temporary access**. The
+browser does not keep the passphrase. Previewing or editing saved credentials
+still requires independent verification in Vault.
 
 A trusted operator can supply `LAUREN_VAULT_PASSWORD_FILE` or opt into
 **Remember on this server** by setting `LAUREN_PORTAL_UNLOCK_DIR` to a

@@ -1023,3 +1023,14 @@ body[data-workspace-view="chat"] .page-heading{
 
 #chat-artifact-versions-label{display:flex;align-items:center;gap:.3rem;font-size:.8rem;margin:0}
 #chat-artifact-version{width:auto;min-height:34px;padding:.2rem .35rem}
+
+#chat-route{min-width:0;text-align:start;border-radius:10px;padding:.35rem .55rem;font-weight:600}
+#chat-model-dialog{width:min(485px,calc(100vw - 24px));max-height:min(78dvh,650px);overflow:auto}
+#chat-model-dialog header,#chat-usage-panel header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#chat-model-dialog h2,#chat-usage-panel h3{margin:0}
+#chat-model-list{list-style:none;padding:0;margin:.45rem 0;max-height:42dvh;overflow:auto}
+#chat-model-list li{padding:.55rem .7rem;border-radius:10px;overflow-wrap:anywhere;cursor:pointer}
+#chat-model-list li[aria-selected="true"],#chat-model-list li:hover{background:var(--raised);color:var(--accent)}
+#chat-usage-panel{margin:0 0 .45rem;padding:.45rem .7rem;max-height:24dvh;overflow:auto}
+#chat-usage-panel h3{font-size:.91rem}
+#chat-usage-panel p{margin:.32rem 0;font-size:.82rem;color:var(--dim)}

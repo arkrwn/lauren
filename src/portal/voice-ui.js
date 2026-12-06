@@ -10,7 +10,6 @@
     }
     $("speech-fields").hidden = !value;
     $("live-mode").hidden = !value;
-    $("live-unlock").hidden = !activeVault;
   }
   function notice(text) { $("live-status").textContent = text; }
   function playbackEnd(state) {
@@ -19,11 +18,9 @@
     if (playing) { playing.onended = null; try { playing.stop(); } catch {} }
   }
   function stopCall() {
-    $("live-pass").value="";
     const state=call;
     if (!state) return;
     call=null;
-    state.passphrase="";
     state.abort.abort();
     playbackEnd(state);
     if (state.tap) { state.tap.port.onmessage=null; state.tap.disconnect(); state.tap.port.close(); }
@@ -92,7 +89,7 @@
   async function voiceTurn(state,recording) {
     state.phase="working";
     const thread=state.thread, name=state.name;
-    const auth={name,revision:state.revision,passphrase:state.passphrase};
+    const auth={name,revision:state.revision};
     const signal=state.abort.signal;
     const stillHere=()=>call===state && currentThread(name)===thread && name===selected;
     let turnOwned=false;
@@ -151,9 +148,8 @@
     if(!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
       notice("Use a browser with microphone and AudioWorklet support on trusted HTTPS.");return;
     }
-    const state={name:selected,revision,thread:currentThread(selected),passphrase:$("live-pass").value,
+    const state={name:selected,revision,thread:currentThread(selected),
       phase:"starting",lead:[],onset:0,abort:new AbortController()};
-    $("live-pass").value="";
     call=state; start.hidden=true; stop.hidden=false; notice("Waiting for microphone permission…");
     try {
       state.ctx=new AudioContext({sampleRate:16000});

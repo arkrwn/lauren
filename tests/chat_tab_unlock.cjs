@@ -3,18 +3,17 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(require("node:path").join(__dirname, "../src/portal/app.js"), "utf8");
-const form = {elements:{prompt:{value:"first"},context:{checked:false},knowledge:{checked:false}}};
+const form = {elements:{prompt:{value:"first"},context:{checked:false},knowledge:{checked:false},reviewFormat:{checked:false}}};
 const thread = {turns:[],count:0};
 const received = [];
-const chatUnlocks = new Map();
 const widgets = {"chat-form":form,"chat-status":{},"chat-options":{}};
 const ctx = vm.createContext({
-  AbortController, Map, boundedText:String, window:{}, chatUnlocks, providerUnlockMode:"server",
+  AbortController, Map, boundedText:String, window:{}, providerUnlockMode:"server",
   selected:"personal", revision:"fixture", providerKeyMissing:false, chats:new Map(),
-  closeSlashPicker(){}, fitChatComposer(){}, openInlineUnlock(){},
+  closeSlashPicker(){}, fitChatComposer(){},
   $: id => widgets[id], currentThread:()=>thread, renderChat(){}, status(){}, saveHistory(){}, recordUsage(){}, refreshChatUnlock(){},
-  streamChat: async({passphrase}) => {
-    received.push(passphrase);
+  streamChat: async(body) => {
+    received.push(Object.hasOwn(body,"passphrase"));
     return "mock reply";
   }
 });
@@ -26,20 +25,21 @@ async function submit() { await form.onsubmit({preventDefault(){},currentTarget:
 (async()=>{
   await submit();
   assert.equal(thread.turns.length,1);
-  assert.deepEqual(received,[""],"server-managed access sends no browser passphrase");
+  assert.deepEqual(received,[false],"server-managed access sends no browser passphrase");
   ctx.providerUnlockMode="manual";
   form.elements.prompt.value="manual draft";
   await submit();
   assert.equal(received.length,1,"do not start a provider request when manually locked");
   assert.equal(form.elements.prompt.value,"manual draft");
-  chatUnlocks.set("personal","synthetic fixture passphrase");
+  ctx.providerUnlockMode="server";
   await submit();
   assert.equal(thread.turns.length,2);
-  assert.equal(received.at(-1),"synthetic fixture passphrase");
+  assert.equal(received.at(-1),false);
   ctx.selected="work";
+  ctx.providerUnlockMode="manual";
   form.elements.prompt.value="work draft";
   await submit();
   assert.equal(received.length,2,"do not send the personal unlock in another profile");
   assert.equal(form.elements.prompt.value,"work draft");
-  console.log("Server unlock sends no browser passphrase; manual access stays tab/profile scoped and drafts are retained.");
+  console.log("Server unlock sends no browser passphrase; blocked access stays in Settings and drafts are retained.");
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -6,15 +6,59 @@ use std::{
     io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
 const SAVE_DIR: &str = "LAUREN_PORTAL_UNLOCK_DIR";
 const HOST_FILE: &str = "LAUREN_VAULT_PASSWORD_FILE";
 const NAME: &str = "chat-vault.unlock";
+struct TemporaryAccess {
+    config: PathBuf,
+    pass: Zeroizing<String>,
+    expires: Instant,
+}
+static TEMPORARY: Mutex<Option<TemporaryAccess>> = Mutex::new(None);
+
+pub(super) fn authorize_session(config: &Path, pass: &str) -> Result<()> {
+    let mut slot = TEMPORARY
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Provider access unavailable."))?;
+    *slot = Some(TemporaryAccess {
+        config: config.to_owned(),
+        pass: Zeroizing::new(pass.to_owned()),
+        expires: Instant::now() + Duration::from_secs(8 * 3600),
+    });
+    Ok(())
+}
+
+pub(super) fn end_session(config: &Path) {
+    if let Ok(mut slot) = TEMPORARY.lock()
+        && slot.as_ref().is_some_and(|entry| entry.config == config)
+    {
+        *slot = None;
+    }
+}
+
+fn temporary_passphrase(config: &Path) -> Option<Zeroizing<String>> {
+    let mut slot = TEMPORARY.lock().ok()?;
+    if slot
+        .as_ref()
+        .is_some_and(|entry| entry.expires <= Instant::now())
+    {
+        *slot = None;
+    }
+    let entry = slot.as_ref().filter(|entry| entry.config == config)?;
+    Some(Zeroizing::new(entry.pass.to_string()))
+}
+
+pub(super) fn session_active(config: &Path) -> bool {
+    temporary_passphrase(config).is_some()
+}
 
 pub(super) fn automatic(path: &Path) -> bool {
-    env::var_os(HOST_FILE).is_some() || remembered(path)
+    env::var_os(HOST_FILE).is_some() || remembered(path) || session_active(path)
 }
 
 pub(super) fn remembered(config: &Path) -> bool {
@@ -65,7 +109,10 @@ fn unlock_path(config: &Path, dir: &Path) -> Result<PathBuf> {
     Ok(dir.join(NAME))
 }
 
-pub(super) fn passphrase(config: &Path) -> Result<Zeroizing<String>> {
+pub(crate) fn passphrase(config: &Path) -> Result<Zeroizing<String>> {
+    if let Some(pass) = temporary_passphrase(config) {
+        return Ok(pass);
+    }
     if env::var_os(HOST_FILE).is_some() {
         vault::passphrase(false)
     } else {

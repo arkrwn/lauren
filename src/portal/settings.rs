@@ -557,34 +557,45 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             path,
             serde_json::from_value(body).context("Invalid knowledge request.")?,
         ),
-        "/api/chat/access" => {
-            let (revision, cfg) = store::snapshot(path)?;
-            if field(&body, "revision")? != revision {
+        "/api/chat/model" => {
+            let n = name(&body)?;
+            let model = field(&body, "model")?.trim();
+            ensure!(
+                !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control),
+                "Invalid model ID."
+            );
+            let expected = field(&body, "revision")?;
+            let (current, cfg) = store::snapshot(path)?;
+            if current != expected {
                 return Err(store::Stale.into());
             }
-            let profile = cfg.profiles.get(name(&body)?).context("Unknown profile.")?;
-            let remember = match body.get("remember") {
-                None | Some(Value::Bool(false)) => false,
-                Some(Value::Bool(true)) => true,
-                _ => bail!("Invalid server unlock choice."),
-            };
-            let pass = Zeroizing::new(optional_sensitive(&mut body, "passphrase")?);
-            ensure!(
-                !pass.is_empty() && pass.len() <= 4096,
-                "Enter your Vault passphrase."
-            );
-            let storage = cfg
-                .vault_path(path)
-                .context("No encrypted Vault is configured.")?;
-            // Verify access without returning any credential metadata or testing a live model.
-            drop(Vault::read(&storage, pass.as_bytes()).context("Cannot unlock the vault.")?);
-            if remember {
-                super::provider_access::remember(path, &pass, true)?;
+            let p = cfg.profiles.get(n).context("Unknown profile.")?;
+            let swap = p.fallback.as_ref().is_some_and(|settings| {
+                settings
+                    .models
+                    .iter()
+                    .any(|entry| entry.provider == p.provider && entry.model == model)
+            });
+            if swap && body["swap_fallback"].as_bool() != Some(true) {
+                return Ok(json!({"requires_fallback_swap":true,"previous_model":p.model}));
             }
-            Ok(json!({
-                "provider_unlock": super::chat::provider_unlock_mode(path, &cfg, profile),
-                "chat_unlock_remembered": super::provider_access::remembered(path)
-            }))
+            let mut fallback = None;
+            let revision = store::update_with_revision(path, Some(expected), |cfg| {
+                let p = cfg.profiles.get_mut(n).context("Unknown profile.")?;
+                if swap {
+                    let settings = p.fallback.as_mut().context("Fallback settings changed.")?;
+                    let entry = settings
+                        .models
+                        .iter_mut()
+                        .find(|entry| entry.provider == p.provider && entry.model == model)
+                        .context("Fallback route changed.")?;
+                    entry.model.clone_from(&p.model);
+                    fallback.clone_from(&p.fallback);
+                }
+                p.model = model.to_owned();
+                Ok(())
+            })?;
+            Ok(json!({"revision":revision,"model":model,"swapped":swap,"fallback":fallback}))
         }
         "/api/credentials" => {
             let (revision, cfg) = store::snapshot(path)?;
@@ -610,18 +621,32 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     _ => bail!("Invalid server unlock choice."),
                 }
             };
+            let chat_session = body["chat_session"].as_bool().unwrap_or(false);
+            let end_chat_session = body["end_chat_session"].as_bool().unwrap_or(false);
             let chat = unlock_choice(&body["chat_unlock"])?;
             let task = unlock_choice(&body["task_unlock"])?;
             ensure!(
-                chat.is_none() || task.is_none(),
+                usize::from(chat.is_some())
+                    + usize::from(task.is_some())
+                    + usize::from(chat_session)
+                    + usize::from(end_chat_session)
+                    <= 1,
                 "Change Chat access and Task access separately."
             );
+            if end_chat_session {
+                super::provider_access::end_session(path);
+            }
+            if chat_session {
+                ensure!(vault.is_some(), "Verify your Vault passphrase first.");
+                super::provider_access::authorize_session(path, &pass)?;
+            }
             if let Some(save) = chat.or(task) {
                 ensure!(vault.is_some(), "Verify your Vault passphrase first.");
                 if task.is_some() {
                     super::provider_access::remember_tasks(path, &pass, save)?;
                 } else {
                     super::provider_access::remember(path, &pass, save)?;
+                    super::provider_access::end_session(path);
                 }
             }
             let entries = store::credential_refs(profile)
@@ -645,7 +670,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(
-                json!({"locked":locked,"entries":entries,"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path)}),
+                json!({"locked":locked,"entries":entries,"chat_unlock_remembered":super::provider_access::remembered(path),"chat_session_active":super::provider_access::session_active(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path)}),
             )
         }
         "/api/system-one" => {
@@ -735,7 +760,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
                 json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,"whatsapp_link":whatsapp_link,
-                "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
+                "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_session_active":super::provider_access::session_active(path),"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
                 "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,
                 "speech":p.speech,
