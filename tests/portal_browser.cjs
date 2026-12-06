@@ -472,6 +472,13 @@ async function main() {
   await modelDialog.getByRole("button",{name:"Close models"}).click();
   assert.equal(chatCalls,0,"model catalog is a GET, not inference");
   fs.writeFileSync(passwordFile,"wrong-server-vault-secret");
+  await page.locator("#chat-route").click();
+  await modelDialog.locator("#chat-model-refresh").click();
+  await waitText(page.locator("#chat-model-status"),"Showing saved models only");
+  assert.equal(await modelDialog.getByRole("option",{name:"fixture-second",exact:true}).count(),1);
+  assert.equal(await modelDialog.getByRole("option",{name:"fixture-first",exact:true}).count(),0);
+  assert.equal(await modelDialog.locator('input[type="password"]').count(),0);
+  await modelDialog.getByRole("button",{name:"Close models"}).click();
   await promptInput.fill("browser test message");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"Draft kept");

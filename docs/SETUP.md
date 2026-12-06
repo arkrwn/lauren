@@ -170,6 +170,10 @@ symlink or a shared/writable credential directory.
 
 `/` opens the command list, with keyboard and touch selection. `/model` fetches
 the saved provider's catalog automatically and offers a searchable picker.
+For the standard OpenRouter route it uses the public catalog without a key;
+account filters may differ. If a private catalog cannot be read, the picker
+still lists the profile's saved models and labels that limited list. Listing
+models does not grant access to send a message or read account billing.
 Picking a model saves it for this profile without sending a message or
 clearing the conversation. If that model is already a fallback on the same
 provider, confirm the swap to move the old primary into its slot. Provider

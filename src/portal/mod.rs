@@ -859,6 +859,18 @@ impl App {
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
         }
+        if route == "/api/chat/models" {
+            let Ok(request) = serde_json::from_value(body) else {
+                return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");
+            };
+            return match models::chat_list(self.path.clone(), request).await {
+                Ok(catalog) => data(StatusCode::OK, catalog),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
         if route == "/api/models" {
             let Ok(request) = serde_json::from_value(body) else {
                 return error(StatusCode::BAD_REQUEST, "Invalid model catalog request.");
