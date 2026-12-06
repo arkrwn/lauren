@@ -23,10 +23,17 @@ within the selected profile:
   choose **Save and index**. Open a document to update or delete it. Saving,
   deleting and updating the index succeed together; a failure leaves the
   previous document and index in place. Stale edits are refused.
-- **Brain Map**: browse this profile’s owner statements, assumptions and
-  managed documents by branch. Nodes open the relevant records. The map is
-  a browseable grouping, not inferred links between ideas or a verified
-  graph of the corpus.
+- **Brain Map**: pan and zoom a single constellation of this profile’s
+  facts, assumptions and indexed Knowledge sources, including indexed
+  folder files and portal documents. Search memory text, document names or
+  document contents, filter the clusters, and page through the results.
+  Selecting a memory shows its rationale; a Knowledge node opens an indexed
+  excerpt with its source and line range. Solid lines show the profile and
+  category. Dotted lines show exact shared words between visible memories and
+  document filenames or first indexed excerpts, not inferred or verified
+  relationships. Each page draws up to 12 facts, 12 assumptions and 24
+  distinct documents. The map uses no model, including when optional local
+  model services are enabled.
 - **References**: the separate legacy work, daily, long-term and versioned
   references remain available.
 

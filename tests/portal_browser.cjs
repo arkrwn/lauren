@@ -1191,7 +1191,7 @@ async function main() {
   assert.equal(chatCalls,memoryCalls,"local lexical search must not call the model");
   await page.getByRole("button",{name:"Current memory",exact:true}).click();
   await page.getByText("Add memory",{exact:true}).click();
-  await page.getByLabel("Owner statement",{exact:true}).fill("Gue rasa kereta malam lebih nyaman");
+  await page.getByLabel("Owner statement",{exact:true}).fill("Gue rasa kereta malam Orion lebih nyaman");
   await page.getByRole("button",{name:"Save memory",exact:true}).click();
   await waitText(page.locator("#automatic-memory-list"),"kereta malam");
   await page.getByLabel("Search memory").fill("kereta");
@@ -1210,10 +1210,42 @@ async function main() {
   await page.getByRole("button",{name:"Search index",exact:true}).click();
   await waitText(page.locator("#knowledge-results"),"/portal/studio-guide.md");
   await page.getByRole("button",{name:"Brain Map",exact:true}).click();
-  await waitText(page.locator("#studio-map"),"kereta malam");
-  if (process.env.LAUREN_TEST_SCREENSHOTS)
-    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"brain-map-mobile.png")});
-  await page.getByRole("button",{name:"studio-guide.md",exact:true}).click();
+  const sky = page.locator("#universe-sky");
+  await sky.getByRole("button",{name:/kereta malam/}).waitFor();
+  assert.equal(await sky.locator(".universe-edge-link").count(),1);
+  await sky.getByRole("button",{name:/kereta malam/}).click();
+  await waitText(page.locator("#universe-details"),"Shared words: orion");
+  await page.getByRole("button",{name:"Zoom in",exact:true}).click();
+  assert.match(await sky.locator("#universe-layer").getAttribute("transform"),/scale\(1.25\)/);
+  await sky.scrollIntoViewIfNeeded();
+  const skyBox = await sky.boundingBox();
+  await page.mouse.move(skyBox.x+12,skyBox.y+18);
+  await page.mouse.down();
+  await page.mouse.move(skyBox.x+30,skyBox.y+38);
+  await page.mouse.up();
+  assert.notEqual(await sky.locator("#universe-layer").getAttribute("transform"),"translate(-95 -76.25) scale(1.25)");
+  await page.getByRole("button",{name:"Reset view",exact:true}).click();
+  assert.equal(await sky.locator("#universe-layer").getAttribute("transform"),"translate(0 0) scale(1)");
+  await page.getByRole("button",{name:"Next graph page",exact:true}).click();
+  await waitText(page.locator("#studio-brain-status"),"page 2");
+  await page.getByRole("button",{name:"Previous graph page",exact:true}).click();
+  await waitText(page.locator("#studio-brain-status"),"page 1");
+  await page.getByLabel("Search Brain Map").fill("reference37");
+  await page.getByRole("button",{name:"Find nodes",exact:true}).click();
+  await sky.getByRole("button",{name:"fixture-37.md",exact:true}).click();
+  await waitText(page.locator("#universe-details"),"fixture-37.md:1");
+  assert.equal(await sky.getByRole("button",{name:"studio-guide.md",exact:true}).count(),0);
+  await page.getByLabel("Search Brain Map").fill("");
+  await page.getByRole("button",{name:"Find nodes",exact:true}).click();
+  await sky.getByRole("button",{name:"studio-guide.md",exact:true}).click();
+  await waitText(page.locator("#universe-details"),"Orion station");
+  if (process.env.LAUREN_TEST_SCREENSHOTS) {
+    await page.locator("#studio-map").screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"brain-universe-mobile.png")});
+    await page.setViewportSize({width:1280,height:900});
+    await page.locator("#studio-map").screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"brain-universe-desktop.png")});
+    await page.setViewportSize({width:360,height:780});
+  }
+  await page.getByRole("button",{name:"Open managed document",exact:true}).click();
   await page.getByLabel("Document text").fill("# Train guide\nExample of fictional Juniper terminal.");
   await page.getByRole("button",{name:"Save and index",exact:true}).click();
   await waitText(page.locator("#studio-doc-status"),"Document saved and indexed");
@@ -1229,7 +1261,8 @@ async function main() {
   await waitText(page.locator("#studio-doc-status"),"Document deleted");
   await waitText(page.locator("#knowledge-status"),"No matching excerpts");
   await page.getByRole("button",{name:"Brain Map",exact:true}).click();
-  await page.getByRole("button",{name:/kereta malam/}).click();
+  await sky.getByRole("button",{name:/kereta malam/}).click();
+  await page.getByRole("button",{name:"Manage this memory",exact:true}).click();
   await waitText(page.locator("#automatic-memory-list"),"kereta malam");
   page.once("dialog",dialog => dialog.accept());
   await page.locator("#automatic-memory-list").getByRole("button",{name:"Forget",exact:true}).click();

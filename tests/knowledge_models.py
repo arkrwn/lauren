@@ -157,6 +157,17 @@ with tempfile.TemporaryDirectory() as tmp:
             call("knowledge", payload(rebuild=True))
             assert call("knowledge", payload(query="koala"))["hits"]
             assert (corpus/"b.md").exists()
+            call("knowledge", payload(models={"reranker":model}))
+            count = len(requests)
+            incoming = call("knowledge", payload(query="koala", document={"action":"graph","page":0}))
+            assert [hit["source"] for hit in incoming["sources"]] == ["/portal/guide.md"]
+            assert incoming["sources"][0]["start_line"] == 1 and not incoming["more"]
+            catalog = call("knowledge", payload(document={"action":"graph","page":0}))
+            assert [hit["source"] for hit in catalog["sources"]] == ["/portal/guide.md", "b.md"]
+            missing = call("knowledge", payload(query="unrelated", document={"action":"graph","page":0}))
+            assert missing == {"sources": [], "more": False}
+            assert len(requests) == count, "Graph is independent of configured model services."
+            call("knowledge", payload(document={"action":"graph","page":999}), want=400)
             print("Optional local Knowledge models and managed document indexing, lookups, stale edits and atomic rollback")
 
         finally:

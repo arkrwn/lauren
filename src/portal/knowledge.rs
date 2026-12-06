@@ -410,6 +410,9 @@ pub(super) fn search(config: &Path, profile: &str, query: &str) -> Result<Vec<Hi
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Document {
     List,
+    Graph {
+        page: usize,
+    },
     Read {
         title: String,
     },
@@ -422,6 +425,58 @@ enum Document {
         title: String,
         expected: String,
     },
+}
+
+// A graph page is deliberately smaller than the corpus and is independent of the
+// normal best-four retrieval path. One stored excerpt per source is sufficient
+// for a preview and exact-word connecting lines, with no model calls.
+const GRAPH_PAGE_SIZE: usize = 24;
+
+fn graph_page(db: &Connection, page: usize, query: &str) -> Result<Value> {
+    let words = crate::local_context::terms(query)
+        .take(8)
+        .map(|word| format!("\"{word}\""))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let query = query.trim().to_lowercase();
+    let query_filter = if query.is_empty() {
+        ""
+    } else if words.is_empty() {
+        "WHERE instr(lower(source), ?1)>0"
+    } else {
+        "WHERE instr(lower(source), ?1)>0
+         OR source IN (SELECT source FROM chunks WHERE chunks MATCH ?2)"
+    };
+    let sql = format!(
+        "WITH picked AS MATERIALIZED (
+           SELECT source, min(rowid) AS chunk_id FROM chunks {query_filter}
+           GROUP BY source ORDER BY source COLLATE BINARY LIMIT ?3 OFFSET ?4
+         ) SELECT c.source,c.start_line,c.end_line,c.excerpt
+         FROM picked CROSS JOIN chunks AS c WHERE c.rowid=picked.chunk_id
+         ORDER BY picked.source COLLATE BINARY"
+    );
+    let mut stmt = db.prepare(&sql)?;
+    let mut hits = stmt
+        .query_map(
+            params![
+                query,
+                words,
+                (GRAPH_PAGE_SIZE + 1) as i64,
+                (page * GRAPH_PAGE_SIZE) as i64
+            ],
+            |row| {
+                Ok(Hit {
+                    source: row.get(0)?,
+                    start_line: row.get(1)?,
+                    end_line: row.get(2)?,
+                    excerpt: row.get(3)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let more = hits.len() > GRAPH_PAGE_SIZE;
+    hits.truncate(GRAPH_PAGE_SIZE);
+    Ok(json!({"sources": hits,"more":more}))
 }
 
 fn check_title(title: &str) -> Result<()> {
@@ -515,6 +570,18 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
         "Save local model settings before rebuilding."
     );
     let document = match request.document {
+        Some(Document::Graph { page }) => {
+            ensure!(
+                page <= MAX_ENTRIES / GRAPH_PAGE_SIZE
+                    && !request.rebuild
+                    && request.models.is_none(),
+                "Invalid graph page."
+            );
+            let Some(db) = private_sql::open(config, &request.name, NAMESPACE, false)? else {
+                return Ok(json!({"sources":[],"more":false}));
+            };
+            return graph_page(&db, page, &request.query);
+        }
         Some(Document::List) => {
             let Some(db) = private_sql::open(config, &request.name, NAMESPACE, false)? else {
                 return Ok(json!({"files":[]}));
