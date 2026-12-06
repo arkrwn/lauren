@@ -393,28 +393,14 @@ pub(super) fn save_managed_telegram(
     })
 }
 pub(super) fn preset_provider(name: &str) -> Result<Provider> {
-    use lauren::config::Protocol;
-    let (protocol, base) = match name {
-        "openrouter" => (Protocol::OpenaiCompatible, "https://openrouter.ai/api/v1"),
-        "openai" => (Protocol::OpenaiCompatible, "https://api.openai.com/v1"),
-        "anthropic" => (
-            Protocol::AnthropicCompatible,
-            "https://api.anthropic.com/v1",
-        ),
-        "deepseek" => (Protocol::OpenaiCompatible, "https://api.deepseek.com/v1"),
-        "groq" => (Protocol::OpenaiCompatible, "https://api.groq.com/openai/v1"),
-        lauren::config::MINIMAX_PLAN_PROVIDER => {
-            (Protocol::OpenaiCompatible, lauren::config::MINIMAX_PLAN_URL)
-        }
-        "ollama" => (Protocol::OpenaiCompatible, "http://127.0.0.1:11434/v1"),
-        _ => bail!("Add a custom endpoint in Model settings first."),
-    };
-
+    let preset = lauren::provider_catalog::preset(name)
+        .context("Add a custom endpoint in Model settings first.")?;
     Ok(Provider {
-        protocol,
-        base_url: base.into(),
+        protocol: preset.protocol,
+        base_url: preset.base_url.into(),
     })
 }
+
 fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
     let secret = Zeroizing::new(optional_sensitive(body, "secret")?);
     let pass = Zeroizing::new(optional_sensitive(body, "passphrase")?);
@@ -765,7 +751,7 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
                     .as_deref()
                     .is_some_and(|key| !matches!(store::environment_secret(key), Ok(Some(_))));
             Ok(
-                json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,"whatsapp_link":whatsapp_link,
+                json!({"revision":revision, "settings":Fields::from(p), "providers":cfg.providers,"provider_presets":lauren::provider_catalog::PRESETS,"whatsapp_link":whatsapp_link,
                 "vault":cfg.vault.is_some(),"provider_unlock":super::chat::provider_unlock_mode(path,&cfg,p),"chat_unlock_can_remember":super::provider_access::can_remember(path),"chat_session_active":super::provider_access::session_active(path),"chat_unlock_remembered":super::provider_access::remembered(path),"task_unlock_remembered":super::provider_access::tasks_remembered(path),"telegram_link":p.telegram_link.as_ref().map(|link| json!({"username":link.username,"owner_user":link.owner_user})),
                 "telegram_manager":super::telegram_connect::available(),"provider_key_missing":provider_key_missing,"mcp":p.mcp.keys().collect::<Vec<_>>(),"skills":p.skill_files.keys().chain(p.skills.keys()).collect::<Vec<_>>(),
                 "fallback":p.fallback,"system_one":p.hooks.system_one,"builtins":p.builtin_tools,"peers":p.handoff_peers,

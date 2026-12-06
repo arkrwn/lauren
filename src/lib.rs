@@ -47,6 +47,7 @@ mod tests {
 pub mod builtin_tools;
 pub mod config;
 pub mod provider;
+pub mod provider_catalog;
 pub mod slack_events;
 pub mod slack_oauth;
 

@@ -133,6 +133,8 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             bail!("{message}");
         }
         lauren::provider::ModelTurn {
+            interactive_portal: false,
+            conversation_session: None,
             client: &client,
             profile_name: &name,
             providers: &config.providers,

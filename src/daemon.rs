@@ -306,6 +306,8 @@ impl Runtime {
             .map(|s| &s.current)
             .unwrap_or(&empty);
         let turn = ModelTurn {
+            interactive_portal: false,
+            conversation_session: None,
             client: &self.http,
             profile_name: &self.name,
             providers: &self.providers,
@@ -414,6 +416,8 @@ impl Runtime {
         // normal command dispatch or load/store session, history, or memory.
         let empty = History::new();
         let turn = ModelTurn {
+            interactive_portal: false,
+            conversation_session: None,
             client: &self.http,
             profile_name: &self.name,
             providers: &self.providers,
