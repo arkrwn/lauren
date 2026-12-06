@@ -51,6 +51,8 @@ impl AgentChat {
             ensure!(verdict.rejection().is_none(), "Turn denied by profile.");
         }
         let mut reply = ModelTurn {
+            interactive_portal: false,
+            conversation_session: None,
             client: &self.client,
             profile_name: &self.name,
             providers: &self.config.providers,

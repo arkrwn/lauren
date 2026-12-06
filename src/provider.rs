@@ -163,7 +163,7 @@ pub async fn answer_quick_openrouter(
         protocol: Protocol::OpenaiCompatible,
         base_url: QUICK_OPENROUTER_URL.into(),
     };
-    answer_with_key(client, &provider, profile, history, prompt, Some(key)).await
+    answer_with_key(client, &provider, profile, history, prompt, Some(key), None).await
 }
 
 async fn answer_with_key(
@@ -173,10 +173,12 @@ async fn answer_with_key(
     history: &History,
     prompt: &str,
     key: Option<&str>,
+    session: Option<&str>,
 ) -> Result<String> {
     crate::config::validate_minimax_plan_key(&profile.provider, provider, key)?;
     let (url, body) = request_parts(provider, profile, history, prompt)?;
-    let res = authorize(client.post(url).json(&body), provider.protocol, key)
+    let request = inference_request(client, url, &body, provider, session)?;
+    let res = authorize(request, provider.protocol, key)
         .send()
         .await
         .map_err(request_error)?;
@@ -280,8 +282,27 @@ fn decision_error(error: reqwest::Error) -> anyhow::Error {
     }
 }
 
+fn inference_request(
+    client: &Client,
+    url: Url,
+    body: &Value,
+    provider: &Provider,
+    session: Option<&str>,
+) -> Result<RequestBuilder> {
+    let request = client.post(url).json(body);
+    if crate::provider_catalog::endpoint_is(provider, crate::provider_catalog::GO_BASE) {
+        Ok(request.header(
+            "x-opencode-session",
+            session.context("OpenCode Go requires an interactive Chat conversation.")?,
+        ))
+    } else {
+        Ok(request)
+    }
+}
+
 struct StreamCredential<'a> {
     key: Option<&'a str>,
+    session: Option<&'a str>,
     accept_json: bool,
     image: Option<PortalImage<'a>>,
 }
@@ -313,7 +334,7 @@ async fn stream_answer_once(
         }
     }
     let response = authorize(
-        client.post(url).json(&body),
+        inference_request(client, url, &body, provider, authorization.session)?,
         provider.protocol,
         authorization.key,
     )
@@ -413,13 +434,39 @@ fn catalog_id(value: &Value) -> Option<&str> {
         .filter(|id| !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
 }
 
+fn open_code_catalog_row(opencode: Option<&str>, row: &Value) -> bool {
+    match opencode {
+        None => true,
+        Some(url) if row["type"] == "chat" => {
+            if url != "https://opencode.ai/inference/v1/models" {
+                return true;
+            }
+            // Console free chat models require the OpenCode client; never advertise
+            // them from Lauren. Go's catalog follows its own entitlement rules.
+            row["cost"]["text"]["input"]["price"]
+                .as_f64()
+                .is_some_and(|n| n > 0.)
+                || row["cost"]["text"]["output"]["price"]
+                    .as_f64()
+                    .is_some_and(|n| n > 0.)
+        }
+        Some(_) => false,
+    }
+}
+
 pub async fn list_models(
     client: &Client,
     provider: &Provider,
     key: Option<&str>,
 ) -> Result<Vec<String>> {
-    let mut url = endpoint(&provider.base_url)?;
-    url.set_path(&format!("{}/models", url.path().trim_end_matches('/')));
+    if let Some(models) = crate::provider_catalog::known_kimi_models(provider) {
+        return Ok(models);
+    }
+    let opencode = crate::provider_catalog::opencode_catalog(provider);
+    let mut url = endpoint(opencode.unwrap_or(&provider.base_url))?;
+    if opencode.is_none() {
+        url.set_path(&format!("{}/models", url.path().trim_end_matches('/')));
+    }
     let mut ids = BTreeSet::new();
     let mut cursors = BTreeSet::new();
     let mut after: Option<String> = None;
@@ -439,7 +486,11 @@ pub async fn list_models(
         let rows = body["data"]
             .as_array()
             .context("invalid model catalog; use a manual model ID")?;
-        for id in rows.iter().filter_map(|r| catalog_id(&r["id"])) {
+        for id in rows
+            .iter()
+            .filter(|r| open_code_catalog_row(opencode, r))
+            .filter_map(|r| catalog_id(&r["id"]))
+        {
             ids.insert(id.to_owned());
             ensure!(ids.len() <= 10_000, "model catalog exceeds 10000 models");
         }
@@ -473,6 +524,8 @@ pub async fn setup_json(response: Response) -> Result<Value> {
 /// An explicitly configured model chain. Unconfirmed POSTs and visible partial
 /// replies are never replayed. No credentials move between provider entries.
 pub struct ModelTurn<'a> {
+    pub interactive_portal: bool,
+    pub conversation_session: Option<&'a str>,
     pub client: &'a Client,
     pub profile_name: &'a str,
     pub providers: &'a BTreeMap<String, Provider>,
@@ -502,6 +555,7 @@ impl ModelTurn<'_> {
             .providers
             .get(&self.profile.provider)
             .context("unknown primary provider")?;
+        self.check_interactive(provider)?;
         let key = self
             .profile
             .api_key_env
@@ -517,7 +571,7 @@ impl ModelTurn<'_> {
         let (url, mut body) = request_parts(provider, self.profile, self.history, self.prompt)?;
         add_portal_image(&mut body, provider.protocol, self.prompt, image);
         let response = authorize(
-            self.client.post(url).json(&body),
+            inference_request(self.client, url, &body, provider, self.conversation_session)?,
             provider.protocol,
             key.as_deref().map(String::as_str),
         )
@@ -537,6 +591,7 @@ impl ModelTurn<'_> {
             .providers
             .get(&self.profile.provider)
             .context("unknown primary provider")?;
+        self.check_interactive(provider)?;
         let key = self
             .profile
             .api_key_env
@@ -548,6 +603,7 @@ impl ModelTurn<'_> {
             self.client,
             StreamCredential {
                 key: key.as_deref().map(String::as_str),
+                session: self.conversation_session,
                 accept_json: true,
                 image,
             },
@@ -560,6 +616,14 @@ impl ModelTurn<'_> {
         .await
     }
 
+    fn check_interactive(&self, provider: &Provider) -> Result<()> {
+        ensure!(
+            self.interactive_portal || !crate::provider_catalog::interactive_only(provider),
+            "Kimi Code subscription is restricted to interactive portal Chat."
+        );
+        Ok(())
+    }
+
     fn routes(&self) -> anyhow::Result<Vec<(&Provider, Profile)>> {
         let mut routes = vec![(
             self.providers
@@ -567,7 +631,9 @@ impl ModelTurn<'_> {
                 .context("unknown primary provider")?,
             self.profile.clone(),
         )];
+        self.check_interactive(routes[0].0)?;
         if self.profile.provider != crate::config::MINIMAX_PLAN_PROVIDER
+            && !crate::provider_catalog::block_fallback(routes[0].0)
             && let Some(settings) = &self.profile.fallback
         {
             for entry in settings.models.iter().filter(|entry| entry.enabled).take(5) {
@@ -579,7 +645,9 @@ impl ModelTurn<'_> {
                     .providers
                     .get(&entry.provider)
                     .context("unknown fallback provider")?;
-                routes.push((provider, profile));
+                if !crate::provider_catalog::block_fallback(provider) {
+                    routes.push((provider, profile));
+                }
             }
         }
         Ok(routes)
@@ -629,6 +697,7 @@ impl ModelTurn<'_> {
                         self.history,
                         self.prompt,
                         key.as_deref().map(String::as_str),
+                        self.conversation_session,
                     )
                     .await
                     {
@@ -705,6 +774,7 @@ impl ModelTurn<'_> {
                         self.client,
                         StreamCredential {
                             key: key.as_deref().map(String::as_str),
+                            session: self.conversation_session,
                             accept_json,
                             image: None,
                         },
@@ -744,6 +814,49 @@ impl ModelTurn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn go_session_is_required_and_only_sent_to_the_exact_go_route() -> Result<()> {
+        let client = Client::new();
+        let mut provider = Provider {
+            protocol: Protocol::OpenaiCompatible,
+            base_url: crate::provider_catalog::GO_BASE.into(),
+        };
+        let url = endpoint(&provider.base_url)?;
+        assert!(inference_request(&client, url.clone(), &json!({}), &provider, None).is_err());
+        let request =
+            inference_request(&client, url, &json!({}), &provider, Some("session-fixture"))?
+                .build()?;
+        assert_eq!(request.headers()["x-opencode-session"], "session-fixture");
+        provider.base_url = crate::provider_catalog::CONSOLE_BASE.into();
+        let request = inference_request(
+            &client,
+            endpoint(&provider.base_url)?,
+            &json!({}),
+            &provider,
+            Some("session-fixture"),
+        )?
+        .build()?;
+        assert!(!request.headers().contains_key("x-opencode-session"));
+        Ok(())
+    }
+
+    #[test]
+    fn open_code_filters_nonchat_and_console_first_party_free_models() {
+        let go = Some("https://opencode.ai/inference/go/v1/models");
+        let console = Some("https://opencode.ai/inference/v1/models");
+        let free = json!({"type":"chat","id":"free","cost":{"text":{"input":{"price":0},"output":{"price":0}}}});
+        assert!(open_code_catalog_row(go, &free));
+        assert!(!open_code_catalog_row(console, &free));
+        assert!(open_code_catalog_row(
+            console,
+            &json!({"type":"chat","cost":{"text":{"output":{"price":1}}}})
+        ));
+        assert!(!open_code_catalog_row(
+            go,
+            &json!({"type":"embedding","id":"embed"})
+        ));
+    }
+
     #[test]
     fn subscription_requires_its_own_key_and_never_falls_back() -> Result<()> {
         use crate::config::{MINIMAX_PLAN_PROVIDER, MINIMAX_PLAN_URL, validate_minimax_plan_key};
@@ -785,6 +898,8 @@ enabled = true
         ]);
         let client = Client::builder().build()?;
         let turn = ModelTurn {
+            interactive_portal: false,
+            conversation_session: None,
             client: &client,
             providers: &providers,
             profile: &profile,

@@ -386,6 +386,8 @@ async fn conversation(
             answer_quick_openrouter(&client, profile, &history, model_prompt, key).await
         } else {
             ModelTurn {
+                interactive_portal: false,
+                conversation_session: None,
                 client: &client,
                 profile_name: name,
                 providers: &config.providers,

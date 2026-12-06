@@ -284,6 +284,8 @@ async fn talk(
         bail!("{message}");
     }
     let reply = ModelTurn {
+        interactive_portal: false,
+        conversation_session: None,
         client: &backend.client,
         profile_name: profile,
         providers,

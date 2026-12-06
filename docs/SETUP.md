@@ -210,6 +210,32 @@ browser tabs and restarts. Do not include that directory in backups.
 The same Vault screen can forget the saved unlock. This does not enable a
 gateway, schedule, or channel. Never send a Vault passphrase in chat.
 
+### Official provider catalog
+
+Open **Settings → Model → Open model setup wizard**. The official presets are grouped
+by subscription, account billing, API key/token, and local. Each preset links to its
+provider's setup docs. Choose **Find models** to fetch the catalog where supported,
+or enter a model ID from the provider's console. Custom endpoints are separate.
+
+- **OpenCode Go:** enter an API key for an eligible workspace. Lauren discovers
+  chat models at the official public Go endpoint and sends a stable opaque session
+  ID with interactive web Chat turns. `/usage` shows the 5-hour, weekly and monthly
+  allowances reported by OpenCode. [Turn off Extra Usage](https://opencode.ai/docs/console/go/#usage-beyond-limits)
+  in OpenCode if you don't want it to charge your Console balance after quota.
+  The separate **OpenCode Console** preset spends workspace credits and only
+  lists paid text chat models supported by third-party clients.
+- **Kimi Code:** use a Kimi Code membership key for personal interactive coding.
+  The model list is from [Kimi's documentation](https://www.kimi.com/code/docs/en/);
+  your plan determines which entries are enabled. This preset cannot run in
+  Tasks, channel bots or fallback routes. The metered **Kimi Platform** preset is separate.
+- **Synthetic:** uses the official Synthetic API; account settings and model choice
+  determine subscription or metered billing. Check [Synthetic's setup guide](https://dev.synthetic.new/docs/api/getting-started).
+
+Provider keys are never imported from another app. A catalog and an eligible
+account are different: some providers do not publish a model-list endpoint, and
+models can be gated by account, plan or region. An API preset is not a subscription
+connection. For example, Google Gemini API and Anthropic Console use their own billing.
+
 ### MiniMax subscription for personal chat
 
 Under **Settings → Models**, use the model setup flow and select **MiniMax (subscription)**.

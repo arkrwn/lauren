@@ -58,7 +58,7 @@
       <h2 id="setup-model-title" tabindex="-1">What should power Lauren?</h2>
       <p class="setup-lead">Pick a provider for this profile. You can change it later.</p>
       <label>Provider <select name="provider" required></select></label>
-      <p id="setup-endpoint" class="note"></p>
+      <p class="note"><span id="setup-endpoint"></span> <a id="setup-provider-docs" target="_blank" rel="noopener noreferrer" hidden>Official setup guide</a></p>
       <label>Model ID <input name="model" maxlength="256" required spellcheck="false" autocomplete="off"></label>
       <label>API key <input name="secret" type="password" maxlength="16384" autocomplete="off" spellcheck="false"></label>
       <p id="setup-key-help" class="note">Lauren saves the key in its encrypted vault.</p>
@@ -684,7 +684,7 @@
       <button type="button" id="model-setup" class="quiet">Open model setup wizard</button>
       <details><summary>Add a custom provider</summary>
         <form id="provider">
-          <label>Provider preset <select id="provider-preset"><option value="">Custom endpoint</option><option>OpenRouter</option><option>OpenAI</option><option>Anthropic</option><option>DeepSeek</option><option>Groq</option><option>MiniMax (subscription)</option><option>Ollama (local)</option></select></label>
+          <label>Provider preset <select id="provider-preset"><option value="">Custom endpoint</option></select></label>
           <label>Provider name <input name="name" required placeholder="my-provider"></label>
           <label>Protocol <select name="protocol"><option value="openai_compatible">OpenAI-compatible</option><option value="anthropic_compatible">Anthropic-compatible</option></select></label>
           <label>Base URL <input name="base_url" type="url" required placeholder="https://provider.example/v1"></label>

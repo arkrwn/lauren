@@ -209,7 +209,9 @@ fn resolve_chat_catalog(path: &Path, request: ChatCatalog) -> Result<Catalog> {
             saved.push(fallback.model.clone());
         }
     }
-    if let Some(provider) = public_catalog(provider) {
+    if let Some(provider) = public_catalog(provider)
+        .or_else(|| lauren::provider_catalog::opencode_catalog(provider).map(|_| provider.clone()))
+    {
         return Ok(Catalog {
             route: Some(Route {
                 provider,
@@ -282,8 +284,10 @@ pub async fn preview(path: PathBuf, request: Preview) -> Result<Vec<String>> {
         lauren::config::validate_minimax_plan_key(&request.provider, &provider, Some(&key))?;
         let local =
             request.provider == "ollama" && provider.base_url == "http://127.0.0.1:11434/v1";
+        let public = lauren::provider_catalog::opencode_catalog(&provider).is_some()
+            || lauren::provider_catalog::interactive_only(&provider);
         ensure!(
-            !key.is_empty() || local,
+            !key.is_empty() || local || public,
             "Enter a key to discover models in setup, or enter the model ID manually."
         );
         Ok(Route {
@@ -330,6 +334,9 @@ fn billing_endpoint(base: &str) -> Option<(&'static str, &'static str)> {
     }
     match (url.host_str()?, url.path().trim_end_matches('/')) {
         ("openrouter.ai", "/api/v1") => Some(("openrouter", "https://openrouter.ai/api/v1/key")),
+        ("opencode.ai", "/inference/go/openai/v1") => {
+            Some(("opencode-go", "https://opencode.ai/inference/go/v1/usage"))
+        }
         ("api.deepseek.com", "" | "/v1") => {
             Some(("deepseek", "https://api.deepseek.com/user/balance"))
         }
@@ -339,6 +346,17 @@ fn billing_endpoint(base: &str) -> Option<(&'static str, &'static str)> {
 
 fn billing_values(service: &str, data: &serde_json::Value) -> serde_json::Value {
     use serde_json::{Value, json};
+    if service == "opencode-go" {
+        let meters = ["rolling", "weekly", "monthly"]
+            .into_iter()
+            .filter_map(|window| {
+                let entry = &data["usage"][window];
+                let used = entry["percent"].as_u64().filter(|n| *n <= 100)?;
+                Some(json!({"window":window,"used":used}))
+            })
+            .collect::<Vec<_>>();
+        return json!({"supported":true,"available":!meters.is_empty(),"provider":service,"meters":meters});
+    }
     if service == "openrouter" {
         let spend = |key: &str| {
             data["data"][key]
@@ -483,6 +501,21 @@ mod billing_tests {
             .is_err()
         );
     }
+    #[test]
+    fn go_usage_is_quota_not_spend() {
+        let result = billing_values(
+            "opencode-go",
+            &serde_json::json!({
+                "usage":{"rolling":{"percent":30}, "weekly":{"percent":100}, "monthly":{"percent":101}}
+            }),
+        );
+        assert_eq!(
+            result["meters"],
+            serde_json::json!([{"window":"rolling","used":30},{"window":"weekly","used":100}])
+        );
+        assert!(result.get("currency").is_none());
+    }
+
     #[test]
     fn billing_sends_credentials_only_to_exact_supported_origins() {
         for url in [

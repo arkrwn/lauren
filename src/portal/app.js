@@ -478,6 +478,8 @@ async function openProfile(name) {
   $("knowledge-folder").textContent = "profiles/" + name + "/knowledge/";
   revision = result.revision;
   providers = result.providers;
+  providerPresets = result.provider_presets || [];
+  renderProviderPresets();
   loadedProvider = result.settings.provider;
   $("catalog-open-vault").hidden = true;
   $("catalog-model-label").hidden = true;
@@ -811,23 +813,31 @@ action($("secret"), async () => {
   await openProfile(selected);
   status(result.message);
 });
-const providerPresets = {
-  OpenRouter:["openrouter","openai_compatible","https://openrouter.ai/api/v1"],
-  OpenAI:["openai","openai_compatible","https://api.openai.com/v1"],
-  Anthropic:["anthropic","anthropic_compatible","https://api.anthropic.com/v1"],
-  DeepSeek:["deepseek","openai_compatible","https://api.deepseek.com"],
-  Groq:["groq","openai_compatible","https://api.groq.com/openai/v1"],
-  "MiniMax (subscription)":["minimax-plan","openai_compatible","https://api.minimax.io/v1"],
-  "Ollama (local)":["ollama","openai_compatible","http://127.0.0.1:11434/v1"]
-};
+let providerPresets = [];
+function providerOptions(choices, addCustom = false) {
+  const groups = new Map();
+  for (const row of choices) {
+    if (!groups.has(row.billing)) {
+      const group = document.createElement("optgroup");
+      group.label = row.billing;
+      groups.set(row.billing,group);
+    }
+    groups.get(row.billing).append(new Option(row.label,row.id));
+  }
+  return [...(addCustom ? [new Option("Custom endpoint","")] : []),...groups.values()];
+}
+function renderProviderPresets() {
+  const select = $("provider-preset"), chosen = select.value;
+  select.replaceChildren(...providerOptions(providerPresets,true));
+  if (providerPresets.some(p=>p.id === chosen)) select.value = chosen;
+}
 $("provider-preset").onchange = event => {
-  const preset = providerPresets[event.target.value];
+  const preset = providerPresets.find(p=>p.id===event.target.value);
   if (!preset) return;
   const fields = $("provider").elements;
-  [fields.namedItem("name").value,fields.protocol.value,fields.base_url.value] = preset;
+  [fields.namedItem("name").value,fields.protocol.value,fields.base_url.value] = [preset.id,preset.protocol,preset.base_url];
 };
 const wizard = $("quick-setup"), setup = $("setup-form"), setupFields = setup.elements;
-const presetModels = {openrouter:"openrouter/free",openai:"gpt-4.1-mini",anthropic:"",deepseek:"deepseek-chat",groq:"",ollama:"","minimax-plan":"MiniMax-M3.1-Flash"};
 let setupSnapshot = null, setupBusy = false, catalogEpoch = 0;
 function setupStage(onModel) {
   $("setup-welcome").hidden = onModel;
@@ -853,19 +863,26 @@ function setupSelectProvider() {
   $("setup-status").textContent="";
   const name = setupFields.provider.value;
   const old = setupSnapshot.provider;
-  const preset = Object.values(providerPresets).find(([key]) => key === name);
-  const endpoint = providers[name]?.base_url || preset?.[2] || "";
+  const preset = providerPresets.find(p=>p.id===name && (!providers[name] || providers[name].base_url===p.base_url));
+  const endpoint = providers[name]?.base_url || preset?.base_url || "";
+  const docs = $("setup-provider-docs");
+  docs.hidden = !preset?.docs;
+  if (preset?.docs) docs.href = preset.docs;
+  else docs.removeAttribute("href");
   $("setup-endpoint").textContent = endpoint;
   const local = name === "ollama" && endpoint === "http://127.0.0.1:11434/v1";
   const same = name === old;
   const keyRequired = !local && (!same || setupSnapshot.keyMissing);
   setupFields.secret.required = keyRequired;
-  $("setup-key-help").textContent = name === "minimax-plan"
+  $("setup-key-help").textContent = preset?.id === "minimax-plan"
     ? "Use your MiniMax subscription key (sk-cp-), not a pay-as-you-go key. No fallback to paid providers."
+    : preset?.id === "opencode-go" ? "Use an API key from your OpenCode Go workspace. Turn off Extra Usage in OpenCode to prevent charges to your Console balance."
+    : preset?.id === "kimi-code" ? "Use your Kimi Code membership key. For personal interactive coding in Chat only, not Tasks or messaging channels."
+    : preset?.id === "synthetic" ? "Use your Synthetic key. Your account and chosen model determine subscription or metered billing."
     : local ? "Leave empty for a local model without authentication."
     : keyRequired ? "Enter the provider API key. Lauren stores it in an encrypted vault."
     : "Enter a new key to replace your saved credential, or leave it unchanged.";
-  setupFields.model.value = same ? setupSnapshot.model : presetModels[name] || "";
+  setupFields.model.value = same ? setupSnapshot.model : preset?.model || "";
   setupFields.secret.value = "";
   setupCredentialFields();
 }
@@ -874,13 +891,10 @@ function openSetupWizard() {
   if ((dirty || fallbackDirty) && !confirm("Discard unsaved profile changes?")) return;
   setup.reset();
   setupSnapshot = {name:selected,revision,provider:loadedProvider,model:$("overview-model").textContent,keyMissing:providerKeyMissing};
-  const names = new Map(Object.entries(providerPresets).map(([label,[name]])=>[name,label]));
-  for (const p of Object.keys(providers)) if (!names.has(p)) names.set(p,p);
-  setupFields.provider.replaceChildren(...[...names].map(([value,label]) => {
-    const option = document.createElement("option");
-    option.value = value; option.textContent = label;
-    return option;
-  }));
+  const choices = providerPresets.map(p=>providers[p.id] && providers[p.id].base_url!==p.base_url
+    ? {...p,label:p.id,billing:"Custom"} : p);
+  for (const id of Object.keys(providers)) if (!choices.some(p=>p.id===id)) choices.push({id,label:id,billing:"Custom"});
+  setupFields.provider.replaceChildren(...providerOptions(choices));
   setupFields.provider.value = loadedProvider;
   $("setup-status").textContent = "";
   setupSelectProvider();
@@ -2177,6 +2191,9 @@ function showChatUsage(name, thread) {
     let text;
     if (!b.supported) text="This route has no supported balance or spend endpoint.";
     else if (!b.available) text="Provider did not report balance or spend for this key.";
+    else if (b.provider==="opencode-go") {
+      text = "OpenCode Go: " + b.meters.map(m=>({rolling:"5 hours",weekly:"week",monthly:"month"}[m.window]+" "+m.used+"% used")).join(" · ") + ".";
+    }
     else if (b.provider==="deepseek") text = "DeepSeek account balance: "+b.balances.map(a=>money(a.total,a.currency)).join(" · ")+". Balance, not spend.";
     else {
       const periods = [["today","Today"],["week","This week"],["month","This month"],["total","Key total"],["limit_remaining","Key limit remaining"]];
@@ -2327,7 +2344,7 @@ $("chat-form").onsubmit = async event => {
     saveHistory(name);
     return;
   }
-  const body = {name,revision,prompt,
+  const body = {name,revision,prompt,conversation:thread.id,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked};
   const attachments = presentation?.begin(thread) ?? [];

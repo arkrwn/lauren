@@ -589,6 +589,16 @@ impl Config {
                     "MiniMax subscription requires its official endpoint."
                 );
             }
+            if let Some(base) = match name.as_str() {
+                "opencode-go" => Some(crate::provider_catalog::GO_BASE),
+                "kimi-code" => Some(crate::provider_catalog::KIMI_CODE_BASE),
+                _ => None,
+            } {
+                ensure!(
+                    crate::provider_catalog::endpoint_is(p, base),
+                    "Subscription provider requires its official endpoint."
+                );
+            }
         }
         let mut accounts = HashSet::new();
         let mut handsets = HashSet::new();
