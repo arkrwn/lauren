@@ -210,6 +210,15 @@ browser tabs and restarts. Do not include that directory in backups.
 The same Vault screen can forget the saved unlock. This does not enable a
 gateway, schedule, or channel. Never send a Vault passphrase in chat.
 
+### MiniMax subscription for personal chat
+
+Under **Settings → Models**, use the model setup flow and select **MiniMax (subscription)**.
+Paste your [MiniMax subscription key](https://platform.minimax.io/console/plan) in Lauren's Vault, not a standard API key.
+You can fetch the official model catalog or enter a model included in your plan.
+The preset uses MiniMax's official global endpoint; Lauren won't fall back to another provider when this route is primary.
+MiniMax may use any existing MiniMax credit packs after quota; check the [plan usage page](https://platform.minimax.io/console/usage).
+This option is for personal use, not sharing a subscription account among users.
+
 ### Personal ChatGPT plan preview (local CLI)
 
 This separate preview uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)

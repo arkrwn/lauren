@@ -52,7 +52,16 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
         profile.api_key_env.as_deref(),
         passphrase,
     )?;
+    provider_plan_key(&profile.provider, &provider, key.as_ref())?;
     Ok(Route { provider, key })
+}
+
+fn provider_plan_key(
+    name: &str,
+    provider: &Provider,
+    key: Option<&Zeroizing<String>>,
+) -> Result<()> {
+    lauren::config::validate_minimax_plan_key(name, provider, key.map(|value| value.as_str()))
 }
 
 fn route_key(
@@ -230,6 +239,7 @@ fn resolve_chat_catalog(path: &Path, request: ChatCatalog) -> Result<Catalog> {
         Zeroizing::new(String::new()),
     )
     .ok()
+    .filter(|key| provider_plan_key(provider_name, provider, key.as_ref()).is_ok())
     .map(|key| Route {
         provider: provider.clone(),
         key,
@@ -269,6 +279,7 @@ pub async fn preview(path: PathBuf, request: Preview) -> Result<Vec<String>> {
             Some(value) => value.clone(),
             None => super::settings::preset_provider(&request.provider)?,
         };
+        lauren::config::validate_minimax_plan_key(&request.provider, &provider, Some(&key))?;
         let local =
             request.provider == "ollama" && provider.base_url == "http://127.0.0.1:11434/v1";
         ensure!(

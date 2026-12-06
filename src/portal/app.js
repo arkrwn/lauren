@@ -817,6 +817,7 @@ const providerPresets = {
   Anthropic:["anthropic","anthropic_compatible","https://api.anthropic.com/v1"],
   DeepSeek:["deepseek","openai_compatible","https://api.deepseek.com"],
   Groq:["groq","openai_compatible","https://api.groq.com/openai/v1"],
+  "MiniMax (subscription)":["minimax-plan","openai_compatible","https://api.minimax.io/v1"],
   "Ollama (local)":["ollama","openai_compatible","http://127.0.0.1:11434/v1"]
 };
 $("provider-preset").onchange = event => {
@@ -826,7 +827,7 @@ $("provider-preset").onchange = event => {
   [fields.namedItem("name").value,fields.protocol.value,fields.base_url.value] = preset;
 };
 const wizard = $("quick-setup"), setup = $("setup-form"), setupFields = setup.elements;
-const presetModels = {openrouter:"openrouter/free",openai:"gpt-4.1-mini",anthropic:"",deepseek:"deepseek-chat",groq:"",ollama:""};
+const presetModels = {openrouter:"openrouter/free",openai:"gpt-4.1-mini",anthropic:"",deepseek:"deepseek-chat",groq:"",ollama:"","minimax-plan":"MiniMax-M3.1-Flash"};
 let setupSnapshot = null, setupBusy = false, catalogEpoch = 0;
 function setupStage(onModel) {
   $("setup-welcome").hidden = onModel;
@@ -859,7 +860,9 @@ function setupSelectProvider() {
   const same = name === old;
   const keyRequired = !local && (!same || setupSnapshot.keyMissing);
   setupFields.secret.required = keyRequired;
-  $("setup-key-help").textContent = local ? "Leave empty for a local model without authentication."
+  $("setup-key-help").textContent = name === "minimax-plan"
+    ? "Use your MiniMax subscription key (sk-cp-), not a pay-as-you-go key. No fallback to paid providers."
+    : local ? "Leave empty for a local model without authentication."
     : keyRequired ? "Enter the provider API key. Lauren stores it in an encrypted vault."
     : "Enter a new key to replace your saved credential, or leave it unchanged.";
   setupFields.model.value = same ? setupSnapshot.model : presetModels[name] || "";
