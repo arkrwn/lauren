@@ -23,7 +23,7 @@ fs.writeFileSync(passwordFile, fakePassphrase, {mode:0o600});
 env.LAUREN_VAULT_PASSWORD_FILE = passwordFile;
 env.LAUREN_DURABLE_SCHEDULES = "1";
 
-let models = 0, chatCalls = 0, finishedStreaming = false;
+let models = 0, unboundRequests = 0, chatCalls = 0, finishedStreaming = false;
 const workspacePayloads = [];
 function testWav(samples=1600) {
   const audio=Buffer.alloc(44+2*samples);
@@ -103,6 +103,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.url === "/unbound/v1/models") unboundRequests++;
   if (req.method !== "GET" || req.url !== "/v1/models" || req.headers.authorization !== "Bearer " + fakeKey) {
     res.writeHead(401).end();
     return;
@@ -329,6 +330,10 @@ async function main() {
   await add.getByLabel("Base URL").fill("http://127.0.0.1:" + server.address().port + "/v1");
   await add.getByRole("button",{name:"Add provider"}).click();
   await waitText(page.locator("#status"), "Provider added");
+  await add.getByLabel("Provider name").fill("unbound-fixture");
+  await add.getByLabel("Base URL").fill("http://127.0.0.1:" + server.address().port + "/unbound/v1");
+  await add.getByRole("button",{name:"Add provider"}).click();
+  await page.locator('#model-provider option[value="unbound-fixture"]').waitFor({state:"attached"});
   await page.locator("#profile").getByLabel("Provider",{exact:true}).selectOption("fixture");
   await page.getByLabel("API key reference",{exact:true}).fill("LAUREN_FIXTURE_KEY");
   await page.locator("#profile").getByLabel("Model ID",{exact:true}).fill("fixture-first");
@@ -467,8 +472,18 @@ async function main() {
   await promptInput.press("Enter");
   const modelDialog = page.getByRole("dialog",{name:"Choose a model",exact:true});
   await modelDialog.getByRole("option",{name:"fixture-second",exact:true}).waitFor();
+  const modelProvider = modelDialog.locator("#chat-model-provider");
+  const modelResults = modelDialog.locator("#chat-model-list");
+  const priorCatalogs = models;
+  await modelProvider.selectOption("unbound-fixture");
+  await waitText(page.locator("#chat-model-status"),"Connect this provider");
+  assert.equal(await modelResults.getByRole("option").count(),0);
+  assert.equal(models,priorCatalogs,"loading an unbound provider must not refetch the active catalog");
+  assert.equal(unboundRequests,0,"never contact an unbound private provider or send the active key");
+  await modelProvider.selectOption("fixture");
+  await modelDialog.getByRole("option",{name:"fixture-second",exact:true}).waitFor();
   await modelDialog.getByRole("combobox",{name:"Search models"}).fill("second");
-  assert.equal(await modelDialog.getByRole("option").count(),1);
+  assert.equal(await modelResults.getByRole("option").count(),1);
   await modelDialog.getByRole("button",{name:"Close models"}).click();
   assert.equal(chatCalls,0,"model catalog is a GET, not inference");
   fs.writeFileSync(passwordFile,"wrong-server-vault-secret");

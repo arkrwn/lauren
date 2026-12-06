@@ -174,6 +174,13 @@ For the standard OpenRouter route it uses the public catalog without a key;
 account filters may differ. If a private catalog cannot be read, the picker
 still lists the profile's saved models and labels that limited list. Listing
 models does not grant access to send a message or read account billing.
+The provider selector includes every configured route, including custom
+OpenAI-compatible and Anthropic-compatible endpoints. Browsing a different
+provider never reuses the current provider's key. Lauren can discover its
+catalog with a credential already bound to a fallback on that same provider,
+or use a supported public or local catalog. If it needs a new credential,
+set up the route in Model settings. Picking a different provider's model
+opens a draft there and leaves the previous key reference blank.
 Picking a model saves it for this profile without sending a message or
 clearing the conversation. If that model is already a fallback on the same
 provider, confirm the swap to move the old primary into its slot. Provider
@@ -202,6 +209,31 @@ the server and signed-in portal owners to use the configured profiles across
 browser tabs and restarts. Do not include that directory in backups.
 The same Vault screen can forget the saved unlock. This does not enable a
 gateway, schedule, or channel. Never send a Vault passphrase in chat.
+
+### Personal ChatGPT plan preview (local CLI)
+
+This separate preview uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+to list the current account's models and stream a text-only response.
+It does not access ChatGPT conversation history, use the API-key billing route, or
+automatically buy credits. Your plan and workspace settings control availability.
+
+Run the shell and browser on the same machine:
+
+```sh
+install -d -m 700 "$HOME/.lauren-chatgpt-plan"
+lauren chatgpt-plan connect "$HOME/.lauren-chatgpt-plan"
+lauren chatgpt-plan models "$HOME/.lauren-chatgpt-plan"
+printf '%s\n' 'Say hello.' | lauren chatgpt-plan ask "$HOME/.lauren-chatgpt-plan" MODEL_ID
+```
+
+Only the local terminal displays the official one-time sign-in link. Don't share
+it or the private session file. Access expires in at most one hour in this
+preview; rerun `connect` to sign in again. `disconnect` removes the local
+session. Revoke the connection on the account side in ChatGPT settings if
+needed. Use a separate private directory for a different account or workspace.
+Not a web-portal, gateway, channel, task, or Live Mode provider yet. Don't import
+another application's cookies, session, or credentials; don't host its
+loopback callback or put the preview's private directory in backups.
 
 ## Settings and appearance
 

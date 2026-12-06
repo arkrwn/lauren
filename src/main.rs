@@ -5,6 +5,7 @@ mod agent_chat;
 mod agent_webhook;
 mod backup;
 mod bootstrap;
+mod chatgpt_plan;
 mod cli_help;
 mod daemon;
 mod doctor;
@@ -237,6 +238,9 @@ async fn main() -> Result<()> {
     }
     if command == "a2a" {
         return a2a::run(args).await;
+    }
+    if command == "chatgpt-plan" {
+        return chatgpt_plan::run(args).await;
     }
     if command == "ask" {
         return ask(args).await;

@@ -1971,7 +1971,7 @@ function boundedText(value) {
 }
 $("chat-reset").onclick = resetChat;
 const modelDialog = $("chat-model-dialog"), modelQuery = $("chat-model-query");
-const modelList = $("chat-model-list"), modelStatus = $("chat-model-status");
+const modelList = $("chat-model-list"), modelStatus = $("chat-model-status"), modelProvider = $("chat-model-provider");
 let modelRequest = null, modelMenu = null, modelCache = null, modelEpoch = 0, usageEpoch = 0;
 function closeChatCommandPanels() {
   ++usageEpoch;
@@ -2015,6 +2015,7 @@ function renderModelMenu() {
     : matches.length > 48 ? "Showing 48 of "+matches.length+" models. Type to narrow the list."
     : matches.length+" models.";
   if (modelMenu.source === "saved") modelStatus.textContent += " Showing saved models only; the provider catalog is unavailable.";
+  if (modelMenu.source === "unconfigured") modelStatus.textContent = "Connect this provider in Model settings to discover its account catalog." + (matches.length ? " Showing saved models only." : "");
   if (modelMenu.source === "public") modelStatus.textContent += " Public catalog. Availability can vary by account.";
 }
 async function fetchModelMenu(force = false) {
@@ -2026,8 +2027,9 @@ async function fetchModelMenu(force = false) {
   modelQuery.setAttribute("aria-expanded","false");
   modelQuery.removeAttribute("aria-activedescendant");
   modelStatus.textContent = "Fetching models from the saved provider…";
-  const key = menu.name+"\n"+menu.revision;
+  const key = JSON.stringify([menu.name,menu.revision,menu.provider]);
   if (!force && modelCache?.key===key && Date.now()-modelCache.at<60_000) {
+    modelRequest?.abort();
     menu.rows = modelCache.rows;
     menu.source = modelCache.source;
     renderModelMenu();
@@ -2036,11 +2038,11 @@ async function fetchModelMenu(force = false) {
   modelRequest?.abort();
   const pending = modelRequest = new AbortController();
   try {
-    const response = await api("chat/models",{name:menu.name,revision:menu.revision},pending.signal);
+    const response = await api("chat/models",{name:menu.name,revision:menu.revision,provider:menu.provider},pending.signal);
     if (modelMenu!==menu || epoch!==modelEpoch || !modelDialog.open) return;
     menu.rows = response.models;
     menu.source = response.source;
-    if (menu.source !== "saved") modelCache = {key,rows:menu.rows,source:menu.source,at:Date.now()};
+    if (menu.source === "public" || menu.source === "provider") modelCache = {key,rows:menu.rows,source:menu.source,at:Date.now()};
     renderModelMenu();
   } catch(error) {
     if (modelMenu===menu && epoch===modelEpoch && !pending.signal.aborted) modelStatus.textContent = error.message;
@@ -2050,7 +2052,10 @@ function openModelMenu(query = "") {
   if (!selected || modelDialog.open) return;
   $("chat-options").open = false;
   window.laurenChatWorkspace?.close();
-  modelMenu = {name:selected,revision,rows:[],shown:[],index:0,saving:false};
+  modelProvider.replaceChildren(...Object.keys(providers).map(name=>new Option(name,name)));
+  modelProvider.value = loadedProvider;
+  modelProvider.disabled = false;
+  modelMenu = {name:selected,revision,provider:loadedProvider,rows:[],shown:[],index:0,saving:false};
   modelQuery.value = query;
   modelDialog.showModal();
   modelQuery.focus({preventScroll:true});
@@ -2059,6 +2064,11 @@ function openModelMenu(query = "") {
 const modelTrigger = $("chat-route");
 modelTrigger.onclick = () => openModelMenu();
 $("chat-model-refresh").onclick = () => void fetchModelMenu(true);
+modelProvider.onchange = () => {
+  if (!modelMenu || modelMenu.saving) return;
+  modelMenu.provider = modelProvider.value;
+  void fetchModelMenu();
+};
 modelQuery.oninput = () => { if (modelMenu?.rows.length) renderModelMenu(); };
 modelQuery.onkeydown = event => {
   if (event.isComposing || !modelMenu?.shown.length) return;
@@ -2080,7 +2090,26 @@ async function pickModel(model, swapFallback=false) {
     modelStatus.textContent = "Finish the current reply before switching models.";
     return;
   }
+  if (menu.provider !== loadedProvider) {
+    if (dirty || fallbackDirty) {
+      modelStatus.textContent = "Save or discard your Model settings draft before changing providers.";
+      return;
+    }
+    modelDialog.close();
+    navigate("model",true,false,modelTrigger);
+    profile.elements.provider.value = menu.provider;
+    profile.elements.model.value = model;
+    profile.elements.key_ref.value = "";
+    dirty = true;
+    updateDirty();
+    updateProviderNote();
+    $("catalog").open = true;
+    $("catalog-status").textContent = "Choose this provider’s credential (if required) and save. The previous provider’s key was not copied.";
+    profile.elements.key_ref.focus();
+    return;
+  }
   menu.saving = true;
+  modelProvider.disabled = true;
   modelStatus.textContent = "Saving model selection…";
   try {
     const saved = await api("chat/model",{name:menu.name,revision:menu.revision,model,swap_fallback:swapFallback});
@@ -2099,7 +2128,7 @@ async function pickModel(model, swapFallback=false) {
     route[1] = saved.model;
     session.route = JSON.stringify(route);
     revision = saved.revision;
-    modelCache = menu.source === "saved" ? null : {key:menu.name+"\n"+revision,rows:menu.rows,source:menu.source,at:Date.now()};
+    modelCache = menu.source === "saved" ? null : {key:JSON.stringify([menu.name,revision,menu.provider]),rows:menu.rows,source:menu.source,at:Date.now()};
     // Update only the saved model; unrelated forms and draft attachments
     // should never disappear or be submitted by a local command.
     if (profile.elements.model.value === savedProfileFields.model || !dirty) {
@@ -2117,7 +2146,7 @@ async function pickModel(model, swapFallback=false) {
     $("chat-status").textContent = "Model selected: "+saved.model;
   } catch(error) {
     if (modelMenu===menu) modelStatus.textContent = error.message;
-  } finally { menu.saving = false; }
+  } finally { menu.saving = false; modelProvider.disabled = false; }
 }
 function showChatUsage(name, thread) {
   const epoch = ++usageEpoch, rev = revision;

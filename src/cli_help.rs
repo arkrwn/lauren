@@ -9,6 +9,7 @@ Start here
   portal          Manage saved profiles at https://127.0.0.1:35148
   chat            Chat with a saved profile in your terminal
   ask             Send one prompt from stdin; output text or JSON Lines
+  chatgpt-plan    Try personal ChatGPT plan access from a local terminal
   acp             Run a text-only Agent Client Protocol endpoint on stdio
   a2a             Serve authenticated text-only Agent2Agent requests locally
 
@@ -69,6 +70,9 @@ pub fn show(command: Option<&str>) -> Result<()> {
         }
         Some("a2a") => {
             "Usage: lauren a2a PROFILE --token-file PATH [--port PORT] [--config PATH]\n\nStart a separate loopback-only Agent2Agent v1.0 JSON-RPC preview on port 35150. Uses an owner-only file containing a random 32-byte hex bearer token. Supports one synchronous text reply with no conversation history, tools, memory or knowledge. See docs/A2A.md."
+        }
+        Some("chatgpt-plan") => {
+            "Usage: lauren chatgpt-plan connect|models|disconnect PRIVATE_DIR\n       lauren chatgpt-plan ask PRIVATE_DIR MODEL < prompt.txt\n\nPersonal local preview. Provide an existing absolute 0700 directory. Open the official sign-in link on the same computer. No API key, remote portal access, or automatic billing fallback. Reconnect when the access token expires."
         }
         Some("ask") => {
             "Usage: lauren ask PROFILE [--config PATH] [--output text|jsonl] < prompt.txt\n\nStream one prompt from stdin; JSON Lines emits delta and completion records."
