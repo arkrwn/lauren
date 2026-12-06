@@ -92,3 +92,13 @@ via `/handoff approve ID`. Only the intended recipient can take it or ask
 for a one-turn answer. Sending the answer back requires a separately
 reviewed handoff. There is no automatic tool delegation or temporary
 subagent runtime.
+
+### Account boundary
+
+The account database lives outside portable settings. The owner gate is separate from group
+sessions. Invited accounts have an expiring password-rotation session, then an expiring
+authenticator-enrollment session, then a member session. All normal management APIs require
+the owner cookie checked against the owner session table and, in team mode, enrolled TOTP.
+Member APIs resolve their group again on each request, share only explicitly granted
+capabilities, and do not reuse the owner's persona or context in model requests. See
+[account lifecycle, deployment and limits](TEAM-ACCOUNTS.md).

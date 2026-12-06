@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "tui" not in help_text.lower()
     assert "--config" in cli("portal", "--help")
 
-    with subprocess.Popen([binary, "setup", "--port", "0"], env=env,
+    with subprocess.Popen([binary, "setup", "--private-bearer", "--port", "0"], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         try:
             match = re.search(r"(https://127\.0\.0\.1:\d+)/#([0-9a-f]{64})", proc.stdout.readline())

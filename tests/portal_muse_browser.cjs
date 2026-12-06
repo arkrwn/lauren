@@ -42,7 +42,7 @@ const run=async()=>{
       home],{encoding:"utf8"});
     assert.equal(fixture.status,0,fixture.stderr);
   }
-  portal=spawn(binary,["setup","--port","0"],{env,stdio:["ignore","pipe","pipe"]});
+  portal=spawn(binary,["setup","--private-bearer","--port","0"],{env,stdio:["ignore","pipe","pipe"]});
   const start=createInterface({input:portal.stdout});
   const url=await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error("Portal startup timed out")),10000);

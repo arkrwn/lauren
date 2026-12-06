@@ -9,7 +9,7 @@ const {createInterface} = require("node:readline");
 
 (async () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"lauren-access-web-"));
-  const child=spawn(path.resolve(process.argv[2]),["setup","--port","0"],{
+  const child=spawn(path.resolve(process.argv[2]),["setup","--private-bearer","--port","0"],{
     env:{...process.env,LAUREN_HOME:path.join(root,"home")},stdio:["ignore","pipe","pipe"]
   });
   let browser;

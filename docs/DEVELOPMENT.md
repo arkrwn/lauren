@@ -61,3 +61,11 @@ archive and installer on each published architecture. Refresh
 [dependency notices](../DEPENDENCY-LICENSES.txt) when the locked graph changes.
 Publish one immutable release per version only after owner approval; preserve
 existing release tags. See [build handoff](../builds.md) for open checks.
+
+### Browser account acceptance
+
+`node tests/portal_team_browser.cjs /absolute/path/to/lauren` tests a fresh owner claim,
+mandatory MFA, local model simulator, invitation and rotation, group limits and restart.
+Use a disposable machine and a free loopback port 11434. It requires Playwright and Chromium
+(`LAUREN_TEST_CHROMIUM` can point to a supplied executable). Existing bearer tests use the
+explicit loopback-only `--private-bearer` flag; do not use it for shared deployments.

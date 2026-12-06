@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp, "lauren")
     env = {k:v for k,v in os.environ.items() if not k.startswith("LAUREN_")}
     env.update(LAUREN_HOME=str(home), NO_PROXY="127.0.0.1")
-    cmd = [binary, "setup", "--port", "0"]
+    cmd = [binary, "setup", "--private-bearer", "--port", "0"]
     ctx = ssl._create_unverified_context()
     worker = None
 

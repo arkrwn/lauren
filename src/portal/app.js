@@ -86,13 +86,14 @@ const accessProxy = document.documentElement.dataset.accessProxy === "true";
 const ownerAccounts = document.documentElement.dataset.ownerAccounts === "true";
 const fragment = location.hash.slice(1);
 const freshToken = /^[a-f0-9]{64}$/.test(fragment) ? fragment : null;
+let setupClaim = ownerAccounts && /^claim=[a-f0-9]{64}$/.test(fragment) ? fragment.slice(6) : "";
 let token = accessProxy ? null : freshToken;
 try {
   if (accessProxy) sessionStorage.removeItem("laurenPortal");
   else if (freshToken) sessionStorage.setItem("laurenPortal", freshToken);
   else token = sessionStorage.getItem("laurenPortal");
 } catch { /* The initial token still works when browser storage is unavailable. */ }
-if (freshToken) history.replaceState(null, "", "/");
+if (freshToken || setupClaim) history.replaceState(null, "", "/");
 function portalHeaders() {
   const headers = {"Content-Type":"application/json"};
   if (token && !accessProxy) headers.Authorization = "Bearer " + token;
@@ -3511,7 +3512,7 @@ function ownerMode(register, replaceUrl = false) {
   $("owner-mode").hidden = !registrationOpen;
   $("owner-entry-info").textContent = registeringOwner
     ? "Create the one owner login for this workspace. Use the private setup code from your host operator and a password of at least 15 characters."
-    : accessProxy ? "Use your Lauren owner login after Cloudflare Access." : "Use your Lauren owner login.";
+    : accessProxy ? "Sign in to Lauren after Cloudflare Access." : "Sign in with your Lauren account.";
   $("owner-setup-code").hidden = !registeringOwner;
   $("owner-repeat-row").hidden = !registeringOwner;
   for (const field of [ownerForm.elements.setup_code,ownerForm.elements.repeat]) {
@@ -3524,13 +3525,19 @@ function ownerMode(register, replaceUrl = false) {
   ownerForm.elements.password.minLength = registeringOwner ? 15 : 1;
   ownerForm.elements.password.autocomplete = registeringOwner ? "new-password" : "current-password";
   ownerForm.elements.password.value = ownerForm.elements.setup_code.value = ownerForm.elements.repeat.value = "";
+  if(registeringOwner && setupClaim) ownerForm.elements.setup_code.value=setupClaim;
   if (replaceUrl) history.replaceState(null,"",registeringOwner ? "/register" : "/login");
 }
 async function ownerEntry() {
   const info = await api("account/status");
+  teamEnabled=Boolean(info.team);
   ownerTotpAvailable = Boolean(info.totp_available);
   ownerPasskeyAvailable = Boolean(info.passkey_available);
   if (info.authenticated) {
+    if (info.member || info.owner_totp_required) {
+      showTeamEntry(info);
+      return;
+    }
     if (location.pathname === "/login" || location.pathname === "/register") history.replaceState(null,"","/"+location.hash);
     await list();
     document.body.dataset.accountReady = "true";
@@ -3568,13 +3575,162 @@ action(ownerForm, async () => {
   try {
     const result = await api("account/"+endpoint,data);
     if (!result.authenticated) throw Error("Could not sign in.");
+    setupClaim="";
     location.replace(isRegistration ? "/#account" : "/");
   } catch(error) { $("owner-status").textContent = error.message; }
+});
+const teamHeading=$("team-heading"), teamStatus=$("team-entry-status");
+const teamChange=$("team-change"), teamTotp=$("team-totp");
+let teamOwner=false, teamSeedActive=false, teamEnabled=false;
+function showTeamEntry(info) {
+  teamOwner=Boolean(info.owner_totp_required);
+  const member=info.member, phase=teamOwner?1:member.phase;
+  $("owner-entry").hidden=true;
+  $("team-entry").hidden=false;
+  $("team-change").hidden=phase!==0;
+  $("team-totp").hidden=phase!==1;
+  $("team-current-row").hidden=!teamOwner;
+  teamTotp.elements.current.required=teamOwner;
+  $("team-chat").hidden=phase!==2 || !member?.chat;
+  $("team-knowledge").hidden=phase!==2 || !member?.knowledge;
+  teamHeading.textContent=phase===0?"Choose your password":phase===1?"Protect your account":"Shared workspace";
+  $("team-entry-note").textContent=phase===0?"Replace your temporary password to continue.":phase===1
+    ?"Connect your authenticator before opening Lauren."
+    : "Signed in as "+member.username+". Your group controls what you can use.";
+  teamHeading.focus();
+}
+action(teamChange,async()=>{
+  const fields=teamChange.elements;
+  if (fields.password.value!==fields.repeat.value) { teamStatus.textContent="Passwords do not match."; return; }
+  const password=fields.password.value;
+  teamChange.reset();
+  try { await api("team/enroll",{op:"change",password}); location.reload(); }
+  catch(e) { teamStatus.textContent=e.message; }
+});
+action(teamTotp,async()=>{
+  const fields=teamTotp.elements, current=fields.current.value, code=fields.code.value;
+  try {
+    if (!teamSeedActive) {
+      const response=teamOwner?await api("account/totp/begin",{current}):await api("team/enroll",{op:"begin_mfa"});
+      $("team-seed").textContent=response.secret;
+      $("team-enrollment").hidden=false;
+      $("team-totp-submit").textContent="Verify and continue";
+      fields.code.required=true;
+      teamSeedActive=true;
+      fields.code.focus();
+    } else {
+      fields.code.value="";
+      if(teamOwner) await api("account/totp/confirm",{current,code});
+      else await api("team/enroll",{op:"confirm_mfa",code});
+      $("team-seed").textContent="";
+      teamTotp.reset();
+      history.replaceState(null,"",teamOwner?"/#account":"/");
+      location.reload();
+    }
+    teamStatus.textContent="";
+  } catch(e) { teamStatus.textContent=e.message; }
+});
+$("team-signout").onclick=async()=>{
+  try { await api("account/logout"); clearBrowserSession(); location.replace("/login"); }
+  catch(e) { teamStatus.textContent=e.message; }
+};
+action($("team-chat"),async event=>{
+  const prompt=$("team-chat").elements.prompt.value;
+  try { const r=await api("team/workspace",{op:"chat",prompt}); $("team-chat-reply").textContent=r.reply; teamStatus.textContent=""; }
+  catch(e) { teamStatus.textContent=e.message; }
+});
+action($("team-knowledge"),async()=>{
+  try {
+    const r=await api("team/workspace",{op:"search",query:$("team-knowledge").elements.query.value});
+    const rows=r.results.map(row=>{
+      const li=document.createElement("li"), source=document.createElement("strong"), excerpt=document.createElement("p");
+      source.textContent=row.source;
+      excerpt.textContent=row.excerpt;
+      li.append(source,excerpt);
+      return li;
+    });
+    $("team-search-results").replaceChildren(...rows);
+    teamStatus.textContent=r.results.length?"":"No matching knowledge.";
+  } catch(e) { teamStatus.textContent=e.message; }
+});
+function adminOptions(select,items) {
+  const value=select.value;
+  select.replaceChildren(...items.map(s=>new Option(s,s)));
+  if(items.includes(value)) select.value=value;
+}
+function hideInvitePassword() {
+  $("team-invitation").hidden=true;
+  $("team-invite-password").textContent="";
+}
+$("team-invite-clear").onclick=hideInvitePassword;
+let adminGeneration=0;
+function applyAdminPassword(result) {
+  if(result.temporary_password && panel==="account") {
+    $("team-invite-password").textContent=result.username+": "+result.temporary_password;
+    $("team-invitation").hidden=false;
+  }
+}
+async function refreshTeamAdmin() {
+  const generation=++adminGeneration;
+  const result=await api("team/admin",{op:"list"});
+  if(generation!==adminGeneration || panel!=="account") return;
+  $("team-admin").hidden=false;
+  const gf=$("team-group").elements;
+  adminOptions(gf.profile,botProfiles.map(p=>p.name));
+  adminOptions($("team-invite").elements.group,result.groups.map(g=>g.name));
+  $("team-groups").replaceChildren(...result.groups.map(g=>{
+    const row=document.createElement("li"), edit=document.createElement("button");
+    edit.type="button"; edit.textContent="Edit "+g.name;
+    edit.onclick=()=>{gf.namedItem("name").value=g.name;gf.profile.value=g.profile;gf.chat.checked=g.chat;gf.knowledge.checked=g.knowledge;};
+    row.append(document.createTextNode(g.name+" · "+g.profile+" "),edit); return row;
+  }));
+  $("team-users").replaceChildren(...result.members.map(m=>{
+    const row=document.createElement("li");row.className="team-user-row";
+    row.append(document.createTextNode(m.username+" · "+m.group+" · "+(m.enabled?"Enabled":"Disabled")+" · "+["Temporary password","MFA setup","Active"][m.phase]));
+    const select=document.createElement("select");select.setAttribute("aria-label","Group for "+m.username);
+    adminOptions(select,result.groups.map(g=>g.name));select.value=m.group;
+    row.append(select);
+    const buttons=[
+      ["Assign group",()=>({op:"assign",group:select.value})],
+      ["Reset password",()=>({op:"reset"})],
+      [m.enabled?"Disable user":"Enable user",()=>({op:"set_enabled",enabled:!m.enabled})],
+      ...(m.phase===2?[[m.mfa_required?"Exempt from MFA":"Require MFA",()=>({op:"require_mfa",required:!m.mfa_required})]]:[]),
+    ];
+    for (const [label,payload] of buttons) {
+      const button=document.createElement("button");button.type="button";button.textContent=label;
+      button.onclick=async()=>{
+        if (!confirm(label+" for "+m.username+"? This signs out the user.")) return;
+        await runTeamAdmin({username:m.username,...payload()});
+      };
+      row.append(button);
+    }
+    return row;
+  }));
+}
+async function runTeamAdmin(payload) {
+  hideInvitePassword();
+  try {
+    const result=await api("team/admin",payload);
+    if(panel!=="account") return;
+    applyAdminPassword(result);
+    await refreshTeamAdmin();
+    $("team-admin-status").textContent="Saved.";
+  } catch(e) { $("team-admin-status").textContent=e.message; }
+}
+action($("team-group"),async()=>{
+  const f=$("team-group").elements;
+  await runTeamAdmin({op:"save_group",name:f.namedItem("name").value,profile:f.profile.value,chat:f.chat.checked,knowledge:f.knowledge.checked});
+});
+action($("team-invite"),async()=>{
+  const f=$("team-invite").elements;
+  await runTeamAdmin({op:"invite",username:f.username.value,group:f.group.value});
 });
 const accountPasswordForm = $("account-password-form"), accountTotpForm = $("account-totp-form"), accountPasskeyForm = $("account-passkey-form");
 let passkeyAbort = null;
 let accountTotpActive = false, accountTotpSetup = false, accountSecurityEpoch = 0;
 function clearAccountSecrets() {
+  adminGeneration++;
+  hideInvitePassword();
   accountSecurityEpoch++;
   accountPasswordForm.reset();
   accountTotpForm.reset();
@@ -3598,6 +3754,7 @@ async function refreshAccountSecurity() {
     if (epoch !== accountSecurityEpoch || panel !== "account") return;
     if (!info.authenticated) { goToOwnerLogin(); return; }
     $("account-password-form").hidden = false;
+    if (info.team && info.totp_enabled) refreshTeamAdmin().catch(e=>{$("team-admin-status").textContent=e.message;});
     $("account-totp-host-note").hidden = Boolean(info.totp_available);
     $("account-passkey-host-note").hidden = Boolean(info.passkey_available);
     $("account-totp-form").hidden = !info.totp_available;
@@ -3714,7 +3871,7 @@ async function signOut() {
   try {
     if (ownerAccounts) await api("account/logout");
     clearBrowserSession();
-    location.replace(accessProxy ? "/cdn-cgi/access/logout" : ownerAccounts ? "/login" : "/");
+    location.replace(accessProxy && !teamEnabled ? "/cdn-cgi/access/logout" : ownerAccounts ? "/login" : "/");
   } catch (error) {
     $("topbar-action-status").hidden = false;
     $("topbar-action-status").textContent = error.message;

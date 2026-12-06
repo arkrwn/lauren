@@ -74,7 +74,7 @@ async function run(){
 async function localOptInGuidance(){
   // Existing private-browser mode must remain usable and must not expose a
   // browser signup form or silently modify authentication configuration.
-  const legacy=spawn(path.resolve(process.argv[2]),["setup","--port","0"],{
+  const legacy=spawn(path.resolve(process.argv[2]),["setup","--private-bearer","--port","0"],{
     env:{...process.env,LAUREN_HOME:path.join(temp,"plain-state")},stdio:["ignore","pipe","inherit"]
   });
   let context;

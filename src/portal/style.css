@@ -1034,3 +1034,8 @@ body[data-workspace-view="chat"] .page-heading{
 #chat-usage-panel{margin:0 0 .45rem;padding:.45rem .7rem;max-height:24dvh;overflow:auto}
 #chat-usage-panel h3{font-size:.91rem}
 #chat-usage-panel p{margin:.32rem 0;font-size:.82rem;color:var(--dim)}
+
+.team-card pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#team-admin form{margin:1rem 0}
+.team-user-row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}
+#team-invite-password,#team-seed{overflow-wrap:anywhere}

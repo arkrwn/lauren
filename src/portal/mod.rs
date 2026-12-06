@@ -16,6 +16,7 @@ mod reply_review;
 mod schedule_store;
 mod settings;
 mod skill_learning;
+mod team_portal;
 mod telegram_connect;
 mod tls;
 mod usage;
@@ -94,9 +95,13 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     let (mut access_socket, mut access_origin) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
     let mut owner_passkeys = false;
+    let mut team_accounts = false;
+    let mut private_bearer = false;
     let (mut owner_accounts, mut owner_bootstrap_key, mut owner_totp_key) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--private-bearer") if !private_bearer => private_bearer = true,
+            Some("--team-accounts") if !team_accounts => team_accounts = true,
             Some("--owner-passkeys") if !owner_passkeys => owner_passkeys = true,
             Some("--owner-accounts") if owner_accounts.is_none() => {
                 owner_accounts = Some(PathBuf::from(
@@ -184,8 +189,30 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     };
     let file = settings_store::path(file).context("no settings directory; use lauren setup")?;
     ensure!(
+        !private_bearer || (access_socket.is_none() && owner_accounts.is_none() && !team_accounts),
+        "--private-bearer is a separate loopback-only testing mode"
+    );
+    let auto_browser = setup
+        && !init_cert
+        && !private_bearer
+        && access_socket.is_none()
+        && owner_accounts.is_none()
+        && !team_accounts;
+    if auto_browser {
+        let (dir, claim, key) = account_auth::prepare_local_browser_accounts(&file)?;
+        owner_accounts = Some(dir);
+        owner_bootstrap_key = Some(claim);
+        owner_totp_key = Some(key);
+        team_accounts = true;
+    }
+    let mut local_claim = None;
+    ensure!(
         (owner_bootstrap_key.is_none() && owner_totp_key.is_none()) || owner_accounts.is_some(),
         "Owner keys require --owner-accounts"
+    );
+    ensure!(
+        !team_accounts || (owner_accounts.is_some() && owner_totp_key.is_some()),
+        "--team-accounts requires --owner-accounts and --owner-totp-key"
     );
     let mut accounts = if let Some(directory) = owner_accounts {
         let state = file
@@ -199,6 +226,12 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             "Owner accounts require a canonical private directory outside Lauren settings and backups."
         );
         let store = account_auth::AccountStore::open(&directory.join("owners.sqlite3"))?;
+        if auto_browser && !store.has_owner()? {
+            local_claim = owner_bootstrap_key
+                .as_deref()
+                .map(account_auth::browser_claim)
+                .transpose()?;
+        }
         let bootstrap = owner_bootstrap_key
             .as_deref()
             .map(account_auth::BootstrapKey::from_file)
@@ -219,6 +252,7 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
             store,
             bootstrap,
             totp_key,
+            team: team_accounts,
             passkeys: None,
             kdf: Arc::new(Semaphore::new(2)),
         }))
@@ -302,7 +336,11 @@ SHA-256: {}",
         vault_checks: Arc::new(Semaphore::new(2)),
     });
     if app.accounts.is_some() {
-        println!("{}/", app.origin);
+        if let Some(code) = local_claim.take() {
+            println!("{}/#claim={}", app.origin, code.as_str());
+        } else {
+            println!("{}/", app.origin);
+        }
         eprintln!(
             "Open the Lauren owner sign-in page. Cloudflare Access still applies on the trusted socket."
         );
@@ -589,6 +627,9 @@ impl App {
                 | "/api/account/passkey/login/begin"
                 | "/api/account/passkey/login/finish"
                 | "/api/account/passkey/remove"
+                | "/api/team/admin"
+                | "/api/team/enroll"
+                | "/api/team/workspace"
         );
         let passkey_route = route.starts_with("/api/account/passkey/");
         let passkey_attempt = passkey_route
@@ -604,9 +645,12 @@ impl App {
         {
             let accounts = Arc::clone(accounts);
             let accepted = if let Some(session) = session.clone() {
-                tokio::task::spawn_blocking(move || accounts.store.authenticate(&session))
-                    .await
-                    .unwrap_or_else(|_| anyhow::bail!("Owner sessions unavailable."))
+                tokio::task::spawn_blocking(move || {
+                    Ok(accounts.store.authenticate(&session)?
+                        && (!accounts.team || accounts.store.totp_enabled()?))
+                })
+                .await
+                .unwrap_or_else(|_| anyhow::bail!("Owner sessions unavailable."))
             } else {
                 Ok(false)
             };
@@ -661,6 +705,19 @@ impl App {
         };
         if account_route {
             return match &self.accounts {
+                Some(accounts) if route.starts_with("/api/team/") && accounts.team => {
+                    team_portal::handle(
+                        Arc::clone(accounts),
+                        self.path.clone(),
+                        &route,
+                        session,
+                        body,
+                    )
+                    .await
+                }
+                Some(_) if route.starts_with("/api/team/") => {
+                    error(StatusCode::NOT_FOUND, "Team accounts unavailable.")
+                }
                 Some(accounts) if passkey_route => {
                     passkey_api(Arc::clone(accounts), &route, session, passkey_attempt, body).await
                 }
@@ -855,7 +912,9 @@ impl App {
             };
             return match models::billing(self.path.clone(), request).await {
                 Ok(usage) => data(StatusCode::OK, usage),
-                Err(e) if e.is::<settings_store::Stale>() => error(StatusCode::CONFLICT, &e.to_string()),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
             };
         }
@@ -941,6 +1000,7 @@ impl App {
 }
 
 struct PortalAccounts {
+    team: bool,
     store: account_auth::AccountStore,
     bootstrap: Option<account_auth::BootstrapKey>,
     totp_key: Option<account_auth::TotpKey>,
@@ -1025,7 +1085,14 @@ async fn owner_api(
                 Some(token) => accounts.store.authenticate(token)?,
                 None => false,
             };
-            let mut info = json!({"authenticated":authenticated,
+            if accounts.team
+                && !authenticated
+                && let Some(token) = session.as_ref()
+                && let Some(member) = accounts.store.member(token)?
+            {
+                return Ok(json!({"authenticated":true,"team":true,"member":member}));
+            }
+            let mut info = json!({"authenticated":authenticated,"team":accounts.team,
                 "registration_open": accounts.bootstrap.is_some() && !accounts.store.has_owner()?});
             if accounts.passkeys.is_some() {
                 info["passkey_available"] = json!(true);
@@ -1043,7 +1110,9 @@ async fn owner_api(
             if accounts.totp_key.is_some() {
                 info["totp_available"] = json!(true);
                 if authenticated {
-                    info["totp_enabled"] = json!(accounts.store.totp_enabled()?);
+                    let enabled = accounts.store.totp_enabled()?;
+                    info["totp_enabled"] = json!(enabled);
+                    info["owner_totp_required"] = json!(accounts.team && !enabled);
                 }
             }
             Ok(info)
@@ -1059,7 +1128,13 @@ async fn owner_api(
     }
     if route == "/api/account/logout" {
         return match tokio::task::spawn_blocking(move || {
-            session.map_or(Ok(()), |token| accounts.store.logout(&token))
+            session.map_or(Ok(()), |token| {
+                accounts.store.logout(&token)?;
+                if accounts.team {
+                    accounts.store.member_logout(&token)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
         })
         .await
         {
@@ -1146,6 +1221,11 @@ async fn owner_api(
                 .register(key, &setup, &fields.username, &password)
         } else if !register && setup.is_empty() {
             if let Some(key) = &accounts.totp_key {
+                if accounts.team && !accounts.store.owner_name_matches(&fields.username)? {
+                    return accounts
+                        .store
+                        .member_login(&fields.username, &password, &code, key);
+                }
                 accounts.store.login_with_totp(
                     &fields.username,
                     &password,

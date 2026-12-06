@@ -98,3 +98,8 @@ Primary references: [W3C WebAuthn](https://www.w3.org/TR/webauthn-3/),
 [webauthn-rs](https://docs.rs/webauthn-rs/0.6.2/webauthn_rs/),
 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/tot/WebAuthn/),
 and [Bitwarden passkey support](https://bitwarden.com/help/storing-passkeys/).
+
+In team mode, first enroll the owner authenticator via browser setup. An owner can
+then add a verified passkey for later sign-ins. Invited group members use mandatory
+TOTP by default; owner WebAuthn credentials never authenticate a member. See
+[team accounts](TEAM-ACCOUNTS.md).
