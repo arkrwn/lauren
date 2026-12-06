@@ -29,9 +29,11 @@ class ReleaseEvidenceTest(unittest.TestCase):
         Path("Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.0.5"\n')
         self.commit()
         self.payload = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "-am", "Test RC", "v0.0.5-rc.1", self.payload)
         self.evidence = {
             "schema": gate.SCHEMA,
             "version": "0.0.5",
+            "candidate_tag": "v0.0.5-rc.1",
             "payload_commit": self.payload,
             "linux_archive_sha256": "a" * 64,
             "open_security_findings": 0,
@@ -57,9 +59,27 @@ class ReleaseEvidenceTest(unittest.TestCase):
     def test_only_attested_release_branch_allowed(self):
         self.put_evidence()
         self.assertEqual(gate.validate("release/v0.0.5", NOW), ("0.0.5", self.payload))
-        for branch in ("dev/fix-build0001", "nightly/v0.0.5-rc1", "main", "release/v00.0.5"):
+        for branch in ("fix/42-member-session", "nightly/v0.0.5-rc1", "main", "release/v00.0.5"):
             with self.subTest(branch=branch), self.assertRaises(gate.GateError):
                 gate.validate(branch, NOW)
+
+    def test_non_rc_and_missing_tags_are_rejected(self):
+        for tag in ("v0.0.5-nightly.20261207.1", "v0.0.6-rc.1", "v0.0.5-rc.01", "v0.0.5-rc.2"):
+            with self.subTest(tag=tag), self.assertRaises(gate.GateError):
+                self.evidence["candidate_tag"] = tag
+                self.put_evidence()
+                gate.validate("release/v0.0.5", NOW)
+
+    def test_lightweight_tag_and_wrong_rc_commit_are_rejected(self):
+        self.put_evidence()
+        self.git("tag", "v0.0.5-rc.2", self.payload)
+        self.git("tag", "-am", "Wrong payload", "v0.0.5-rc.3", "HEAD")
+        for tag, message in [("v0.0.5-rc.2", "must be annotated"),
+                             ("v0.0.5-rc.3", "exact tested payload")]:
+            with self.subTest(tag=tag), self.assertRaisesRegex(gate.GateError, message):
+                self.evidence["candidate_tag"] = tag
+                self.put_evidence()
+                gate.validate("release/v0.0.5", NOW)
 
     def test_dependency_status_cannot_be_unknown_or_nonzero(self):
         for field, value in [("open_dependabot_alerts", None), ("open_dependabot_alerts", 2),

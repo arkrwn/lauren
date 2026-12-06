@@ -1,6 +1,7 @@
 {
-  "schema": "lauren.release-evidence.v1",
+  "schema": "lauren.release-evidence.v2",
   "version": "0.0.5",
+  "candidate_tag": "v0.0.5-rc.1",
   "payload_commit": "<full tested commit SHA>",
   "linux_archive_sha256": "<full Linux package SHA-256>",
   "checks": {

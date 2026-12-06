@@ -10,7 +10,7 @@ import sys
 import tomllib
 
 PATH = ".release/evidence.json"
-SCHEMA = "lauren.release-evidence.v1"
+SCHEMA = "lauren.release-evidence.v2"
 REQUIRED_CHECKS = frozenset({
     "agent37_browser",
     "dependabot",
@@ -21,7 +21,7 @@ REQUIRED_CHECKS = frozenset({
     "static_review",
     "white_box_defensive",
 })
-MANIFEST_KEYS = frozenset({"schema", "version", "payload_commit", "linux_archive_sha256",
+MANIFEST_KEYS = frozenset({"schema", "version", "candidate_tag", "payload_commit", "linux_archive_sha256",
                            "checks","open_security_findings","open_dependabot_alerts"})
 CHECK_KEYS = frozenset({"status","evidence","checked_at"})
 
@@ -66,6 +66,14 @@ def validate(branch, now):
     payload = evidence["payload_commit"]
     require(isinstance(payload,str) and re.fullmatch("[0-9a-f]{40}", payload),
             "Evidence must pin the complete tested Git commit SHA.")
+    candidate = evidence["candidate_tag"]
+    require(isinstance(candidate, str)
+            and re.fullmatch(r"v" + re.escape(version) + r"-rc\.[1-9][0-9]*", candidate),
+            "Evidence must name a version-matched RC tag (vX.Y.Z-rc.N).")
+    ref = f"refs/tags/{candidate}"
+    require(git("cat-file", "-t", ref) == "tag", "The RC tag must be annotated.")
+    require(git("rev-parse", f"{ref}^{{commit}}") == payload,
+            "The RC tag must point to the exact tested payload.")
     git("merge-base", "--is-ancestor", payload, "HEAD")
     # No code or dependency changes may be introduced after the tested payload.
     # If main drift changes a merge-check tree, refresh the evidence, don't bypass.

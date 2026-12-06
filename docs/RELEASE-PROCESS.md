@@ -6,21 +6,49 @@ unknown vulnerabilities or failures cannot exist. An unavailable check is not
 a pass. Do not waive, dismiss, or ignore an unresolved result to get a green
 status.
 
-## Branch lifecycle
+## Work, stabilization, and release
 
-| Stage | Branch | Promotion requirement |
-| --- | --- | --- |
-| Development | `dev/fix-build0001` or `dev/feature-build0001` | Commit small changes, test Linux packaging and the affected paths, run static checks, document and fix every verified issue. Leave blocked candidates here. |
-| Nightly | `nightly/v0.0.5-rc1` | Promote only an exact reviewed dev commit. Run repeated clean Linux Chromium checks in the disposable environment and complete authorized real integration acceptance and rollback. Increment the RC after code changes. |
-| Release | `release/v0.0.5` | Promote only the tested payload after all gates are green. Put the evidence as the only change after that payload. GitHub Actions must pass on the release branch. |
-| Owner handoff | Pull request from `release/v0.0.5` into `main` | Recheck CI on the PR merge tree. Arie reviews and merges manually. Do not enable auto-merge or push directly to `main`. |
+1. **Plan.** Assign Issues and related PRs to the version milestone. Identify
+   release blockers, acceptance criteria, and owners. Use private security
+   reporting for sensitive findings.
+2. **Develop.** Start a short-lived branch from `main`, e.g.
+   `fix/42-member-session`, `feat/53-siem-export`, `docs/linux-runbook`, or
+   `chore/release-workflow`. Use descriptive, lowercase names. Branch checks
+   give fast feedback on the changed commit; they do not approve a release.
+3. **Stabilize.** For a release requiring full pre-PR acceptance, cut one
+   `release/vX.Y.Z` branch at the reviewed work tip. Do not add new scope.
+   Blocked changes stay in development until ready for stabilization. Keep
+   only `main` and one active shared branch where possible. Verify the
+   successor at the expected commit and retire the previous branch only when
+   it contains no unique work and has no outstanding PR.
+4. **Verify an RC.** An annotated tag like `v0.0.5-rc.1` identifies the exact
+   payload commit for the staged package. Never move a tag. Fix on the
+   stabilization branch and increment to `rc.2` if the payload changes.
+   Nightly builds are optional early feedback, never a gate or a branch.
+   If a nightly is shared as a versioned build, use a unique prerelease
+   tag such as `v0.0.5-nightly.20261207.1`. Do not make nightly or RC the
+   default install channel.
+5. **Hand off a PR.** After full QA and fresh release-branch CI, open a PR
+   from `release/vX.Y.Z` to `main`. Check the proposed merge tree and
+   disclose remaining compatibility limits. The maintainer merges manually by default; an explicitly authorized
+   release operator may perform that one merge after every check passes.
+   No direct pushes, unattended auto-merge, force-pushes to `main`, or
+   bypasses of release checks.
+6. **Publish separately.** Only after owner authorization, verify the exact
+   merged source and final bundle, then create the final annotated tag on
+   `main` and publish the GitHub Release with changelog, Linux package,
+   SHA-256 sums, and upgrade/rollback notes. If the final artifact differs
+   from the RC (including a change to its compiled version), verify the final
+   artifact before publication. Never retag, replace released artifacts in
+   place, or deploy just because the PR was merged.
 
-Create and verify the next branch at the exact intended commit before deleting
-its predecessor. Delete only a branch already represented by that successor,
-and re-check its tip first; do not remove unique or concurrent work. Keep
-`main` plus the one active candidate branch in normal operation; a verified
-handoff may overlap briefly. No tag, artifact publication, visibility change,
-or production deployment is implied by promotion or PR creation.
+Package versions use [SemVer](https://semver.org/); `v` is a Git tag convention.
+Before 1.0, use patch versions for compatible fixes and a new minor for new
+features or deliberate compatibility changes; document any required migration.
+After 1.0, reserve a major bump for incompatible public interfaces. Only add
+a long-lived maintenance branch when there is an older version line that
+Lauren commits to supporting. Backport reviewed fixes deliberately to that
+line, not through a permanent staging branch.
 
 ## Required evidence before promotion
 
@@ -65,7 +93,11 @@ Use [SECURITY.md](../SECURITY.md) for reporting and incident triage.
 
 At the release stage, record `.release/evidence.json` from the
 [template](../.release/evidence.example.json). The candidate must be
-checked first. Only this file may differ between `payload_commit` and
+checked first. The manifest's `candidate_tag` must be an annotated,
+version-matched RC tag resolving exactly to `payload_commit`. The tag identifies
+the staging source; the packaged binary can retain the target version, with
+the RC identity recorded separately. Only the evidence file may differ between
+`payload_commit` and
 the release branch being tested. Evidence must be fresh (within seven
 days). Any source, dependency, or CI policy change requires a fresh
 payload and applicable reevaluation, including when the PR merge tree
@@ -91,4 +123,4 @@ If an organization rule disables Actions or alerts, stop the release
 until an authorized admin resolves it. Verify GitHub is enforcing a PR
 and the exact required job name before treating the policy as a
 server-enforced guarantee. An Actions workflow file alone is not branch
-protection. Only the owner is asked to perform the merge.
+protection. Report who merged the PR and its exact merge commit.
