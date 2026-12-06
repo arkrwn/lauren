@@ -2764,6 +2764,10 @@ function openStudio() {
     $("reference-filter").reset();
     referenceFilter = {query:"",kind:""};
     referencePage = 1;
+    skyPage = 0;
+    skyQuery = "";
+    skySearch.reset();
+    skyReset();
     studioTab = "current";
   }
   studioSelect(studioTab);
@@ -2879,57 +2883,244 @@ studioForm.onsubmit = event => {
   }
   void studioSave({action:"save",title:studioForm.elements.title.value.trim(),text,expected:studioDocument?.revision});
 };
-async function studioMap() {
-  const name = selected, epoch = ++studioBrainEpoch;
-  const map = $("studio-map"), status = $("studio-brain-status");
-  map.replaceChildren();
-  status.textContent = "Loading this profile…";
-  try {
-    const [memory, knowledge] = await Promise.all([
-      api("memory/automatic",{name}), api("knowledge",{name,document:{action:"list"}})
-    ]);
-    if (name !== selected || epoch !== studioBrainEpoch || studioTab !== "brain") return;
-    const root = document.createElement("strong");
-    root.className = "studio-map-root";
-    root.textContent = name;
-    const branches = document.createElement("div");
-    branches.className = "studio-map-branches";
-    const groups = [
-      ["Owner-stated facts", memory.records.filter(row => row.kind === "fact").map(row => row.text), "current", "fact"],
-      ["Assumptions", memory.records.filter(row => row.kind === "assumption").map(row => row.text), "current", "assumption"],
-      ["Managed documents", knowledge.files, "knowledge"]
-    ];
-    for (const [title, items, view, kind] of groups) {
-      const branch = document.createElement("section");
-      branch.className = "studio-map-branch";
-      const heading = document.createElement("h3");
-      heading.textContent = title + " · " + items.length;
-      branch.append(heading);
-      for (const text of items.slice(0,5)) {
-        branch.append(studioButton(text, () => {
-          if (view === "current") {
-            $("studio-memory-query").value = text;
-            $("studio-memory-kind").value = kind;
-          }
-          studioSelect(view);
-          if (view === "knowledge") void studioRead(text);
-        }));
-      }
-      if (items.length > 5) branch.append(studioButton("See all "+title.toLocaleLowerCase(), () => {
-        if (kind) {
-          $("studio-memory-query").value = "";
-          $("studio-memory-kind").value = kind;
-        }
-        studioSelect(view);
-      }));
-      branches.append(branch);
+const sky = $("universe-sky"), skyLayer = $("universe-layer"), skySearch = $("universe-search");
+const details = $("universe-details");
+const universeGroups = [
+  {kind:"facts", label:"Facts", x:200, y:161},
+  {kind:"assumptions", label:"Assumptions", x:200, y:435},
+  {kind:"knowledge", label:"Knowledge", x:559, y:303}
+];
+const universeStopWords = new Set(("about after again also another before could does from have here into " +
+  "just like more only other same should some than that their them then there these they this through " +
+  "under used very want what when where which while with work would your buat dalam dari dengan jadi " +
+  "kalau karena lagi lebih pada pakai punya rasa sama saya sudah supaya tanpa terus tidak untuk yang").split(" "));
+let skyPage = 0, skyQuery = "", skySelection = null;
+let skyView = {x:0, y:0, scale:1}, skyDrag = null;
+function svgNode(tag, attributes = {}) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for (const [key,value] of Object.entries(attributes)) el.setAttribute(key,String(value));
+  return el;
+}
+for (let i=0; i<100; i++) {
+  $("universe-stars").append(svgNode("circle", {
+    cx:(i*157.37 + 11)%760, cy:(i*71.77 + 19)%610, r:i%11===0?1.7:.75,
+    fill:"#ddd2ff",opacity:i%11===0?.65:.24
+  }));
+}
+function skyTransform() {
+  skyLayer.setAttribute("transform", "translate("+skyView.x+" "+skyView.y+") scale("+skyView.scale+")");
+}
+function skyZoom(factor, x=380, y=305) {
+  const next = Math.min(4,Math.max(.65,skyView.scale*factor));
+  const ratio = next/skyView.scale;
+  skyView = {x:x-(x-skyView.x)*ratio,y:y-(y-skyView.y)*ratio,scale:next};
+  skyTransform();
+}
+function skyReset() {
+  skyView = {x:0,y:0,scale:1};
+  skyTransform();
+}
+function skyPoint(event) {
+  const matrix = sky.getScreenCTM();
+  if (!matrix) return new DOMPoint(380,305);
+  return new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+}
+$("universe-zoom-in").onclick = () => skyZoom(1.25);
+$("universe-zoom-out").onclick = () => skyZoom(.8);
+$("universe-fit").onclick = skyReset;
+sky.addEventListener("wheel", event => {
+  // Plain wheel scroll still moves Settings. Pinch/modified wheel zooms here.
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  const point = skyPoint(event);
+  skyZoom(event.deltaY < 0 ? 1.12 : .89,point.x,point.y);
+},{passive:false});
+sky.onpointerdown = event => {
+  if (!event.isPrimary || event.button !== 0 || event.target.closest(".universe-node")) return;
+  skyDrag = {id:event.pointerId, point:skyPoint(event)};
+  sky.setPointerCapture(event.pointerId);
+  sky.classList.add("is-panning");
+};
+sky.onpointermove = event => {
+  if (skyDrag?.id !== event.pointerId) return;
+  const point = skyPoint(event);
+  skyView.x += point.x-skyDrag.point.x;
+  skyView.y += point.y-skyDrag.point.y;
+  skyDrag.point = point;
+  skyTransform();
+};
+for (const type of ["pointerup","pointercancel","lostpointercapture"]) {
+  sky.addEventListener(type,event => {
+    if (skyDrag?.id !== event.pointerId) return;
+    skyDrag = null;
+    sky.classList.remove("is-panning");
+  });
+}
+function universeWords(text) {
+  return new Set((text.toLocaleLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [])
+    .filter(w => /\p{L}/u.test(w) && !universeStopWords.has(w)).slice(0,80));
+}
+function universeSatellites(records, group) {
+  return records.map((item,i) => {
+    const middle = i < 8;
+    const n = Math.min(middle ? 8 : 16, middle ? records.length : records.length - 8);
+    const angle = ((middle ? i : i-8)*2*Math.PI/Math.max(n,4)) - Math.PI/2 + (middle ? .12 : .31);
+    const radius = middle ? 76 : 125;
+    return {...item, x:group.x+radius*Math.cos(angle), y:group.y+radius*Math.sin(angle)};
+  });
+}
+function universeDetail(node, graphNode, links) {
+  skySelection?.removeAttribute("data-selected");
+  skySelection = graphNode;
+  graphNode.setAttribute("data-selected","");
+  details.replaceChildren();
+  const heading = document.createElement("h3");
+  heading.textContent = node.label;
+  details.append(heading);
+  if (node.kind === "root" || node.hub) {
+    const intro = document.createElement("p");
+    intro.textContent = node.intro;
+    details.append(intro);
+    return;
+  }
+  const caption = document.createElement("p");
+  const body = document.createElement("p");
+  if (node.memory) {
+    caption.textContent = (node.kind === "facts" ? "Owner-stated fact" : "Assumption") +
+      " · "+node.memory.source+" · "+node.memory.reason;
+    body.textContent = node.memory.text;
+  } else {
+    caption.textContent = node.hit.source+":"+node.hit.start_line+"–"+node.hit.end_line;
+    body.textContent = node.hit.excerpt;
+  }
+  details.append(caption,body);
+  const related = links.filter(l => l.a===node || l.b===node);
+  if (related.length) {
+    const summary = document.createElement("p");
+    summary.textContent = "Shared words: "+Array.from(new Set(related.flatMap(l=>l.words))).join(", ")+".";
+    details.append(summary);
+    for (const edge of related) {
+      const peer = edge.a===node ? edge.b : edge.a;
+      details.append(studioButton("Inspect "+peer.label, () => peer.el.dispatchEvent(new MouseEvent("click"))));
     }
-    map.append(root, branches);
-    status.textContent = memory.records.length || knowledge.files.length ? "" : "No memory or managed documents in this profile yet.";
+  }
+  if (node.memory) details.append(studioButton("Manage this memory", () => {
+    $("studio-memory-query").value = node.memory.text;
+    $("studio-memory-kind").value = node.memory.kind;
+    studioSelect("current");
+  }));
+  else if (node.hit.source.startsWith("/portal/")) details.append(studioButton("Open managed document", () => {
+    studioSelect("knowledge");
+    void studioRead(node.hit.source.slice(8));
+  }));
+}
+function drawUniverse(profile, groups) {
+  const root = {kind:"root",label:profile,x:380,y:305,hub:true,
+    intro:"This profile's facts, assumptions and indexed knowledge share one map."};
+  const nodes = [root], lines = [], orbits = [], links = [];
+  for (const [group,records] of groups) {
+    const hub = {...group, hub:true, intro:records.length+" records shown in this cluster on this page."};
+    orbits.push(svgNode("circle",{cx:hub.x,cy:hub.y,r:95,class:"universe-orbit"}));
+    nodes.push(hub);
+    lines.push([root,hub]);
+    for (const node of universeSatellites(records,group)) {
+      nodes.push(node);
+      lines.push([hub,node]);
+    }
+  }
+  const relatedWords = new Map();
+  for (const node of nodes.filter(n => n.hit)) {
+    for (const word of universeWords(node.hit.source+" "+node.hit.excerpt)) {
+      if (!relatedWords.has(word)) relatedWords.set(word, []);
+      relatedWords.get(word).push(node);
+    }
+  }
+  for (const node of nodes.filter(n => n.memory)) {
+    const relevance = new Map();
+    for (const word of universeWords(node.memory.text)) {
+      const peers = relatedWords.get(word) ?? [];
+      // Ignore ubiquitous words within the visible knowledge page.
+      if (peers.length > 3) continue;
+      for (const peer of peers) {
+        if (!relevance.has(peer)) relevance.set(peer,[]);
+        relevance.get(peer).push(word);
+      }
+    }
+    for (const [peer,words] of [...relevance].sort((a,b)=>b[1].length-a[1].length).slice(0,2)) {
+      links.push({a:node,b:peer,words});
+    }
+  }
+  const line = (a,b,kind) => svgNode("line",{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:"universe-edge"+kind});
+  skyLayer.replaceChildren(...orbits,...lines.map(([a,b])=>line(a,b,"")),
+    ...links.map(({a,b})=>line(a,b," universe-edge-link")));
+  for (const node of nodes) {
+    const radius = node.kind === "root" ? 25 : node.hub ? 19 : 8;
+    const el = svgNode("g",{class:"universe-node star-"+node.kind+(node.hub?" universe-hub":""),
+      role:"button",tabindex:"0","aria-label":node.label,transform:"translate("+node.x+" "+node.y+")"});
+    const title = svgNode("title");
+    title.textContent = node.label;
+    const label = svgNode("text",{y:radius+23});
+    label.textContent = node.label.length > 30 ? node.label.slice(0,28)+"…" : node.label;
+    el.append(title,svgNode("circle",{r:radius+6,class:"universe-halo"}),svgNode("circle",{r:radius}),label);
+    el.onclick = () => universeDetail(node,el,links);
+    el.onkeydown = event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      universeDetail(node,el,links);
+    };
+    node.el = el;
+    skyLayer.append(el);
+  }
+  skySelection = null;
+  details.textContent = "Select a node to inspect it.";
+}
+async function studioMap() {
+  const name = selected, epoch = ++studioBrainEpoch, page = skyPage;
+  const kind = skySearch.elements.kind.value;
+  const status = $("studio-brain-status");
+  const prev = $("universe-prev"), next = $("universe-next");
+  prev.disabled = next.disabled = true;
+  skyLayer.replaceChildren();
+  details.textContent = "Select a node to inspect it.";
+  status.textContent = "Charting this profile…";
+  const current = () => name === selected && epoch === studioBrainEpoch && studioTab === "brain";
+  try {
+    const [memory,knowledge] = await Promise.all([
+      kind === "knowledge" ? {records:[]} : api("memory/automatic",{name}),
+      kind && kind !== "knowledge" ? {sources:[],more:false} :
+        api("knowledge",{name,query:skyQuery,document:{action:"graph",page}})
+    ]);
+    if (!current()) return;
+    const contains = text => text.toLocaleLowerCase().includes(skyQuery.toLocaleLowerCase());
+    const sizes = [];
+    const groups = universeGroups.filter(group=>!kind || kind===group.kind).map(group=>{
+      if (group.kind === "knowledge") return [group,knowledge.sources.map(hit => ({
+        hit, kind:group.kind, label:hit.source.startsWith("/portal/") ? hit.source.slice(8) : hit.source
+      }))];
+      const records = memory.records.filter(row=>row.kind===(group.kind==="facts"?"fact":"assumption") && contains(row.text));
+      sizes.push(records.length);
+      return [group,records.slice(page*12,page*12+12).map(row => ({memory:row,label:row.text,kind:group.kind}))];
+    });
+    const count = groups.reduce((n,[,records])=>n+records.length,0);
+    drawUniverse(name,groups);
+    prev.disabled = page===0;
+    next.disabled = !knowledge.more && !sizes.some(n=>n>(page+1)*12);
+    status.textContent = count ? count+" records on page "+(page+1)+"." :
+      (skyQuery ? "No matching nodes." : "No indexed or retained records on this page.");
   } catch (error) {
-    if (name === selected && epoch === studioBrainEpoch) status.textContent = error.message;
+    if (current()) status.textContent = error.message;
   }
 }
+skySearch.onsubmit = event => {
+  event.preventDefault();
+  skyQuery = skySearch.elements.query.value.trim();
+  skyPage = 0;
+  skyReset();
+  void studioMap();
+};
+skySearch.elements.kind.onchange = () => skySearch.requestSubmit();
+$("universe-prev").onclick = () => { skyPage = Math.max(0,skyPage-1); skyReset(); void studioMap(); };
+$("universe-next").onclick = () => { skyPage++; skyReset(); void studioMap(); };
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;
   $("reference-list").replaceChildren();

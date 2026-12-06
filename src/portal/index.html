@@ -444,12 +444,30 @@
         <p id="studio-doc-status" role="status"></p>
         <ul id="studio-doc-list" class="record-list"></ul>
       </div>
-      <div class="surface" data-studio-view="brain" id="studio-brain" hidden>
-        <h2>Brain Map</h2>
-        <p class="note">Branches group this profile’s records by type. They don’t imply a relationship between records.</p>
-        <p id="studio-brain-status" role="status"></p>
-        <div class="studio-map" id="studio-map"></div>
-      </div>
+      <section class="surface" data-studio-view="brain" id="studio-brain" aria-labelledby="universe-heading" hidden>
+        <h2 id="universe-heading">Brain Map</h2>
+        <form id="universe-search" class="studio-fields">
+          <label>Search Brain Map <input name="query" type="search" maxlength="120" placeholder="Memory, filename or content"></label>
+          <label>Show <select name="kind"><option value="">Everything</option><option value="facts">Facts</option><option value="assumptions">Assumptions</option><option value="knowledge">Knowledge</option></select></label>
+          <button type="submit">Find nodes</button>
+        </form>
+        <div class="universe-controls" aria-label="Map controls">
+          <button id="universe-zoom-out" type="button" aria-label="Zoom out">−</button>
+          <button id="universe-zoom-in" type="button" aria-label="Zoom in">+</button>
+          <button id="universe-fit" type="button">Reset view</button>
+          <button id="universe-prev" type="button" aria-label="Previous graph page">‹</button>
+          <button id="universe-next" type="button" aria-label="Next graph page">›</button>
+        </div>
+        <p id="studio-brain-status" class="note" role="status"></p>
+        <div id="studio-map">
+          <svg id="universe-sky" viewBox="0 0 760 610" role="group" aria-label="Interactive memory and knowledge graph">
+            <g id="universe-stars" aria-hidden="true"></g>
+            <g id="universe-layer"></g>
+          </svg>
+        </div>
+        <p class="universe-legend note">Drag to explore. Solid lines group nodes; dotted lines mark shared words, not verified relationships.</p>
+        <div id="universe-details" class="universe-details" aria-live="polite"><p>Select a node to inspect it.</p></div>
+      </section>
       <div data-studio-view="references" id="studio-references" hidden>
       <div class="section-intro"><h2>Profile library</h2></div>
       <p class="note" data-setting-help>Enable references in Chat to send matching excerpts from this profile.</p>
