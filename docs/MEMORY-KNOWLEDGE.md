@@ -29,7 +29,11 @@ changing unrelated preferences or promoting assumptions. The index keeps up to
 after 14 days; expired entries are not recalled and are pruned on subsequent
 retention. Recall uses local token overlap, not a second inference call.
 
-Review, forget, or clear records from the same screen. Switching learning off
+Open **Why remembered?** to see the source type, last observation, retention
+reason and expiration. **Correct** replaces only the selected owner statement,
+preserves whether it is a fact or an assumption, and refuses a stale edit.
+Correction does not call a model. Forget or clear records from the same screen.
+Switching learning off
 stops both retention and recall but retains existing rows until cleared or
 expired. In-flight earlier turns cannot write again after a toggle or deletion.
 Do not store secrets or high-sensitivity material: filters are not a guarantee,

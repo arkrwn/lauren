@@ -207,6 +207,13 @@
                     <label class="flag"><input name="context" type="checkbox"> Include matching manual local references in this turn</label>
                     <label class="flag"><input name="knowledge" type="checkbox"> Search indexed knowledge for this turn</label>
                     <label class="flag" title="Checks explicit JSON or numbered-list requests. No extra model call."><input name="reviewFormat" type="checkbox"> Check next reply format</label>
+                    <div id="server-chat-actions" hidden>
+                      <div class="button-row">
+                        <button type="button" id="server-chat-save">Sync this chat</button>
+                        <button type="button" id="server-chat-open">Open synced chat</button>
+                      </div>
+                      <p id="server-chat-option-status" role="status"></p>
+                    </div>
                     <div class="button-row"><button type="button" id="chat-lock" hidden>Clear tab unlock</button><button type="button" id="chat-help">Commands</button></div>
                     <details id="chat-command-list" class="surface" hidden><summary>Local commands</summary>
                       <p class="note"><code>/help</code> Show commands · <code>/model</code> Show the selected route · <code>/new</code> Start a fresh conversation · <code>/usage</code> Show reported token counts in this tab · <code>/activity</code> Open Tasks.</p>
@@ -219,6 +226,15 @@
                 </div>
               </div>
             </form>
+            <div id="server-chat-picker" class="surface" aria-label="Synced chats" hidden>
+              <div class="button-row">
+                <strong>Synced chats</strong>
+                <button type="button" id="server-chat-close">Close</button>
+              </div>
+              <ul id="server-chat-list"></ul>
+              <p id="server-chat-picker-status" role="status"></p>
+            </div>
+            <p id="server-chat-feedback" role="status"></p>
             <p id="chat-status" role="status"></p>
             </div>
           </div>
@@ -608,6 +624,21 @@
         <label>Instructions <textarea name="instructions" required rows="4" maxlength="4096"></textarea></label>
         <button class="primary">Save skill</button>
       </form>
+      <details id="skill-learning">
+        <summary>Learn a repeatable workflow</summary>
+        <p class="note">Record distinct runs you verified. Lauren proposes common steps but never enables them.</p>
+        <form id="skill-learning-form">
+          <label>Workflow ID <input name="workflow" maxlength="48" placeholder="weekly-report" required></label>
+          <label>Run ID <input name="run" maxlength="96" placeholder="2026-12-06" required></label>
+          <label>Run outcome <select name="outcome"><option value="success">Successful run</option><option value="counterexample">Counterexample</option></select></label>
+          <label>Run steps, one per line <textarea name="steps" rows="3" maxlength="1300"></textarea></label>
+          <div class="button-row"><button>Record run</button><button type="button" id="skill-learning-load">Load evidence</button></div>
+        </form>
+        <p id="skill-learning-status" role="status"></p>
+        <ol id="skill-learning-proposal"></ol>
+        <ul id="skill-learning-evidence" class="record-list"></ul>
+        <button type="button" id="skill-learning-review" hidden>Mark proposal reviewed</button>
+      </details>
     </section>
     <section data-view="advanced" class="surface separate-panel" hidden>
       <div class="section-intro"><h2>System One</h2><p>Optional pre-model review. Enabling this sends prompts to the decision endpoint.</p></div>
@@ -654,7 +685,7 @@
     </section>
     <section data-view="data-control" class="data-control" hidden aria-label="Data Control">
       <div class="surface">
-        <div class="info-heading"><h2>Chat history</h2><button type="button" class="info-tip icon-button" aria-label="About chat history" data-tip="Chat and unsent drafts survive reload in this tab by default. They do not sync to other devices.">ⓘ</button></div>
+        <div class="info-heading"><h2>Chat history</h2><button type="button" class="info-tip icon-button" aria-label="About chat history" data-tip="Drafts stay local. With owner sign-in, Chat options can save completed messages on the server.">ⓘ</button></div>
         <label class="flag"><input id="chat-private-history" type="checkbox"> Temporary mode for this profile</label>
         <p id="chat-data-status" role="status"></p>
       </div>

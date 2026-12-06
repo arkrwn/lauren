@@ -2,6 +2,7 @@ mod access;
 mod account_auth;
 mod automatic_memory;
 mod chat;
+mod chat_sync;
 pub(crate) mod gateway;
 mod jobs;
 mod knowledge;
@@ -14,6 +15,7 @@ mod provider_access;
 mod reply_review;
 mod schedule_store;
 mod settings;
+mod skill_learning;
 mod telegram_connect;
 mod tls;
 mod usage;
@@ -626,6 +628,8 @@ impl App {
                 req.into_body(),
                 if voice_upload {
                     3_000_000
+                } else if route == "/api/chat/sync" && self.accounts.is_some() {
+                    chat_sync::REQUEST_LIMIT
                 } else if passkey_route {
                     65536
                 } else if account_route {
@@ -678,6 +682,41 @@ impl App {
                 Err(error_value) => error(StatusCode::BAD_REQUEST, &error_value.to_string()),
             };
         }
+        if route == "/api/chat/sync" {
+            if self.accounts.is_none() {
+                return error(
+                    StatusCode::NOT_FOUND,
+                    "Owner accounts are required for server chat storage.",
+                );
+            }
+            let path = self.path.clone();
+            return match tokio::task::spawn_blocking(move || chat_sync::dispatch(&path, body)).await
+            {
+                Ok(Ok(result)) => data(StatusCode::OK, result),
+                Ok(Err(failure)) => {
+                    use chat_sync::Rejected;
+                    match failure.downcast_ref::<Rejected>() {
+                        Some(rejected) => {
+                            let (code, detail) = match rejected {
+                                Rejected::Missing => (StatusCode::NOT_FOUND, "chat_sync_missing"),
+                                Rejected::Conflict => (StatusCode::CONFLICT, "chat_sync_conflict"),
+                                Rejected::Full => (StatusCode::CONFLICT, "chat_sync_full"),
+                                Rejected::Invalid => (StatusCode::BAD_REQUEST, "chat_sync_invalid"),
+                            };
+                            data(code, json!({"error":rejected.to_string(),"code":detail}))
+                        }
+                        None => error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Server chat storage is unavailable.",
+                        ),
+                    }
+                }
+                Err(_) => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Server chat storage is unavailable.",
+                ),
+            };
+        }
         if route == "/api/chat/whatsapp-activity" {
             let Some(name) = body["name"].as_str().map(str::to_owned) else {
                 return error(StatusCode::BAD_REQUEST, "Choose a profile.");
@@ -692,6 +731,22 @@ impl App {
                 _ => error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "WhatsApp activity unavailable.",
+                ),
+            };
+        }
+        if route == "/api/skills/learning" {
+            let path = self.path.clone();
+            return match tokio::task::spawn_blocking(move || skill_learning::dispatch(&path, body))
+                .await
+            {
+                Ok(Ok(result)) => data(StatusCode::OK, result),
+                Ok(Err(e)) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Ok(Err(e)) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+                Err(_) => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Skill learning unavailable.",
                 ),
             };
         }

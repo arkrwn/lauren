@@ -14,6 +14,20 @@ use std::{
 use super::{knowledge_models as local_model, private_sql};
 use rusqlite::OptionalExtension;
 const NAMESPACE: &str = "knowledge-v1";
+// New rebuilds use explicit negative rowids sorted by provenance. Legacy
+// rebuilds use auto-assigned positive rowids; their order is not guaranteed
+// to match provenance. The data itself marks the layout, so switching back
+// to an older binary and rebuilding cannot leave a stale schema flag.
+const FIRST_SORTED_ROWID: i64 = -(MAX_CHUNKS as i64);
+const LEGACY_LEXICAL_SQL: &str = "SELECT source,start_line,end_line,excerpt
+    FROM chunks WHERE chunks MATCH ?1
+    ORDER BY bm25(chunks), source, start_line, rowid LIMIT 4";
+const FAST_LEXICAL_SQL: &str = "WITH top AS MATERIALIZED (
+    SELECT rowid AS chunk_id, bm25(chunks) AS score FROM chunks
+    WHERE chunks MATCH ?1 ORDER BY score, chunk_id LIMIT 4
+) SELECT c.source,c.start_line,c.end_line,c.excerpt
+  FROM top CROSS JOIN chunks AS c WHERE c.rowid=top.chunk_id
+  ORDER BY top.score,top.chunk_id";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FILE: usize = 256 * 1024;
 const MAX_CHUNKS: usize = 40_000;
@@ -202,7 +216,18 @@ fn scan(config: &Path, profile: &str) -> Result<Corpus> {
         }
     }
     walk(&directory, "", 5, &mut corpus)?;
+    sort_for_lexical(&mut corpus.chunks);
     Ok(corpus)
+}
+
+// Rust string order and SQLite BINARY order both compare UTF-8 bytes.
+// Stable sorting retains the original order of chunks split over one line.
+fn sort_for_lexical(chunks: &mut [Hit]) {
+    chunks.sort_by(|a, b| {
+        a.source
+            .cmp(&b.source)
+            .then(a.start_line.cmp(&b.start_line))
+    });
 }
 
 fn initialize(db: &Connection) -> Result<()> {
@@ -227,10 +252,27 @@ fn lexical(db: &Connection, query: &str) -> Result<Vec<Hit>> {
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let mut stmt = db.prepare(
-        "SELECT source,start_line,end_line,excerpt FROM chunks WHERE chunks MATCH ?1
-         ORDER BY bm25(chunks), source, start_line LIMIT 4",
+    // Keep layout detection and retrieval in one snapshot; a rebuild can
+    // replace all chunks between queries on another database connection.
+    let snapshot = db.unchecked_transaction()?;
+    let sorted: bool = snapshot.query_row(
+        "SELECT EXISTS(SELECT rowid FROM chunks WHERE rowid<0)
+            AND NOT EXISTS(SELECT rowid FROM chunks WHERE rowid>=0)",
+        [],
+        |row| row.get(0),
     )?;
+    let sql = if sorted {
+        FAST_LEXICAL_SQL
+    } else {
+        LEGACY_LEXICAL_SQL
+    };
+    let hits = lexical_matches(&snapshot, &q, sql)?;
+    snapshot.commit()?;
+    Ok(hits)
+}
+
+fn lexical_matches(db: &Connection, q: &str, sql: &str) -> Result<Vec<Hit>> {
+    let mut stmt = db.prepare(sql)?;
     Ok(stmt
         .query_map([q], |row| {
             Ok(Hit {
@@ -455,10 +497,12 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
         tx.execute("DELETE FROM chunks", [])?;
         {
             let mut insert_chunk = tx.prepare(
-                "INSERT INTO chunks(excerpt,source,start_line,end_line) VALUES(?1,?2,?3,?4)",
+                "INSERT INTO chunks(rowid,excerpt,source,start_line,end_line) VALUES(?1,?2,?3,?4,?5)",
             )?;
             for (index, chunk) in corpus.chunks.iter().enumerate() {
+                let rowid = FIRST_SORTED_ROWID + index as i64;
                 insert_chunk.execute(params![
+                    rowid,
                     chunk.excerpt,
                     chunk.source,
                     chunk.start_line,
@@ -471,7 +515,7 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
                         .collect::<Vec<_>>();
                     tx.execute(
                         "INSERT INTO vectors VALUES(?1,?2,?3)",
-                        params![tx.last_insert_rowid(), model_id, bytes],
+                        params![rowid, model_id, bytes],
                     )?;
                 }
             }
@@ -511,4 +555,154 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
         json!({"documents":documents,"chunks":chunks,"last_indexed_at":indexed_at,"hits":found.hits,
         "models":options,"semantic_hits":found.semantic_hits,"reranked":found.reranked}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_hit(source: &str, start_line: i64, excerpt: &str) -> Hit {
+        Hit {
+            source: source.into(),
+            start_line,
+            end_line: start_line + 1,
+            excerpt: excerpt.into(),
+        }
+    }
+
+    fn rows(db: &mut Connection, hits: &[Hit], sorted: bool) -> Result<()> {
+        let tx = db.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO chunks(rowid,source,start_line,end_line,excerpt) VALUES(?1,?2,?3,?4,?5)",
+            )?;
+            for (idx, h) in hits.iter().enumerate() {
+                let rowid = sorted.then_some(FIRST_SORTED_ROWID + idx as i64);
+                stmt.execute(params![
+                    rowid,
+                    h.source,
+                    h.start_line,
+                    h.end_line,
+                    h.excerpt
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn ranked_search_matches_legacy_ties_and_keeps_provenance() -> Result<()> {
+        let mut hits = vec![
+            make_hit("z.md", 1, "test sorted route alpha"),
+            make_hit("doc/a.md", 5, "test sorted route beta"),
+            make_hit("doc/a.md", 3, "test sorted route delta"),
+            make_hit("doc-.md", 2, "test sorted route gamma"),
+            make_hit("doc/a.md", 3, "test sorted route theta"),
+            make_hit("doc/a.md", 3, "test sorted route sigma"),
+            make_hit("ä.md", 1, "test sorted route eta"),
+        ];
+        let mut original = Connection::open_in_memory()?;
+        initialize(&original)?;
+        rows(&mut original, &hits, false)?;
+        sort_for_lexical(&mut hits);
+        let mut new = Connection::open_in_memory()?;
+        initialize(&new)?;
+        rows(&mut new, &hits, true)?;
+        for q in ["test", "alpha theta", "delta", "missing", "what"] {
+            assert_eq!(lexical(&original, q)?, lexical(&new, q)?, "{q}");
+        }
+        let found = lexical(&new, "test")?;
+        assert_eq!(found[0].source, "doc-.md");
+        assert_eq!(found[1].start_line, 3);
+        assert_eq!(found[1].end_line, 4);
+        assert!(found[1].excerpt.ends_with("delta"));
+        assert!(found[2].excerpt.ends_with("theta"));
+
+        // An older binary can rebuild the same DB in arbitrary traversal
+        // order using its positive auto-rowids. No stale migration flag.
+        new.execute("DELETE FROM chunks", [])?;
+        hits.reverse();
+        rows(&mut new, &hits, false)?;
+        let actual = lexical(&new, "test")?;
+        assert_eq!(actual, lexical_matches(&new, "test", LEGACY_LEXICAL_SQL)?);
+        assert_eq!(actual[0].source, "doc-.md");
+        assert!(actual[1].excerpt.ends_with("sigma"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "performance benchmark: run optimized, single-threaded"]
+    fn benchmark_lexical_40000_chunks() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+        let dir = tempfile::tempdir()?;
+        let mut db = Connection::open(dir.path().join("knowledge.sqlite3"))?;
+        initialize(&db)?;
+        let common = (0..100)
+            .map(|i| format!("note{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let hits = (0..40_000)
+            .map(|i| {
+                make_hit(
+                    &format!("notes/{:06}.md", i / 5),
+                    i % 5 + 1,
+                    &format!("common quarter{} entry{i:06} {common}", i % 4),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows(&mut db, &hits, true)?;
+        for (class, queries) in [
+            (
+                "broad",
+                vec![
+                    "common".to_string(),
+                    "quarter1 quarter2".to_string(),
+                    "note10 quarter0".to_string(),
+                ],
+            ),
+            (
+                "selective",
+                (0..100).map(|i| format!("entry{:06}", i * 397)).collect(),
+            ),
+            ("miss", vec!["notincorpus".to_string()]),
+        ] {
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for i in 0..120 {
+                let q = &queries[i % queries.len()];
+                let terms = crate::local_context::terms(q)
+                    .map(|word| format!("\"{word}\""))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                // Alternate order to reduce page-cache bias between layouts.
+                let measure = |fast: bool, times: &mut Vec<f64>| -> Result<Vec<Hit>> {
+                    let start = Instant::now();
+                    let hits = if fast {
+                        lexical(&db, black_box(q))?
+                    } else {
+                        lexical_matches(&db, black_box(&terms), LEGACY_LEXICAL_SQL)?
+                    };
+                    if i >= 20 {
+                        times.push(start.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    Ok(hits)
+                };
+                let (old, new) = if i % 2 == 0 {
+                    (measure(false, &mut before)?, measure(true, &mut after)?)
+                } else {
+                    let new = measure(true, &mut after)?;
+                    (measure(false, &mut before)?, new)
+                };
+                assert_eq!(old, new, "{q}");
+            }
+            before.sort_by(f64::total_cmp);
+            after.sort_by(f64::total_cmp);
+            println!(
+                "{class}: 40,000 chunks / 8,000 synthetic documents, 100 warm queries, p50/p95 ms: legacy {:.3}/{:.3}; candidate {:.3}/{:.3}",
+                before[49], before[94], after[49], after[94]
+            );
+        }
+        Ok(())
+    }
 }
