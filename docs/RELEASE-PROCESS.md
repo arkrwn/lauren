@@ -73,8 +73,9 @@ differs because `main` moved.
 
 GitHub Actions runs **Production release gate** for release branches and
 PRs to `main`. The job verifies manifest identity and format, fresh
-RustSec and secret audits, Rust linting and tests, Chromium flows, the
-private HTTPS socket, and Linux build/install checks. It never publishes,
+RustSec and secret audits, Rust linting and tests, Chromium owner and invited
+member flows (including TOTP, a virtual passkey, group revocation and restart),
+the private HTTPS socket, and Linux build/install checks. It never publishes,
 deploys, or merges. A machine can verify manifest shape, digests and
 its own tests; it cannot verify a human sign-off or production URL
 assertion just because someone wrote "pass". The owner reviews the

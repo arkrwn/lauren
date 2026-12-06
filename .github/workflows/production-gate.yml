@@ -102,6 +102,8 @@ jobs:
           set -euo pipefail
           binary="$PWD/target/release/lauren"
           node tests/portal_browser.cjs "$binary"
+          node tests/portal_account_security_browser.cjs "$binary"
+          node tests/portal_team_browser.cjs "$binary"
           node tests/portal_audit_browser.cjs "$binary"
           node tests/portal_onboarding_browser.cjs "$binary"
           node tests/portal_member_history_browser.cjs "$binary"
