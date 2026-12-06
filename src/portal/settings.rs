@@ -403,6 +403,9 @@ pub(super) fn preset_provider(name: &str) -> Result<Provider> {
         ),
         "deepseek" => (Protocol::OpenaiCompatible, "https://api.deepseek.com/v1"),
         "groq" => (Protocol::OpenaiCompatible, "https://api.groq.com/openai/v1"),
+        lauren::config::MINIMAX_PLAN_PROVIDER => {
+            (Protocol::OpenaiCompatible, lauren::config::MINIMAX_PLAN_URL)
+        }
         "ollama" => (Protocol::OpenaiCompatible, "http://127.0.0.1:11434/v1"),
         _ => bail!("Add a custom endpoint in Model settings first."),
     };
@@ -452,6 +455,9 @@ fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
         }
         let profile = cfg.profiles.get_mut(n).context("Unknown profile.")?;
         let changed = profile.provider != p;
+        if !secret.is_empty() || changed {
+            lauren::config::validate_minimax_plan_key(p, &cfg.providers[p], Some(&secret))?;
+        }
         if secret.is_empty()
             && !changed
             && cfg.vault.is_none()

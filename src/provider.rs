@@ -174,6 +174,7 @@ async fn answer_with_key(
     prompt: &str,
     key: Option<&str>,
 ) -> Result<String> {
+    crate::config::validate_minimax_plan_key(&profile.provider, provider, key)?;
     let (url, body) = request_parts(provider, profile, history, prompt)?;
     let res = authorize(client.post(url).json(&body), provider.protocol, key)
         .send()
@@ -296,6 +297,7 @@ async fn stream_answer_once(
 ) -> Result<crate::stream::Usage> {
     use crate::stream::{Decoder, Frame};
     use futures_util::StreamExt;
+    crate::config::validate_minimax_plan_key(&profile.provider, provider, authorization.key)?;
     let (url, mut body) = request_parts(provider, profile, history, prompt)?;
     add_portal_image(&mut body, provider.protocol, prompt, authorization.image);
     body["stream"] = json!(true);
@@ -507,6 +509,11 @@ impl ModelTurn<'_> {
             .map(resolve)
             .transpose()?
             .map(zeroize::Zeroizing::new);
+        crate::config::validate_minimax_plan_key(
+            &self.profile.provider,
+            provider,
+            key.as_deref().map(String::as_str),
+        )?;
         let (url, mut body) = request_parts(provider, self.profile, self.history, self.prompt)?;
         add_portal_image(&mut body, provider.protocol, self.prompt, image);
         let response = authorize(
@@ -560,7 +567,9 @@ impl ModelTurn<'_> {
                 .context("unknown primary provider")?,
             self.profile.clone(),
         )];
-        if let Some(settings) = &self.profile.fallback {
+        if self.profile.provider != crate::config::MINIMAX_PLAN_PROVIDER
+            && let Some(settings) = &self.profile.fallback
+        {
             for entry in settings.models.iter().filter(|entry| entry.enabled).take(5) {
                 let mut profile = self.profile.clone();
                 profile.provider.clone_from(&entry.provider);
@@ -735,6 +744,60 @@ impl ModelTurn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subscription_requires_its_own_key_and_never_falls_back() -> Result<()> {
+        use crate::config::{MINIMAX_PLAN_PROVIDER, MINIMAX_PLAN_URL, validate_minimax_plan_key};
+        let provider = Provider {
+            protocol: Protocol::OpenaiCompatible,
+            base_url: MINIMAX_PLAN_URL.into(),
+        };
+        for key in [
+            None,
+            Some("sk-api-fixture"),
+            Some("sk-cp-"),
+            Some("sk-cp-with whitespace"),
+        ] {
+            assert!(validate_minimax_plan_key(MINIMAX_PLAN_PROVIDER, &provider, key).is_err());
+        }
+        let key = Some("sk-cp-fixture");
+        validate_minimax_plan_key(MINIMAX_PLAN_PROVIDER, &provider, key)?;
+        let other = Provider {
+            protocol: Protocol::OpenaiCompatible,
+            base_url: "https://api.minimax.io.example/v1".into(),
+        };
+        assert!(validate_minimax_plan_key(MINIMAX_PLAN_PROVIDER, &other, key).is_err());
+        let profile: Profile = toml::from_str(
+            r#"provider = "minimax-plan"
+model = "MiniMax-M3.1-Flash"
+soul = "Test."
+[fallback]
+mode = "stop"
+[[fallback.models]]
+provider = "paid"
+model = "other-model"
+enabled = true
+"#,
+        )?;
+        assert_eq!(profile.fallback.as_ref().unwrap().models.len(), 1);
+        let providers = BTreeMap::from([
+            (MINIMAX_PLAN_PROVIDER.into(), provider),
+            ("paid".into(), other),
+        ]);
+        let client = Client::builder().build()?;
+        let turn = ModelTurn {
+            client: &client,
+            providers: &providers,
+            profile: &profile,
+            profile_name: "test",
+            history: &Vec::new(),
+            prompt: "fixture",
+        };
+        let routes = turn.routes()?;
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].1.provider, MINIMAX_PLAN_PROVIDER);
+        Ok(())
+    }
+
     #[test]
     fn vision_payload_changes_only_the_last_user_message() {
         for protocol in [Protocol::OpenaiCompatible, Protocol::AnthropicCompatible] {

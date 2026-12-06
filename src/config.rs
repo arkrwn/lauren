@@ -58,6 +58,30 @@ impl Config {
         Ok(())
     }
 }
+pub const MINIMAX_PLAN_PROVIDER: &str = "minimax-plan";
+pub const MINIMAX_PLAN_URL: &str = "https://api.minimax.io/v1";
+
+pub fn minimax_plan_endpoint(provider: &Provider) -> bool {
+    provider.protocol == Protocol::OpenaiCompatible
+        && provider.base_url.trim_end_matches('/') == MINIMAX_PLAN_URL
+}
+
+pub fn validate_minimax_plan_key(name: &str, provider: &Provider, key: Option<&str>) -> Result<()> {
+    if name == MINIMAX_PLAN_PROVIDER {
+        ensure!(
+            minimax_plan_endpoint(provider),
+            "MiniMax subscription requires its official endpoint."
+        );
+        ensure!(
+            key.is_some_and(|s| s
+                .strip_prefix("sk-cp-")
+                .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()))),
+            "Enter a MiniMax subscription key, not a pay-as-you-go API key."
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
@@ -557,8 +581,14 @@ impl Config {
             !self.profiles.is_empty(),
             "at least one profile is required"
         );
-        for p in self.providers.values() {
+        for (name, p) in &self.providers {
             endpoint(&p.base_url)?;
+            if name == MINIMAX_PLAN_PROVIDER {
+                ensure!(
+                    minimax_plan_endpoint(p),
+                    "MiniMax subscription requires its official endpoint."
+                );
+            }
         }
         let mut accounts = HashSet::new();
         let mut handsets = HashSet::new();
