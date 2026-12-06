@@ -526,6 +526,11 @@ impl App {
                     "application/javascript; charset=utf-8",
                     include_str!("chat-markdown.js"),
                 ),
+                "/chat-workspace.js" => respond(
+                    StatusCode::OK,
+                    "application/javascript; charset=utf-8",
+                    include_str!("chat-workspace.js"),
+                ),
                 "/chat-archive.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -630,6 +635,8 @@ impl App {
                     3_000_000
                 } else if route == "/api/chat/sync" && self.accounts.is_some() {
                     chat_sync::REQUEST_LIMIT
+                } else if matches!(route.as_str(), "/api/chat" | "/api/chat/stream") {
+                    chat::CHAT_REQUEST_LIMIT
                 } else if route == "/api/knowledge" {
                     550_000
                 } else if passkey_route {

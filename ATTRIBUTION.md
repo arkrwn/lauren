@@ -108,3 +108,13 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Astryx
+
+The portal chat composer, transcript, and artifact layout adapt the
+[AI Chat Conversation template](https://github.com/meta/astryx/blob/74e274b4a394c3e71eb54a1921f358dc1c488183/packages/cli/assets/templates/pages/ai-chat/page.tsx)
+from Astryx, Copyright (c) Meta Platforms, Inc. and affiliates. Its
+[MIT license](LICENSES/Astryx-MIT.txt) is retained. The adaptation uses the
+portal's existing HTML, CSS, and browser JavaScript rather than installing
+the Astryx React runtime. Lauren supplies its own model operations, state,
+and theme.

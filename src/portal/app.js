@@ -230,6 +230,7 @@ function stopPreview() {
 }
 function showPanel(view) {
   if (view !== "chat") stopInspectorWhatsApp();
+  if (view !== "chat") window.laurenChatWorkspace?.close();
   const settingsGroup = settingsGroups[view];
   const previousWorkspace = workspacePanel;
   const previousPanel = panel;
@@ -1751,12 +1752,16 @@ function renderChat() {
   fitChatComposer();
   lines.replaceChildren();
   $("chat-empty").hidden = Boolean(thread.turns.length || thread.pending);
-  for (const [index,[prompt,reply]] of thread.turns.entries()) {
+  const presentation = window.laurenChatWorkspace;
+  for (const [index,pair] of thread.turns.entries()) {
+    const [prompt,reply] = pair;
     const row = appendRecord(lines,"You",prompt);
+    presentation?.attachToRow(row,presentation.sent(pair));
     if (!thread.pending) addEditAction(row,selected,thread,index);
-    appendRecord(lines,"Lauren",reply,true,true);
+    const answer = appendRecord(lines,"Lauren",reply,true,true);
+    presentation?.reply(answer,reply,pair);
   }
-  if (thread.pendingPrompt) appendRecord(lines,"You",thread.pendingPrompt);
+  if (thread.pendingPrompt) presentation?.attachToRow(appendRecord(lines,"You",thread.pendingPrompt),thread.pendingFiles);
   if (thread.partial) {
     const row = appendRecord(lines,"Lauren",thread.partial);
     row.dataset.partial = "true";
@@ -1765,6 +1770,7 @@ function renderChat() {
   transcript.scrollTop = transcript.scrollHeight;
   $("chat-status").textContent = thread.error || (thread.pending ? "Waiting for " + selected + "…" : thread.reviewNote || "");
   button.disabled = thread.pending || !!thread.syncPending;
+  presentation?.render(thread);
   $("chat-lock").disabled = session.threads.some(chat => chat.pending);
   refreshChatUnlock();
   $("chat-delete").disabled = thread.pending;
@@ -2152,7 +2158,8 @@ chatPrompt.onkeydown = event => {
 $("chat-form").onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget, name = selected, thread = currentThread(name);
-  if (thread.pending || thread.syncPending) return;
+  const presentation = window.laurenChatWorkspace;
+  if (thread.pending || thread.syncPending || presentation?.busy(thread)) return;
   window.laurenVoice?.stop();
 
   // Chat uses the saved revision and never submits draft settings.
@@ -2180,6 +2187,8 @@ $("chat-form").onsubmit = async event => {
   const body = {name,revision,prompt,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked,passphrase};
+  const attachments = presentation?.begin(thread) ?? [];
+  if (attachments.length) body.attachments = attachments.map(item=>item.payload);
   if (form.elements.reviewFormat.checked) {
     body.review_format = true;
     form.elements.reviewFormat.checked = false;
@@ -2190,6 +2199,7 @@ $("chat-form").onsubmit = async event => {
   thread.pending = true;
   thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
+  thread.pendingFiles = attachments;
   saveHistory(name);
   thread.error = "";
   delete thread.reviewNote;
@@ -2201,6 +2211,7 @@ $("chat-form").onsubmit = async event => {
     const reply = await streamChat(body,value => {
       thread.partial = value;
       if (name !== selected || currentThread(name) !== thread) return;
+      presentation?.stage(thread);
       const line = $("chat-lines").querySelector("[data-partial] p");
       if (line) {
         const viewport = $("chat-transcript");
@@ -2214,7 +2225,9 @@ $("chat-form").onsubmit = async event => {
         thread.reviewNote = "Format check: " + review.note;
       }
     });
-    thread.turns = [...thread.turns,[prompt,reply]].slice(-40);
+    const pair = [prompt,reply];
+    presentation?.success(thread,pair,attachments);
+    thread.turns = [...thread.turns,pair].slice(-40);
     thread.count++;
     if (chats.has(name)) saveHistory(name);
     const state = chats.get(name);
@@ -2240,6 +2253,7 @@ $("chat-form").onsubmit = async event => {
     thread.pending = false;
     delete thread.abort;
     delete thread.pendingPrompt;
+    delete thread.pendingFiles;
     delete thread.partial;
     saveHistory(name);
     if (name === selected && currentThread(name) === thread) {
@@ -2248,6 +2262,7 @@ $("chat-form").onsubmit = async event => {
   }
 };
 function chatView(showActivity) {
+  if (showActivity) window.laurenChatWorkspace?.close();
   $("conversation-panel").hidden = showActivity;
   $("activity-panel").hidden = !showActivity;
   $("conversation-tab").setAttribute("aria-pressed",String(!showActivity));
@@ -3309,6 +3324,7 @@ gatewayUnlock.addEventListener("cancel",event => {
 const ownerForm = $("owner-form");
 let registrationOpen = false, registeringOwner = false, ownerTotpAvailable = false, ownerPasskeyAvailable = false;
 function clearBrowserSession() {
+  window.laurenChatWorkspace?.clear();
   browserSessionClosing = true;
   document.body.dataset.accountReady = "false";
   clearAccountSecrets();
@@ -3587,6 +3603,7 @@ const inspectorChannels = {telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"
 const inspectorTaskStates = {running:"Running",scheduled:"Scheduled",complete:"Complete",failed:"Failed",stopped:"Stopped",canceled:"Canceled",cancelled:"Cancelled"};
 function setBotInspector(open, focus = false) {
   if (open) {
+    window.laurenChatWorkspace?.close();
     $("chat-options").open = false;
     if (!wideChat.matches) setChatSidebar(false);
   }
@@ -3608,6 +3625,10 @@ defaultBotInspector.addEventListener("change", event => {
   setBotInspector(event.matches, !event.matches && botInspector.contains(document.activeElement));
 });
 botInspectorToggle.onclick = () => setBotInspector(botInspector.hidden,true);
+document.addEventListener("lauren:preview", () => {
+  if (!botInspector.hidden) setBotInspector(false);
+  if (!wideChat.matches && !$("chat-sidebar").hidden) setChatSidebar(false);
+});
 $("bot-inspector-close").onclick = () => setBotInspector(false,true);
 botInspector.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
