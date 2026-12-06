@@ -300,10 +300,7 @@ function showPanel(view) {
   $("model-setup").hidden = view !== "model";
   renderPairing();
   if (view === "memory" && selected) {
-    refreshReferences();
-    $("indexed-knowledge").reset();
-    updateIndexedKnowledge();
-    updateAutomaticMemory();
+    openStudio();
   }
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
@@ -2567,6 +2564,7 @@ async function updateAutomaticMemory(change = {}) {
   const label = $("automatic-memory-status");
   const renderable = () => name === selected && epoch === automaticEpoch;
   toggle.disabled = clear.disabled = true;
+  $("studio-memory-form").querySelector("button").disabled = true;
   list.replaceChildren();
   label.textContent = "Loading automatic memory…";
   try {
@@ -2575,8 +2573,37 @@ async function updateAutomaticMemory(change = {}) {
     toggle.checked = result.enabled;
     toggle.disabled = false;
     clear.disabled = !result.records.length;
-    label.textContent = result.records.length ? result.records.length + " retained statements." : "No retained statements.";
-    for (const row of result.records) {
+    renderStudioMemory(result.records, name, renderable);
+    if (change.remember) {
+      $("studio-memory-form").reset();
+      $("studio-memory-add").open = false;
+    }
+  } catch (error) {
+    if (!renderable()) return;
+    label.textContent = error.message;
+    if (Object.keys(change).length) {
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.textContent = "Reload memory";
+      reload.onclick = () => updateAutomaticMemory();
+      label.append(" ",reload);
+    }
+  } finally {
+    if (renderable()) $("studio-memory-form").querySelector("button").disabled = false;
+  }
+}
+let studioMemoryRender = () => {};
+function renderStudioMemory(records, name, renderable) {
+    const list = $("automatic-memory-list"), label = $("automatic-memory-status");
+    studioMemoryRender = () => { if (renderable()) renderStudioMemory(records, name, renderable); };
+    list.replaceChildren();
+    const query = $("studio-memory-query").value.trim().toLocaleLowerCase();
+    const kind = $("studio-memory-kind").value;
+    const matches = records.filter(row => (!kind || kind === row.kind) &&
+      (!query || row.text.toLocaleLowerCase().includes(query)));
+    label.textContent = records.length ? records.length + " retained statements." : "No retained statements.";
+    if ((kind || query) && matches.length !== records.length) label.textContent += " " + matches.length + " matches.";
+    for (const row of matches) {
       const title = (row.kind === "fact" ? "Owner-stated fact" : "Tentative assumption") + " · " + row.observations + " observations";
       const item = appendRecord(list, title, row.text);
       const explain = document.createElement("details");
@@ -2621,21 +2648,17 @@ async function updateAutomaticMemory(change = {}) {
       const forget = document.createElement("button");
       forget.type = "button";
       forget.textContent = "Forget";
-      forget.onclick = () => updateAutomaticMemory({forget:row.id});
+      forget.onclick = () => {
+        if (confirm("Forget this statement?")) updateAutomaticMemory({forget:row.id});
+      };
       item.append(explain,edit,forget,editor);
     }
-  } catch (error) {
-    if (!renderable()) return;
-    label.textContent = error.message;
-    if (Object.keys(change).length) {
-      const reload = document.createElement("button");
-      reload.type = "button";
-      reload.textContent = "Reload memory";
-      reload.onclick = () => updateAutomaticMemory();
-      label.append(" ",reload);
-    }
-  }
 }
+$("studio-memory-query").oninput = $("studio-memory-kind").onchange = () => studioMemoryRender();
+$("studio-memory-form").onsubmit = event => {
+  event.preventDefault();
+  void updateAutomaticMemory({remember:event.currentTarget.elements.statement.value});
+};
 $("automatic-memory-toggle").onchange = event => updateAutomaticMemory({enabled:event.target.checked});
 $("automatic-memory-clear").onclick = () => {
   if (confirm("Clear all automatically retained statements for this profile?")) updateAutomaticMemory({clear:true});
@@ -2671,7 +2694,8 @@ async function updateIndexedKnowledge(rebuild = false, models) {
     modelStatus.textContent = models
       ? "Saved. Rebuild the index after changing embeddings." : "";
     for (const hit of result.hits) {
-      appendRecord(results, hit.source + ":" + hit.start_line + "–" + hit.end_line, hit.excerpt);
+      const row = appendRecord(results, hit.source + ":" + hit.start_line + "–" + hit.end_line, hit.excerpt);
+      if (hit.source.startsWith("/portal/")) row.append(studioButton("Open document", () => studioRead(hit.source.slice(8))));
     }
   } catch (error) {
     if (renderable()) (models ? modelStatus : label).textContent = error.message;
@@ -2691,6 +2715,221 @@ $("knowledge-models").onsubmit = event => {
   ]));
   updateIndexedKnowledge(false,models);
 };
+let studioTab = "current", studioProfile = null, studioDocEpoch = 0, studioBrainEpoch = 0;
+let studioFiles = [], studioDocument = null;
+const studioForm = $("studio-doc-form");
+function studioButton(text, run) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.onclick = run;
+  return button;
+}
+function studioSelect(tab) {
+  studioTab = tab;
+  for (const button of document.querySelectorAll("[data-studio-tab]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.studioTab === tab));
+  }
+  for (const panel of document.querySelectorAll("[data-studio-view]")) {
+    panel.hidden = panel.dataset.studioView !== tab;
+  }
+  if (tab === "current") void updateAutomaticMemory();
+  if (tab === "knowledge") {
+    void updateIndexedKnowledge();
+    void studioList();
+  }
+  if (tab === "references") void refreshReferences();
+  if (tab === "brain") void studioMap();
+}
+function studioResetDocument(open) {
+  studioDocument = null;
+  studioForm.reset();
+  studioForm.elements.title.readOnly = false;
+  studioForm.elements.file.closest("label").hidden = false;
+  $("studio-doc-editor").hidden = !open;
+  $("studio-doc-editor").open = open;
+}
+function openStudio() {
+  if (studioProfile !== selected) {
+    studioProfile = selected;
+    ++studioDocEpoch;
+    studioResetDocument(false);
+    $("studio-doc-status").textContent = "";
+    $("studio-doc-filter").value = "";
+    $("studio-memory-query").value = "";
+    $("studio-memory-kind").value = "";
+    $("studio-memory-form").reset();
+    $("studio-memory-add").open = false;
+    $("indexed-knowledge").reset();
+    $("reference-filter").reset();
+    referenceFilter = {query:"",kind:""};
+    referencePage = 1;
+    studioTab = "current";
+  }
+  studioSelect(studioTab);
+}
+for (const button of document.querySelectorAll("[data-studio-tab]")) {
+  button.onclick = () => studioSelect(button.dataset.studioTab);
+}
+function studioRenderFiles() {
+  const list = $("studio-doc-list");
+  list.replaceChildren();
+  const query = $("studio-doc-filter").value.trim().toLocaleLowerCase();
+  for (const title of studioFiles.filter(item => item.toLocaleLowerCase().includes(query))) {
+    const li = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = title;
+    li.append(label, " ", studioButton("Open", () => studioRead(title)));
+    list.append(li);
+  }
+}
+async function studioList() {
+  const name = selected;
+  studioFiles = [];
+  studioRenderFiles();
+  try {
+    const result = await api("knowledge", {name,document:{action:"list"}});
+    if (name !== selected) return;
+    studioFiles = result.files;
+    studioRenderFiles();
+    if (!studioFiles.length) $("studio-doc-status").textContent = "No documents managed from this portal yet.";
+  } catch (error) {
+    if (name === selected) $("studio-doc-status").textContent = error.message;
+  }
+}
+async function studioRead(title) {
+  if (studioForm.querySelector('[type=submit]').disabled) return;
+  const name = selected, epoch = ++studioDocEpoch;
+  studioResetDocument(false);
+  try {
+    const result = await api("knowledge", {name,document:{action:"read",title}});
+    if (name !== selected || epoch !== studioDocEpoch) return;
+    studioDocument = result;
+    studioForm.elements.title.value = title;
+    studioForm.elements.title.readOnly = true;
+    studioForm.elements.content.value = result.text;
+    studioForm.elements.file.closest("label").hidden = true;
+    $("studio-doc-editor").hidden = false;
+    $("studio-doc-editor").open = true;
+    studioForm.elements.content.focus();
+    $("studio-doc-status").replaceChildren(
+      "Editing " + title + ". ",
+      studioButton("Delete document", () => {
+        if (confirm("Delete this document and its indexed excerpts?")) {
+          void studioSave({action:"delete",title,expected:result.revision});
+        }
+      })
+    );
+  } catch (error) {
+    if (name === selected && epoch === studioDocEpoch) $("studio-doc-status").textContent = error.message;
+  }
+}
+async function studioSave(document) {
+  const name = selected, epoch = ++studioDocEpoch;
+  const submit = studioForm.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  $("studio-doc-status").textContent = "Updating the local index…";
+  try {
+    await api("knowledge", {name,revision,document});
+    if (name !== selected || epoch !== studioDocEpoch) return;
+    studioResetDocument(false);
+    await Promise.all([studioList(),updateIndexedKnowledge()]);
+    if (name === selected && epoch === studioDocEpoch) {
+      $("studio-doc-status").textContent = document.action === "delete" ? "Document deleted." : "Document saved and indexed.";
+    }
+  } catch (error) {
+    if (name === selected && epoch === studioDocEpoch) $("studio-doc-status").textContent = error.message;
+  } finally { submit.disabled = false; }
+}
+$("studio-doc-filter").oninput = studioRenderFiles;
+$("studio-doc-new").onclick = () => {
+  if (studioForm.querySelector('[type=submit]').disabled) return;
+  ++studioDocEpoch;
+  studioResetDocument(true);
+  $("studio-doc-status").textContent = "";
+  studioForm.elements.title.focus();
+};
+$("studio-doc-cancel").onclick = () => {
+  if (studioForm.querySelector('[type=submit]').disabled) return;
+  ++studioDocEpoch;
+  studioResetDocument(false);
+  $("studio-doc-status").textContent = "";
+};
+studioForm.elements.file.onchange = async () => {
+  const file = studioForm.elements.file.files?.[0], epoch = ++studioDocEpoch;
+  if (!file) return;
+  try {
+    if (file.size > 256 * 1024) throw Error("File exceeds 256 KiB.");
+    const text = new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+    if (epoch !== studioDocEpoch) return;
+    studioForm.elements.title.value = file.name;
+    studioForm.elements.content.value = text;
+    $("studio-doc-status").textContent = "File loaded. Save and index to import it.";
+  } catch (error) {
+    if (epoch === studioDocEpoch) $("studio-doc-status").textContent = error.message;
+  }
+};
+studioForm.onsubmit = event => {
+  event.preventDefault();
+  const text = studioForm.elements.content.value;
+  if (new TextEncoder().encode(text).length > 256 * 1024) {
+    $("studio-doc-status").textContent = "Document exceeds 256 KiB.";
+    return;
+  }
+  void studioSave({action:"save",title:studioForm.elements.title.value.trim(),text,expected:studioDocument?.revision});
+};
+async function studioMap() {
+  const name = selected, epoch = ++studioBrainEpoch;
+  const map = $("studio-map"), status = $("studio-brain-status");
+  map.replaceChildren();
+  status.textContent = "Loading this profile…";
+  try {
+    const [memory, knowledge] = await Promise.all([
+      api("memory/automatic",{name}), api("knowledge",{name,document:{action:"list"}})
+    ]);
+    if (name !== selected || epoch !== studioBrainEpoch || studioTab !== "brain") return;
+    const root = document.createElement("strong");
+    root.className = "studio-map-root";
+    root.textContent = name;
+    const branches = document.createElement("div");
+    branches.className = "studio-map-branches";
+    const groups = [
+      ["Owner-stated facts", memory.records.filter(row => row.kind === "fact").map(row => row.text), "current", "fact"],
+      ["Assumptions", memory.records.filter(row => row.kind === "assumption").map(row => row.text), "current", "assumption"],
+      ["Managed documents", knowledge.files, "knowledge"]
+    ];
+    for (const [title, items, view, kind] of groups) {
+      const branch = document.createElement("section");
+      branch.className = "studio-map-branch";
+      const heading = document.createElement("h3");
+      heading.textContent = title + " · " + items.length;
+      branch.append(heading);
+      for (const text of items.slice(0,5)) {
+        branch.append(studioButton(text, () => {
+          if (view === "current") {
+            $("studio-memory-query").value = text;
+            $("studio-memory-kind").value = kind;
+          }
+          studioSelect(view);
+          if (view === "knowledge") void studioRead(text);
+        }));
+      }
+      if (items.length > 5) branch.append(studioButton("See all "+title.toLocaleLowerCase(), () => {
+        if (kind) {
+          $("studio-memory-query").value = "";
+          $("studio-memory-kind").value = kind;
+        }
+        studioSelect(view);
+      }));
+      branches.append(branch);
+    }
+    map.append(root, branches);
+    status.textContent = memory.records.length || knowledge.files.length ? "" : "No memory or managed documents in this profile yet.";
+  } catch (error) {
+    if (name === selected && epoch === studioBrainEpoch) status.textContent = error.message;
+  }
+}
 async function refreshReferences(page = referencePage) {
   const epoch = ++referenceEpoch, name = selected;
   $("reference-list").replaceChildren();

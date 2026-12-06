@@ -8,6 +8,38 @@ Lauren's browser portal has independent data paths:
 | Indexed knowledge | No index; no automatic import | Markdown excerpts, source paths and line ranges in separate private SQLite | Only if **Search indexed knowledge for this turn** is checked |
 | Manual local references | Off in chat | Existing local references and Markdown folders | Only if **Include matching manual local references in this turn** is checked |
 
+## Manage memory and knowledge
+
+Open **Settings → Configurations → Memory & knowledge**. The four views stay
+within the selected profile:
+
+- **Current memory**: search the retained statements, filter facts and
+  assumptions, add a short owner statement, inspect why it is remembered, or
+  correct or forget a record. Adding manually does not turn on automatic
+  recall. The same validation, retention and limits apply to manual entries.
+- **Knowledge**: search indexed excerpts by content, or filter managed
+  documents by filename. Create a Markdown/text document or select a UTF-8
+  `.md`, `.markdown` or `.txt` file (up to 256 KiB). Review the contents and
+  choose **Save and index**. Open a document to update or delete it. Saving,
+  deleting and updating the index succeed together; a failure leaves the
+  previous document and index in place. Stale edits are refused.
+- **Brain Map**: browse this profile’s owner statements, assumptions and
+  managed documents by branch. Nodes open the relevant records. The map is
+  a browseable grouping, not inferred links between ideas or a verified
+  graph of the corpus.
+- **References**: the separate legacy work, daily, long-term and versioned
+  references remain available.
+
+The portal manages up to 128 documents in the profile's private Knowledge
+SQLite store, not on the host's filesystem. Search citations identify them
+with the virtual `/portal/` prefix. Markdown already on disk remains read-only
+from the portal and can still be included using **Rebuild index**. Managed
+documents count toward the same overall index budgets as folder files.
+Neither storage path is encrypted by the portal. No chat-provider requests
+are made to manage either store. If a local embedding or reranking service
+is explicitly enabled, the corresponding index/search operations still
+use that configured service.
+
 ## Automatic memory
 
 In **Memory & knowledge**, enable **Recall and learn from local chat** for the chosen

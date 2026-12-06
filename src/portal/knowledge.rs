@@ -216,7 +216,6 @@ fn scan(config: &Path, profile: &str) -> Result<Corpus> {
         }
     }
     walk(&directory, "", 5, &mut corpus)?;
-    sort_for_lexical(&mut corpus.chunks);
     Ok(corpus)
 }
 
@@ -238,7 +237,9 @@ fn initialize(db: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS stat(id INTEGER PRIMARY KEY CHECK(id=1), documents INTEGER NOT NULL,
            chunks INTEGER NOT NULL, indexed_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), models TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS vectors(chunk_id INTEGER PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL);",
+         CREATE TABLE IF NOT EXISTS vectors(chunk_id INTEGER PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS portal_documents(name TEXT PRIMARY KEY, body TEXT NOT NULL,
+             revision TEXT NOT NULL);",
     )?;
     Ok(())
 }
@@ -406,6 +407,88 @@ pub(super) fn search(config: &Path, profile: &str, query: &str) -> Result<Vec<Hi
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Document {
+    List,
+    Read {
+        title: String,
+    },
+    Save {
+        title: String,
+        text: String,
+        expected: Option<String>,
+    },
+    Delete {
+        title: String,
+        expected: String,
+    },
+}
+
+fn check_title(title: &str) -> Result<()> {
+    ensure!(
+        !title.is_empty()
+            && title.len() <= 96
+            && title.trim() == title
+            && !title.starts_with('.')
+            && title
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
+            && matches!(title.rsplit_once('.'), Some((_, "md" | "markdown" | "txt"))),
+        "Use a Markdown or text filename (up to 96 bytes, no folders)."
+    );
+    Ok(())
+}
+
+fn apply_document(db: &Connection, document: Document) -> Result<()> {
+    match document {
+        Document::Save {
+            title,
+            text,
+            expected,
+        } => {
+            check_title(&title)?;
+            ensure!(
+                !text.trim().is_empty()
+                    && text.len() <= MAX_FILE
+                    && !text
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')),
+                "Enter valid Markdown or text (up to 256 KiB)."
+            );
+            let revision: String =
+                db.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+            if let Some(expected) = expected {
+                ensure!(db.execute("UPDATE portal_documents SET body=?2,revision=?3 WHERE name=?1 AND revision=?4",
+                    params![title,text,revision,expected])? == 1, "Document changed. Reopen it before saving.");
+            } else {
+                let count: i64 =
+                    db.query_row("SELECT count(*) FROM portal_documents", [], |r| r.get(0))?;
+                ensure!(count < 128, "Profile document limit reached (128).");
+                ensure!(
+                    db.execute(
+                        "INSERT OR IGNORE INTO portal_documents VALUES(?1,?2,?3)",
+                        params![title, text, revision]
+                    )? == 1,
+                    "A document with this filename already exists."
+                );
+            }
+        }
+        Document::Delete { title, expected } => {
+            check_title(&title)?;
+            ensure!(
+                db.execute(
+                    "DELETE FROM portal_documents WHERE name=?1 AND revision=?2",
+                    params![title, expected]
+                )? == 1,
+                "Document changed. Reopen it before deleting."
+            );
+        }
+        _ => anyhow::bail!("Invalid document change."),
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     name: String,
@@ -417,6 +500,7 @@ pub(super) struct Request {
     rebuild: bool,
     #[serde(default)]
     models: Option<local_model::Options>,
+    document: Option<Document>,
 }
 
 pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
@@ -430,7 +514,49 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
         !(request.rebuild && request.models.is_some()),
         "Save local model settings before rebuilding."
     );
-    if (request.rebuild || request.models.is_some()) && request.revision != revision {
+    let document = match request.document {
+        Some(Document::List) => {
+            let Some(db) = private_sql::open(config, &request.name, NAMESPACE, false)? else {
+                return Ok(json!({"files":[]}));
+            };
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='portal_documents')",
+                [],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Ok(json!({"files":[]}));
+            }
+            let mut stmt = db.prepare("SELECT name FROM portal_documents ORDER BY name")?;
+            let names = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            return Ok(json!({"files":names}));
+        }
+        Some(Document::Read { title }) => {
+            check_title(&title)?;
+            let db = private_sql::open(config, &request.name, NAMESPACE, false)?
+                .context("Document not found.")?;
+            let row = db
+                .query_row(
+                    "SELECT body,revision FROM portal_documents WHERE name=?1",
+                    [&title],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .context("Document not found.")?;
+            return Ok(json!({"title":title,"text":row.0,"revision":row.1}));
+        }
+        change => change,
+    };
+    ensure!(
+        document.is_none()
+            || (request.models.is_none() && !request.rebuild && request.query.is_empty()),
+        "Change one document at a time."
+    );
+    if (request.rebuild || request.models.is_some() || document.is_some())
+        && request.revision != revision
+    {
         return Err(crate::settings_store::Stale.into());
     }
     if let Some(options) = request.models {
@@ -451,17 +577,39 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
         )?;
         tx.commit()?;
     }
-    if request.rebuild {
-        let corpus = scan(config, &request.name)?;
-        let current = private_sql::open(config, &request.name, NAMESPACE, false)?;
-        let before = current
-            .as_ref()
-            .map(model_options)
-            .transpose()?
-            .unwrap_or_default();
-        let model_id = before.embedding.as_ref().map(local_model::Model::identity);
+    if request.rebuild || document.is_some() {
+        let mut corpus = scan(config, &request.name)?;
+        let mut db = private_sql::open(config, &request.name, NAMESPACE, true)?
+            .context("Cannot create knowledge index.")?;
+        // A rejected first import leaves an empty, readable index.
+        initialize(&db)?;
+        let tx = db.transaction_with_behavior(Immediate)?;
+        if let Some(change) = document {
+            apply_document(&tx, change)?;
+        }
+        {
+            let mut stmt = tx.prepare("SELECT name,body FROM portal_documents ORDER BY name")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let title: String = row.get(0)?;
+                let text: String = row.get(1)?;
+                corpus.bytes = corpus
+                    .bytes
+                    .checked_sub(text.len())
+                    .context("Corpus exceeds 32 MiB.")?;
+                corpus.remaining = corpus
+                    .remaining
+                    .checked_sub(1)
+                    .context("Corpus exceeds 8192 entries.")?;
+                corpus.documents += 1;
+                corpus.add(&format!("/portal/{title}"), &text)?;
+            }
+        }
+        sort_for_lexical(&mut corpus.chunks);
+        let options = model_options(&tx)?;
+        let model_id = options.embedding.as_ref().map(local_model::Model::identity);
         let mut vectors = Vec::new();
-        if let Some(model) = &before.embedding
+        if let Some(model) = &options.embedding
             && !corpus.chunks.is_empty()
         {
             ensure!(
@@ -475,24 +623,10 @@ pub(super) fn dispatch(config: &Path, request: Request) -> Result<Value> {
                 .collect::<Vec<_>>();
             vectors = tokio::runtime::Handle::current()
                 .block_on(local_model::embed(model, &documents))
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "The local embedding service failed. The previous index was not replaced."
-                    )
-                })?;
+                .map_err(|_| anyhow::anyhow!(
+                    "The local embedding service failed. The previous documents and index were not replaced."
+                ))?;
         }
-        let mut db = private_sql::open(config, &request.name, NAMESPACE, true)?
-            .context("Cannot create knowledge index.")?;
-        let tx = db.transaction_with_behavior(Immediate)?;
-        initialize(&tx)?;
-        ensure!(
-            model_options(&tx)?
-                .embedding
-                .as_ref()
-                .map(local_model::Model::identity)
-                == model_id,
-            "Embedding settings changed during indexing. Rebuild again."
-        );
         tx.execute("DELETE FROM vectors", [])?;
         tx.execute("DELETE FROM chunks", [])?;
         {

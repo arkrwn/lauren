@@ -373,15 +373,31 @@
             </header>
             <div id="settings-feedback"></div>
     <section data-view="memory" hidden>
-      <div class="surface">
+      <nav class="studio-tabs" aria-label="Memory and knowledge views">
+        <button type="button" data-studio-tab="current" aria-controls="studio-current">Current memory</button>
+        <button type="button" data-studio-tab="knowledge" aria-controls="studio-knowledge">Knowledge</button>
+        <button type="button" data-studio-tab="brain" aria-controls="studio-brain">Brain Map</button>
+        <button type="button" data-studio-tab="references" aria-controls="studio-references">References</button>
+      </nav>
+      <div class="surface" data-studio-view="current" id="studio-current">
         <h2>Automatic memory</h2>
         <p class="note" data-setting-help>Facts and assumptions stay separate. Relevant items go to the model; local memory is unencrypted.</p>
         <label class="flag"><input id="automatic-memory-toggle" type="checkbox" disabled> Recall and learn from local chat</label>
         <button id="automatic-memory-clear" type="button" disabled>Clear automatic memory</button>
+        <div class="studio-fields">
+          <label>Search memory <input id="studio-memory-query" type="search" maxlength="128"></label>
+          <label>Type <select id="studio-memory-kind"><option value="">All types</option><option value="fact">Owner-stated facts</option><option value="assumption">Assumptions</option></select></label>
+        </div>
+        <details id="studio-memory-add"><summary>Add memory</summary>
+          <form id="studio-memory-form">
+            <label>Owner statement <input name="statement" maxlength="300" required placeholder="I prefer … or Gue rasa …"></label>
+            <button class="primary" type="submit">Save memory</button>
+          </form>
+        </details>
         <p id="automatic-memory-status" role="status"></p>
         <ul id="automatic-memory-list" class="record-list"></ul>
       </div>
-      <div class="surface">
+      <div class="surface" data-studio-view="knowledge" id="studio-knowledge" hidden>
         <h2>Indexed knowledge</h2>
         <p class="note" data-setting-help>Indexes profile Markdown. Search here or opt in from Chat.</p>
         <p id="knowledge-folder" class="note"></p>
@@ -412,7 +428,29 @@
           <p id="knowledge-model-status" role="status"></p>
         </details>
         <ul id="knowledge-results" class="record-list"></ul>
+        <div class="section-intro"><h2>Managed documents</h2></div>
+        <button id="studio-doc-new" type="button">New document</button>
+        <details class="surface" id="studio-doc-editor" hidden>
+          <summary>Document editor</summary>
+          <form id="studio-doc-form">
+            <label>Import Markdown or text <input type="file" name="file" accept=".md,.markdown,.txt,text/plain,text/markdown"></label>
+            <label>Filename <input name="title" placeholder="guide.md" maxlength="96" required></label>
+            <label>Document text <textarea name="content" rows="8" required></textarea></label>
+            <button type="submit" class="primary">Save and index</button>
+            <button id="studio-doc-cancel" type="button">Cancel</button>
+          </form>
+        </details>
+        <label>Filter documents <input id="studio-doc-filter" type="search" maxlength="96"></label>
+        <p id="studio-doc-status" role="status"></p>
+        <ul id="studio-doc-list" class="record-list"></ul>
       </div>
+      <div class="surface" data-studio-view="brain" id="studio-brain" hidden>
+        <h2>Brain Map</h2>
+        <p class="note">Branches group this profile’s records by type. They don’t imply a relationship between records.</p>
+        <p id="studio-brain-status" role="status"></p>
+        <div class="studio-map" id="studio-map"></div>
+      </div>
+      <div data-studio-view="references" id="studio-references" hidden>
       <div class="section-intro"><h2>Profile library</h2></div>
       <p class="note" data-setting-help>Enable references in Chat to send matching excerpts from this profile.</p>
       <p class="note" id="reference-folders"></p>
@@ -438,6 +476,7 @@
           <span id="reference-page"></span>
           <button type="button" id="reference-next">Next</button>
         </nav>
+      </div>
       </div>
     </section>
     <section id="appearance-panel" data-view="appearance" class="surface separate-panel" hidden>
