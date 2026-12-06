@@ -22,6 +22,7 @@ with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
                 files = [
                     ("lauren", binary, 0o755),
                     ("LICENSE", "LICENSE", 0o644),
+                    ("LICENSES/Astryx-MIT.txt", "LICENSES/Astryx-MIT.txt", 0o644),
                     ("ATTRIBUTION.md", "ATTRIBUTION.md", 0o644),
                     ("DEPENDENCY-LICENSES.txt", "DEPENDENCY-LICENSES.txt", 0o644),
                 ]

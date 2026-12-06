@@ -24,6 +24,7 @@ env.LAUREN_VAULT_PASSWORD_FILE = passwordFile;
 env.LAUREN_DURABLE_SCHEDULES = "1";
 
 let models = 0, chatCalls = 0, finishedStreaming = false;
+const workspacePayloads = [];
 function testWav(samples=1600) {
   const audio=Buffer.alloc(44+2*samples);
   audio.write("RIFF"); audio.writeUInt32LE(audio.length-8,4); audio.write("WAVEfmt ",8);
@@ -55,7 +56,22 @@ const server = http.createServer((req, res) => {
     req.on("data", chunk=>body+=chunk);
     req.on("end", () => {
       const input = JSON.parse(body);
-      if (input.messages.at(-1).content.endsWith("I prefer cobalt blue for fixture diagrams.")) {
+      const lastContent = input.messages.at(-1).content;
+      const ownerText = typeof lastContent === "string" ? lastContent : (lastContent[0]?.text || "");
+      if (ownerText.includes("Workspace file fixture") || ownerText.includes("Workspace stop fixture") || ownerText.includes("Revise the attached reply: make the fixture shorter")) {
+        workspacePayloads.push(input);
+        if (ownerText.includes("Workspace stop fixture")) {
+          setTimeout(()=>res.end(JSON.stringify({choices:[{message:{content:"Stopped test reply"}}]})),3000);
+          return;
+        }
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        const delta = content => "data: "+JSON.stringify({choices:[{delta:{content}}]})+"\n\n";
+        const first = ownerText.includes("Revise the attached reply: make the fixture shorter") ? "## Revised preview\n\nShortened fixture." : "## Fixture preview\n\nA verified file reply.";
+        setTimeout(()=>res.write(delta(first)),350);
+        setTimeout(()=>res.end(delta("\n\n```text\nexample output\n```")+"data: [DONE]\n\n"),1250);
+        return;
+      }
+      if (ownerText.endsWith("I prefer cobalt blue for fixture diagrams.")) {
         res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
           choices:[{message:{content:"Memory fixture replied uniquely"}}]
         }));
@@ -1293,13 +1309,89 @@ async function main() {
   assert.equal(await page.locator("#skill-rows").getByText("weekly-fixture-report").count(),0);
   assert.equal(chatCalls,memoryCalls,"skill proposal and review do not call the model");
 
+  await mobileNav("Chat");
+  const attach = page.locator("#chat-file-input");
+  const message = page.getByLabel("Message",{exact:true});
+  const paperclip = page.getByRole("button",{name:"Attach files",exact:true});
+  const send = page.getByRole("button",{name:"Send message",exact:true});
+  const modelProgress = page.locator("#chat-progress");
+  const preview = page.getByRole("dialog",{name:"fixture-notes.md",exact:true});
+  const noTraffic = chatCalls;
+  const chooserRequest = page.waitForEvent("filechooser");
+  await paperclip.click();
+  const chooser = await chooserRequest;
+  await chooser.setFiles({name:"fixture-notes.md",mimeType:"text/markdown",buffer:Buffer.from("# Synthetic notes\nunique-private-attachment-text")});
+  await page.getByRole("button",{name:"Preview fixture-notes.md",exact:true}).click();
+  await waitText(preview,"unique-private-attachment-text");
+  assert.equal(chatCalls,noTraffic,"preview must not contact the provider");
+  await preview.getByRole("button",{name:"Close preview",exact:true}).click();
+  await attach.setInputFiles({name:"rejected.svg",mimeType:"image/svg+xml",buffer:Buffer.from("<svg/>")});
+  await waitText(page.locator("#chat-file-note"),"supported UTF-8 text");
+  assert.equal(chatCalls,noTraffic);
+  const image64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+  await attach.setInputFiles({name:"fixture.png",mimeType:"image/png",buffer:Buffer.from(image64,"base64")});
+  await page.getByRole("button",{name:"Preview fixture.png",exact:true}).click();
+  await page.locator("#chat-artifact-body img").waitFor();
+  await page.getByRole("button",{name:"Close preview",exact:true}).click();
+  await message.fill("Workspace file fixture");
+  await send.click();
+  await waitText(modelProgress,"Waiting for model");
+  await waitText(modelProgress,"Receiving reply");
+  await page.waitForFunction(()=>document.querySelector("#chat-progress").hidden);
+  assert.equal(workspacePayloads.length,1);
+  assert.equal(chatCalls,noTraffic+1,"attachment send makes one request");
+  const parts = workspacePayloads[0].messages.at(-1).content;
+  assert.match(parts[0].text,/unique-private-attachment-text/);
+  assert.deepEqual(parts[1],{type:"image_url",image_url:{url:"data:image/png;base64,"+image64}});
+  assert.equal(await page.locator("#chat-file-chips li").count(),0);
+  const last = page.locator('#chat-lines > li[data-role="Lauren"]').last();
+  await last.getByRole("button",{name:"Preview code",exact:true}).click();
+  await waitText(page.locator("#chat-artifact"),"example output");
+  const downloading = page.waitForEvent("download");
+  await page.locator("#chat-artifact").getByRole("button",{name:"Download",exact:true}).click();
+  assert.equal((await downloading).suggestedFilename(),"lauren-code-1.txt");
+  await page.getByRole("button",{name:"Close preview",exact:true}).click();
+  await page.setViewportSize({width:1280,height:900});
+  await last.getByRole("button",{name:"Preview reply",exact:true}).click();
+  await waitText(page.locator("#chat-artifact"),"verified file reply");
+  assert.equal(await page.locator("#chat-artifact").evaluate(el=>el.matches(":modal")),false);
+  await page.getByLabel("Width",{exact:true}).fill("42");
+  assert.equal(await page.locator(".chat-layout").evaluate(el=>el.style.getPropertyValue("--chat-artifact-width")),"42%");
+  if (process.env.LAUREN_TEST_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"astryx-chat-desktop.png")});
+  await page.getByRole("button",{name:"Revise in chat",exact:true}).click();
+  await page.getByRole("button",{name:"Preview previous-reply.md",exact:true}).waitFor();
+  await message.fill("Revise the attached reply: make the fixture shorter");
+  await send.click();
+  await waitText(page.locator('#chat-lines > li[data-role="Lauren"]').last(),"Shortened fixture");
+  await page.waitForFunction(()=>document.querySelector("#chat-progress").hidden);
+  await last.getByRole("button",{name:"Preview reply",exact:true}).click();
+  await page.locator("#chat-artifact-version").selectOption("prior");
+  await waitText(page.locator("#chat-artifact-body"),"A verified file reply");
+  await page.locator("#chat-artifact-version").selectOption("current");
+  await waitText(page.locator("#chat-artifact-body"),"Shortened fixture");
+  await page.getByRole("button",{name:"Close preview",exact:true}).click();
+  await attach.setInputFiles({name:"fixture-retry.txt",mimeType:"text/plain",buffer:Buffer.from("retry-only fixture data")});
+  await page.getByRole("button",{name:"Preview fixture-retry.txt",exact:true}).waitFor();
+  await message.fill("Workspace stop fixture");
+  await send.click();
+  await waitText(modelProgress,"Waiting for model");
+  await page.waitForFunction(()=>document.querySelector("#chat-stop").hidden===false);
+  await page.getByRole("button",{name:"Stop reply",exact:true}).click();
+  await waitText(page.locator("#chat-status"),"Reply stopped");
+  assert.equal(await message.inputValue(),"Workspace stop fixture");
+  assert.equal(await page.getByRole("button",{name:"Preview fixture-retry.txt",exact:true}).count(),1);
+  assert.equal(await page.evaluate(()=>Object.values(sessionStorage).some(v=>v.includes("unique-private-attachment-text")||v.includes("fixture-retry.txt"))),false);
+  await page.getByRole("button",{name:"Remove fixture-retry.txt",exact:true}).click();
+  assert.equal(await page.locator("#chat-file-chips li").count(),0);
+
   const saved = fs.readFileSync(path.join(env.LAUREN_HOME,"lauren.toml"), "utf8");
   assert(!saved.includes(fakeKey) && !saved.includes(fakePassphrase) && !saved.includes("fixture-backup-secret"));
   assert.equal(models,2);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
-  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, Webhook Settings, encrypted local archive, and virtual-mic Live Mode passed.");
+  console.log("Chromium: fresh onboarding, desktop/mobile, vault, model catalog, streaming, reload, skills, simulated Telegram and WhatsApp, Webhook Settings, encrypted local archive, virtual-mic Live Mode, and chat attachments/preview passed.");
 }
 main().catch(error => {console.error(error.stack || error.message); process.exitCode=1;}).finally(async () => {
   if (browser) await browser.close();

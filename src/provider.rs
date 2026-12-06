@@ -57,6 +57,35 @@ fn successful(response: Response) -> Result<Response, ServiceError> {
     }
 }
 
+pub struct PortalImage<'a> {
+    pub mime: &'a str,
+    pub base64: &'a str,
+}
+
+fn add_portal_image(
+    body: &mut Value,
+    protocol: Protocol,
+    prompt: &str,
+    image: Option<PortalImage<'_>>,
+) {
+    let Some(image) = image else { return };
+    let Some(last) = body["messages"]
+        .as_array_mut()
+        .and_then(|messages| messages.last_mut())
+    else {
+        return;
+    };
+    let part = match protocol {
+        Protocol::OpenaiCompatible => {
+            json!({"type":"image_url","image_url":{"url":format!("data:{};base64,{}",image.mime,image.base64)}})
+        }
+        Protocol::AnthropicCompatible => {
+            json!({"type":"image","source":{"type":"base64","media_type":image.mime,"data":image.base64}})
+        }
+    };
+    last["content"] = json!([{"type":"text","text":prompt},part]);
+}
+
 fn request_parts(
     provider: &Provider,
     profile: &Profile,
@@ -253,6 +282,7 @@ fn decision_error(error: reqwest::Error) -> anyhow::Error {
 struct StreamCredential<'a> {
     key: Option<&'a str>,
     accept_json: bool,
+    image: Option<PortalImage<'a>>,
 }
 
 async fn stream_answer_once(
@@ -267,6 +297,7 @@ async fn stream_answer_once(
     use crate::stream::{Decoder, Frame};
     use futures_util::StreamExt;
     let (url, mut body) = request_parts(provider, profile, history, prompt)?;
+    add_portal_image(&mut body, provider.protocol, prompt, authorization.image);
     body["stream"] = json!(true);
     let response = authorize(
         client.post(url).json(&body),
@@ -447,6 +478,70 @@ fn fallback_eligible(error: &anyhow::Error) -> bool {
 }
 
 impl ModelTurn<'_> {
+    /// Attachment turns never retry or fall back to another model. The
+    /// portal asks the owner to send the selected files only to this route.
+    pub async fn answer_with_portal_attachment(
+        self,
+        image: Option<PortalImage<'_>>,
+        resolve: impl Fn(&str) -> Result<String>,
+    ) -> Result<String> {
+        let provider = self
+            .providers
+            .get(&self.profile.provider)
+            .context("unknown primary provider")?;
+        let key = self
+            .profile
+            .api_key_env
+            .as_deref()
+            .map(resolve)
+            .transpose()?
+            .map(zeroize::Zeroizing::new);
+        let (url, mut body) = request_parts(provider, self.profile, self.history, self.prompt)?;
+        add_portal_image(&mut body, provider.protocol, self.prompt, image);
+        let response = authorize(
+            self.client.post(url).json(&body),
+            provider.protocol,
+            key.as_deref().map(String::as_str),
+        )
+        .send()
+        .await
+        .map_err(request_error)?;
+        reply_text(provider.protocol, setup_json(response).await?)
+    }
+
+    pub async fn stream_with_portal_attachment(
+        self,
+        image: Option<PortalImage<'_>>,
+        delta: impl FnMut(&str) -> Result<()>,
+        resolve: impl Fn(&str) -> Result<String>,
+    ) -> Result<crate::stream::Usage> {
+        let provider = self
+            .providers
+            .get(&self.profile.provider)
+            .context("unknown primary provider")?;
+        let key = self
+            .profile
+            .api_key_env
+            .as_deref()
+            .map(resolve)
+            .transpose()?
+            .map(zeroize::Zeroizing::new);
+        stream_answer_once(
+            self.client,
+            StreamCredential {
+                key: key.as_deref().map(String::as_str),
+                accept_json: true,
+                image,
+            },
+            provider,
+            self.profile,
+            self.history,
+            self.prompt,
+            delta,
+        )
+        .await
+    }
+
     fn routes(&self) -> anyhow::Result<Vec<(&Provider, Profile)>> {
         let mut routes = vec![(
             self.providers
@@ -591,6 +686,7 @@ impl ModelTurn<'_> {
                         StreamCredential {
                             key: key.as_deref().map(String::as_str),
                             accept_json,
+                            image: None,
                         },
                         provider,
                         profile,
@@ -628,6 +724,34 @@ impl ModelTurn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vision_payload_changes_only_the_last_user_message() {
+        for protocol in [Protocol::OpenaiCompatible, Protocol::AnthropicCompatible] {
+            let earlier = json!({"role":"user","content":"earlier"});
+            let mut body = json!({"messages":[earlier,{"role":"user","content":"now"}]});
+            add_portal_image(
+                &mut body,
+                protocol,
+                "now",
+                Some(PortalImage {
+                    mime: "image/png",
+                    base64: "cG5n",
+                }),
+            );
+            assert_eq!(body["messages"][0], earlier);
+            let payload = &body["messages"][1]["content"];
+            assert_eq!(payload[0]["text"], "now");
+            if protocol == Protocol::OpenaiCompatible {
+                assert_eq!(payload[1]["image_url"]["url"], "data:image/png;base64,cG5n");
+            } else {
+                assert_eq!(
+                    payload[1]["source"],
+                    json!({"type":"base64","media_type":"image/png","data":"cG5n"})
+                );
+            }
+        }
+    }
+
     #[test]
     fn profile_rules_and_persona_are_trusted_but_chat_history_is_not() {
         let profile: Profile = toml::from_str(
