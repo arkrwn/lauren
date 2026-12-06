@@ -5,6 +5,8 @@ needed to try a terminal conversation.
 
 ## Install and find the executable
 
+Linux x86-64 is the primary target. Start with the [Linux prerequisites](../README.md#quick-start-linux) or [macOS instructions](../README.md#macos).
+
 ```sh
 cargo install --git https://github.com/arkrwn/lauren --branch main --locked
 "${CARGO_HOME:-$HOME/.cargo}/bin/lauren" --version
@@ -32,8 +34,8 @@ Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
 ## First login
 
 1. Run `lauren setup`, then open the private owner-claim URL it prints. Create the owner password and set up an authenticator in the browser before opening the model wizard. See [Account setup and groups](TEAM-ACCOUNTS.md). The default port is
-   **35148** at **https://127.0.0.1:35148**. The secret part after the hash grants local admin
-   access for this portal process. Do not share the URL or forward the port.
+   **35148** at **https://127.0.0.1:35148**. The secret part after the hash authorizes first-owner registration.
+   Do not share the URL or forward the port.
 2. On a fresh install, Lauren opens the setup guide for **personal**. On an
    existing install, use **Overview → Get started** to reopen it. Choose
    a provider, pick a model or enter its ID, and add its API key if needed.
@@ -48,8 +50,10 @@ Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
    WhatsApp, or gateway setup is required. For terminal chat, run
    `lauren chat personal` and use `/help`, `/model`, or `/quit`.
 
-Run `lauren portal` later to manage settings, or close it with Ctrl+C. The
-portal never starts the messaging gateway and cannot execute agent tools.
+For the default local team-account workspace, run `lauren setup` again to
+reopen the same configuration and accounts. Close it with Ctrl+C. Plain
+`lauren portal` without account flags is the separate legacy bearer mode.
+Starting the portal does not start the gateway or grant agent tools.
 
 ## HTTPS certificate
 
@@ -57,7 +61,8 @@ Lauren only serves HTTPS on loopback. If you do not supply a PEM certificate
 and key, it creates and reuses a 90-day self-signed certificate for
 `127.0.0.1`. It lives in `portal-tls/` beside the config; the directory and
 private key are not accessible to other users. Do not commit that directory
-or share the private key. The printed URL still needs a private admin token.
+or share the private key. Use the private claim link on the first account-enabled run and your owner
+login thereafter. A loopback bearer-mode run prints a private admin URL instead.
 
 ```shell
 lauren bootstrap
@@ -90,8 +95,9 @@ model state, channel setup links, and recent assistant and task activity. Channe
 badges show saved configuration, not live gateway health. Optional profile
 photos are kept in the current browser and are not uploaded or synced.
 
-The portal does not save chat transcripts to the server. By default, a limited,
-unencrypted copy survives reload in the current browser tab. To disable this,
+The portal does not sync chats to the server by default. A limited,
+unencrypted copy survives reload in the current browser tab. Owners can opt
+into [server sync for a particular conversation](CHAT-SYNC.md). To disable this,
 open **Settings → Data Control** and turn on **Temporary mode for this profile**. **Delete chat** removes only the selected conversation and its
 retained copy after confirmation. It does not erase profile memory or messages
 already delivered to a provider or channel.
@@ -466,9 +472,22 @@ the binary; its Linux children use the image already running in the portal.
 
 ### Browser access through a verified proxy
 
-The default portal still binds only to HTTPS loopback and requires its private
-URL. For a browser-facing deployment with an identity-aware connector, use
-`lauren setup --access-socket /absolute/private-dir/lauren.sock --access-origin https://bot.example.com --cert origin.pem --key origin-key.pem`.
+The default local setup binds to HTTPS loopback. For a browser-facing
+deployment, configure an identity-aware connector and use a launcher of this
+form with the [remote team account flags](TEAM-ACCOUNTS.md#verified-access-reverse-proxy):
+
+```bash
+lauren setup --access-socket /absolute/private-dir/lauren.sock \
+  --access-origin https://bot.example.com --cert origin.pem --key origin-key.pem \
+  --team-accounts --owner-accounts /absolute/private-accounts-dir \
+  --owner-totp-key /absolute/private-accounts-dir/owner-totp-key \
+  --owner-bootstrap-key /absolute/private-accounts-dir/owner-setup-code
+```
+
+The bootstrap key is for first enrollment. Provision it and the long-lived
+TOTP key as described in the [account guide](TEAM-ACCOUNTS.md) and the private
+file setup below. An existing launcher without team flags is not converted
+automatically.
 The socket directory must already exist, be owned by the Lauren service user, and
 have mode 0700. The socket has mode 0600; only root or the service UID is accepted.
 Do not proxy this socket from an unauthenticated route or place it in a shared
@@ -488,7 +507,9 @@ history and temporary Vault access are separate from the Access session.
 
 ## Optional owner sign-in
 
-Lauren can add its own username/password gate. Keep the existing HTTPS
+This section covers the older single-owner mode and private key provisioning.
+Use [team accounts](TEAM-ACCOUNTS.md) for fresh owner and invited member setup.
+Legacy deployments can add their own single-owner username/password gate. Keep the existing HTTPS
 loopback or verified Cloudflare Access boundary. This is a single owner for
 the whole workspace, **not** self-service multi-user registration or tenant
 isolation. Do not publish the login form outside the existing network or
