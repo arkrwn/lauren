@@ -53,7 +53,7 @@ model="backup"
 """)
         config.chmod(0o600)
         try:
-            with subprocess.Popen([binary, "setup", "--port", "0", "--config", str(config)],
+            with subprocess.Popen([binary, "setup", "--private-bearer", "--port", "0", "--config", str(config)],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
                 try:
                     url = proc.stdout.readline().strip()

@@ -32,6 +32,39 @@
     <button id="owner-mode" type="button" class="quiet" hidden>Register owner</button>
   </div>
 </section>
+<section class="owner-entry" id="team-entry" aria-labelledby="team-heading" hidden>
+  <div class="owner-card team-card">
+    <div class="brand-mark" aria-hidden="true">L</div>
+    <h1 tabindex="-1" id="team-heading">Lauren setup</h1>
+    <p id="team-entry-note" class="note"></p>
+    <form id="team-change" hidden>
+      <label>New password <input name="password" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
+      <label>Confirm new password <input name="repeat" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
+      <button class="primary" type="submit">Set password</button>
+    </form>
+    <form id="team-totp" hidden>
+      <label id="team-current-row" hidden>Owner password <input name="current" type="password" maxlength="256" autocomplete="current-password"></label>
+      <div id="team-enrollment" hidden>
+        <p>In your authenticator, add this setup key using 6 digits, SHA-1 and a 30-second interval.</p>
+        <code id="team-seed"></code>
+        <label>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+      </div>
+      <button class="primary" type="submit" id="team-totp-submit">Set up authenticator</button>
+    </form>
+    <form id="team-chat" hidden>
+      <label>Message <textarea name="prompt" rows="3" maxlength="4096" required></textarea></label>
+      <button class="primary" type="submit">Send</button>
+      <pre id="team-chat-reply" aria-live="polite"></pre>
+    </form>
+    <form id="team-knowledge" hidden>
+      <label>Search shared knowledge <input name="query" maxlength="512" required></label>
+      <button type="submit">Search</button>
+      <ul id="team-search-results"></ul>
+    </form>
+    <p id="team-entry-status" role="status"></p>
+    <button id="team-signout" type="button">Sign out of Lauren</button>
+  </div>
+</section>
 <dialog id="quick-setup" aria-labelledby="setup-title">
   <form id="setup-form">
     <header class="setup-header">
@@ -841,6 +874,30 @@
           <button type="button" id="account-signout">Sign out</button>
         </div>
         <p id="account-status" role="status"></p>
+      </div>
+      <div id="team-admin" class="surface" hidden>
+        <h2>Users and groups</h2>
+        <p class="note">Groups share only the capabilities and profile you choose. Invited users never get owner settings or memory.</p>
+        <form id="team-group">
+          <label>Group name <input name="name" maxlength="48" required></label>
+          <label>Shared profile <select name="profile" required></select></label>
+          <label><input type="checkbox" name="chat"> Chat with this profile's model</label>
+          <label><input type="checkbox" name="knowledge"> Search this profile's knowledge</label>
+          <button type="submit">Save group</button>
+        </form>
+        <ul id="team-groups"></ul>
+        <form id="team-invite">
+          <label>Username <input name="username" maxlength="48" required></label>
+          <label>Group <select name="group" required></select></label>
+          <button type="submit">Create user and password</button>
+        </form>
+        <div id="team-invitation" hidden>
+          <p>Share this one-time password privately. It expires in 24 hours.</p>
+          <code id="team-invite-password"></code>
+          <button type="button" id="team-invite-clear">Hide password</button>
+        </div>
+        <ul id="team-users"></ul>
+        <p id="team-admin-status" role="status"></p>
       </div>
       <form id="account-password-form" class="surface" hidden>
         <h2>Change password</h2>

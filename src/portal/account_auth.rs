@@ -16,6 +16,8 @@ mod owner_totp;
 
 use anyhow::{Context, Result, ensure};
 pub(super) use owner_totp::TotpKey;
+#[path = "team_auth.rs"]
+pub(super) mod team;
 use rand::SecureRandom;
 use ring::{digest, hmac, pbkdf2, rand};
 use rusqlite::{
@@ -39,6 +41,69 @@ const MAX_FAILED_ATTEMPTS: i64 = 3;
 const ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 const MAX_PASSWORD_BYTES: usize = 512;
 const BOOTSTRAP_DOMAIN: &[u8] = b"lauren/owner-enrollment/v1";
+
+/// Prepare keys for the default loopback first-run portal. Do not regenerate
+/// an existing site's MFA key if it was lost.
+pub(super) fn prepare_local_browser_accounts(
+    settings: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    use std::io::Write as _;
+    use std::os::unix::fs::DirBuilderExt;
+    let state = settings
+        .parent()
+        .context("Settings directory unavailable.")?
+        .canonicalize()?;
+    let state_name = state
+        .file_name()
+        .context("Settings directory needs a name.")?;
+    let mut name = state_name.to_os_string();
+    name.push(".accounts");
+    let dir = state.with_file_name(name);
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&dir)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    let dir = private_path(&dir.join("owners.sqlite3"))?
+        .parent()
+        .context("Missing account directory.")?
+        .to_path_buf();
+    let bootstrap = dir.join("owner-setup-code");
+    let totp = dir.join("owner-totp-key");
+    for file in [&bootstrap, &totp] {
+        if file.symlink_metadata().is_err() {
+            ensure!(
+                !dir.join("owners.sqlite3").exists(),
+                "Account key missing; restore the original private key."
+            );
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)
+            {
+                Ok(mut opened) => {
+                    let key = Zeroizing::new(random::<32>()?);
+                    let encoded =
+                        Zeroizing::new(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                    writeln!(opened, "{}", encoded.as_str())?;
+                    opened.sync_all()?;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let _ = Zeroizing::new(read_private_hex_secret(file)?);
+    }
+    Ok((dir, bootstrap, totp))
+}
+
+pub(super) fn browser_claim(path: &Path) -> Result<Zeroizing<String>> {
+    let code = Zeroizing::new(read_private_hex_secret(path)?);
+    Ok(Zeroizing::new(
+        code.iter().map(|b| format!("{b:02x}")).collect(),
+    ))
+}
 
 pub(super) struct BootstrapKey(hmac::Tag);
 
@@ -132,7 +197,7 @@ impl AccountStore {
                 ) STRICT;
                 PRAGMA user_version=1;",
             )?,
-            1..=3 => (),
+            1..=4 => (),
             _ => anyhow::bail!("Unsupported owner account database version."),
         }
         if version < 2 {
@@ -178,6 +243,9 @@ impl AccountStore {
             })? {
                 create_passkey_identity(&tx)?;
             }
+        }
+        if version < 4 {
+            team::migrate(&tx)?;
         }
         tx.commit()?;
         Ok(store)
@@ -1385,7 +1453,9 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "DROP TABLE owner_passkey_challenges; DROP TABLE owner_passkey;
-                 DROP TABLE owner_totp_pending; DROP TABLE owner_totp; PRAGMA user_version=1;",
+                 DROP TABLE owner_totp_pending; DROP TABLE owner_totp;
+                 DROP TABLE member_quota; DROP TABLE member_sessions; DROP TABLE members;
+                 DROP TABLE account_groups; PRAGMA user_version=1;",
             )
             .unwrap();
         let path = dir.path().join("owner.sqlite3");

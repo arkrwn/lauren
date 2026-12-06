@@ -16,7 +16,7 @@ cargo install --git https://github.com/arkrwn/lauren --branch main --locked
 The full path works even when Cargo's bin directory isn't on your shell's
 `PATH`. For this shell, run
 `export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"` to use the short
-`lauren` command. Then open the **complete private URL** printed by setup.
+`lauren` command. Then open the **private claim link** printed by setup. Create the owner account, enroll an authenticator, and finish model setup in the browser. In **Settings → Sign-in & security**, create groups and invite users with a one-time temporary password. [Account setup and permissions](docs/TEAM-ACCOUNTS.md).
 The portal only listens on `https://127.0.0.1:35148` by default.
 
 Add a provider and credentials, then run `lauren chat` to verify your first

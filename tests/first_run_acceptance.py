@@ -69,7 +69,7 @@ print("INSTALL PASS (real installer and checksum-verified local release bundle);
 
 initial = settings.read_bytes()
 (workspace/"lauren.toml").write_text("invalid project settings; must not shadow the initialized home")
-portal = subprocess.Popen([str(bin),"setup","--port","0"],cwd=workspace,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+portal = subprocess.Popen([str(bin),"setup","--private-bearer","--port","0"],cwd=workspace,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 def cleanup_portal():
     if portal.poll() is None:
         portal.terminate()

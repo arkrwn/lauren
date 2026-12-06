@@ -31,7 +31,7 @@ Zsh use `~/.zshrc`. If you selected `cargo install --root DIR` or set
 
 ## First login
 
-1. Run `lauren setup`, then open the private URL it prints. The default port is
+1. Run `lauren setup`, then open the private owner-claim URL it prints. Create the owner password and set up an authenticator in the browser before opening the model wizard. See [Account setup and groups](TEAM-ACCOUNTS.md). The default port is
    **35148** at **https://127.0.0.1:35148**. The secret part after the hash grants local admin
    access for this portal process. Do not share the URL or forward the port.
 2. On a fresh install, Lauren opens the setup guide for **personal**. On an

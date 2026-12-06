@@ -15,7 +15,7 @@ const {chromium} = require("playwright");
   const bin = path.resolve(process.argv[2]);
   const bootstrap = spawnSync(bin,["bootstrap"],{env,encoding:"utf8"});
   assert.equal(bootstrap.status,0,bootstrap.stderr);
-  const portal = spawn(bin,["setup","--port","0"],{env,stdio:["ignore","pipe","pipe"]});
+  const portal = spawn(bin,["setup","--private-bearer","--port","0"],{env,stdio:["ignore","pipe","pipe"]});
   let browser;
   try {
     const [url] = await once(createInterface({input:portal.stdout}),"line",{signal:AbortSignal.timeout(10000)});

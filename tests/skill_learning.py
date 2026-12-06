@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def start():
         global process, origin, bearer, tls
-        process = subprocess.Popen([binary, "setup", "--port", "0"], env=env,
+        process = subprocess.Popen([binary, "setup", "--private-bearer", "--port", "0"], env=env,
                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)

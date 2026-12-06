@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
 
     @contextmanager
     def portal():
-        with subprocess.Popen([binary, "setup", "--port", "0"], env=vault_env,
+        with subprocess.Popen([binary, "setup", "--private-bearer", "--port", "0"], env=vault_env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
             try:
                 reply = re.fullmatch(r"(https://127\.0\.0\.1:\d+)/#([0-9a-f]{64})\s*", proc.stdout.readline())

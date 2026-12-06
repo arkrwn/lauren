@@ -162,7 +162,7 @@ async function main() {
   // A release install seeds the starter before the user runs setup.
   const installStarter = spawnSync(binary, ["bootstrap"], {env, encoding:"utf8"});
   assert.equal(installStarter.status,0,installStarter.stderr);
-  proc = spawn(binary, ["setup","--port","0"], {env, stdio:["ignore","pipe","ignore"]});
+  proc = spawn(binary, ["setup","--private-bearer","--port","0"], {env, stdio:["ignore","pipe","ignore"]});
   const output = createInterface({input:proc.stdout});
   const tokenUrl = await new Promise((resolve,reject) => {
     const timer = setTimeout(() => reject(Error("Portal did not start.")),10000);
