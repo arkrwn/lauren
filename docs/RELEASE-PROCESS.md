@@ -89,6 +89,24 @@ commit secrets, customer information, session IDs, security report bodies,
 or temporary enrollment codes. Keep private security evidence private.
 Use [SECURITY.md](../SECURITY.md) for reporting and incident triage.
 
+## Temporary Cargo resolver workaround
+
+Cargo includes some inactive weak feature dependencies in the lockfile
+([Cargo #10801](https://github.com/rust-lang/cargo/issues/10801)). The temporary
+`serde_with` replacement drops three weak feature links to optional `chrono`;
+Lauren never enables that backend. Its Rust code and licenses remain exactly
+those from the official crate. This is not an audit exemption: the replacement
+is resolved by Cargo, the regenerated lockfile retains the official registry
+package identity and checksum for dependency scanning, and the strict static
+gate checks the local source and approved manifest delta against crates.io.
+The [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543) stays in
+the scanner database.
+
+Remove the replacement and its verifier together once an upstream release or
+supported resolver can produce a clean standard lockfile. Verify the changed
+dependency graph, strict audit and owner/team browser regressions on removal.
+Do not extend the replacement to WebAuthn or other packages to pass a gate.
+
 ## Release manifest and CI
 
 At the release stage, record `.release/evidence.json` from the

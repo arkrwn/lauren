@@ -25,6 +25,16 @@ mkdir -p "$audit_tmp/cargo/registry/index"
 # or bypass fetching. Keep PATH/HOME/Cargo cache for pinned executables.
 unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML CARGO_AUDIT_NO_FETCH       CARGO_AUDIT_IGNORE CARGO_AUDIT_FILE CARGO_AUDIT_DATABASE CARGO_AUDIT_IGNORE_DB 2>/dev/null || :
 status=0
+# The vendored source is still associated with its registry package in Cargo.lock.
+# Authenticate exactly the upstream bytes used by the temporary replacement.
+if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 \
+    https://static.crates.io/crates/serde_with/serde_with-3.25.0.crate \
+    -o "$audit_tmp/serde_with.crate"; then
+    python3 scripts/verify-vendored-serde-with.py "$audit_tmp/serde_with.crate" || status=1
+else
+    printf >&2 'Could not verify vendored serde_with against crates.io.\n'
+    status=1
+fi
 # cargo-audit discovers config through HOME/CARGO_HOME and the working tree.
 # Use an empty tool home and pass the tracked lockfile by absolute path.
 (

@@ -33,3 +33,7 @@ rustix = { version = "1", features = ["fs", "termios", "process"] }
 whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["sqlite-storage-bundled", "tokio-native", "tokio-transport", "ureq-client"] }
 rusqlite = { version = "0.43", default-features = false }
 webauthn-rs = { version = "=0.6.2", default-features = false, features = ["conditional-ui"] }
+
+# See docs/RELEASE-PROCESS.md: verified temporary Cargo #10801 workaround.
+[replace]
+"serde_with:3.25.0" = { path = "vendor/serde_with" }
