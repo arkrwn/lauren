@@ -2,7 +2,7 @@
 use crate::settings_store as store;
 use anyhow::{Context, Result, ensure};
 use lauren::{
-    config::{Profile, Protocol, Provider, secret},
+    config::{Protocol, Provider, secret},
     provider,
     vault::Vault,
 };
@@ -49,7 +49,7 @@ fn resolve(path: &Path, request: Lookup) -> Result<Route> {
         path,
         cfg.vault_path(path),
         &request.name,
-        profile,
+        profile.api_key_env.as_deref(),
         passphrase,
     )?;
     Ok(Route { provider, key })
@@ -59,10 +59,10 @@ fn route_key(
     path: &Path,
     storage: Option<PathBuf>,
     name: &str,
-    profile: &Profile,
+    reference: Option<&str>,
     passphrase: Zeroizing<String>,
 ) -> Result<Option<Zeroizing<String>>> {
-    let key = match profile.api_key_env.as_deref() {
+    let key = match reference {
         Some(reference) => {
             let value = if let Some(storage) = storage {
                 let passphrase = if passphrase.is_empty() {
@@ -107,7 +107,7 @@ pub(super) async fn chat_list(path: PathBuf, request: ChatCatalog) -> Result<ser
     let _slot = LOOKUPS
         .try_acquire()
         .context("Model lookups are busy. Try again shortly.")?;
-    let (route, saved, public) =
+    let Catalog { route, saved, kind } =
         tokio::task::spawn_blocking(move || resolve_chat_catalog(&path, request)).await??;
     let result = match route {
         Some(route) => catalog(route).await.ok(),
@@ -118,9 +118,9 @@ pub(super) async fn chat_list(path: PathBuf, request: ChatCatalog) -> Result<ser
             models.extend(saved);
             models.sort_unstable();
             models.dedup();
-            json!({"models":models,"source":if public {"public"} else {"provider"}})
+            json!({"models":models,"source":if kind == "public" {"public"} else {"provider"}})
         }
-        None => json!({"models":saved,"source":"saved"}),
+        None => json!({"models":saved,"source": if kind == "unconfigured" {kind} else {"saved"}}),
     })
 }
 
@@ -129,6 +129,13 @@ pub(super) async fn chat_list(path: PathBuf, request: ChatCatalog) -> Result<ser
 pub(super) struct ChatCatalog {
     name: String,
     revision: String,
+    provider: Option<String>,
+}
+
+struct Catalog {
+    route: Option<Route>,
+    saved: Vec<String>,
+    kind: &'static str,
 }
 
 fn public_catalog(provider: &Provider) -> Option<Provider> {
@@ -146,10 +153,26 @@ fn public_catalog(provider: &Provider) -> Option<Provider> {
     })
 }
 
-fn resolve_chat_catalog(
-    path: &Path,
-    request: ChatCatalog,
-) -> Result<(Option<Route>, Vec<String>, bool)> {
+fn chat_route_reference<'a>(
+    profile: &'a lauren::config::Profile,
+    provider_name: &str,
+) -> Option<Option<&'a str>> {
+    if profile.provider == provider_name {
+        return Some(profile.api_key_env.as_deref());
+    }
+    let mut references = profile
+        .fallback
+        .iter()
+        .flat_map(|f| &f.models)
+        .filter(|m| m.provider == provider_name)
+        .map(|m| m.api_key_env.as_deref());
+    let first = references.next()?;
+    // Different accounts on the same provider may see different catalogs.
+    // Do not guess which credential to use when the route is ambiguous.
+    references.all(|other| other == first).then_some(first)
+}
+
+fn resolve_chat_catalog(path: &Path, request: ChatCatalog) -> Result<Catalog> {
     ensure!(store::name_valid(&request.name), "Select a saved profile.");
     let (revision, cfg) = store::snapshot(path)?;
     if revision != request.revision {
@@ -159,35 +182,51 @@ fn resolve_chat_catalog(
         .profiles
         .get(&request.name)
         .context("Unknown profile.")?;
+    let provider_name = request.provider.as_deref().unwrap_or(&profile.provider);
     let provider = cfg
         .providers
-        .get(&profile.provider)
+        .get(provider_name)
         .context("Unknown provider.")?;
-    let mut saved = vec![profile.model.clone()];
+    let mut saved = Vec::new();
+    if provider_name == profile.provider {
+        saved.push(profile.model.clone());
+    }
     for fallback in profile
         .fallback
         .iter()
         .flat_map(|fallback| &fallback.models)
     {
-        if fallback.provider == profile.provider && !saved.contains(&fallback.model) {
+        if fallback.provider == provider_name && !saved.contains(&fallback.model) {
             saved.push(fallback.model.clone());
         }
     }
     if let Some(provider) = public_catalog(provider) {
-        return Ok((
-            Some(Route {
+        return Ok(Catalog {
+            route: Some(Route {
                 provider,
                 key: None,
             }),
             saved,
-            true,
-        ));
+            kind: "public",
+        });
     }
+    let reference = chat_route_reference(profile, provider_name).or_else(|| {
+        (provider.protocol == Protocol::OpenaiCompatible
+            && provider.base_url == "http://127.0.0.1:11434/v1")
+            .then_some(None)
+    });
+    let Some(reference) = reference else {
+        return Ok(Catalog {
+            route: None,
+            saved,
+            kind: "unconfigured",
+        });
+    };
     let route = route_key(
         path,
         cfg.vault_path(path),
         &request.name,
-        profile,
+        reference,
         Zeroizing::new(String::new()),
     )
     .ok()
@@ -195,7 +234,11 @@ fn resolve_chat_catalog(
         provider: provider.clone(),
         key,
     });
-    Ok((route, saved, false))
+    Ok(Catalog {
+        route,
+        saved,
+        kind: "provider",
+    })
 }
 
 #[derive(Deserialize)]
@@ -376,6 +419,35 @@ pub(super) async fn billing(path: PathBuf, request: BillingRequest) -> Result<se
 mod billing_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn provider_catalog_only_uses_an_unambiguous_profile_binding() -> Result<()> {
+        let mut profile: lauren::config::Profile = toml::from_str(
+            r#"
+            provider = "primary"
+            model = "first"
+            api_key_env = "PRIMARY_KEY"
+            [[fallback.models]]
+            provider = "secondary"
+            model = "fallback"
+            api_key_env = "SECONDARY_KEY"
+        "#,
+        )?;
+        assert_eq!(
+            chat_route_reference(&profile, "primary"),
+            Some(Some("PRIMARY_KEY"))
+        );
+        assert_eq!(
+            chat_route_reference(&profile, "secondary"),
+            Some(Some("SECONDARY_KEY"))
+        );
+        assert_eq!(chat_route_reference(&profile, "unbound"), None);
+        let routes = &mut profile.fallback.as_mut().unwrap().models;
+        let mut another = routes[0].clone();
+        another.api_key_env = Some("OTHER_ACCOUNT".into());
+        routes.push(another);
+        assert_eq!(chat_route_reference(&profile, "secondary"), None);
+        Ok(())
+    }
     #[test]
     fn chat_public_catalog_only_matches_exact_openrouter_endpoint() {
         let provider = |base: &str| Provider {
