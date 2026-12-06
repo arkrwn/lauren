@@ -36,6 +36,10 @@ use zeroize::Zeroizing;
 pub(super) const SESSION_MAX_AGE_SECS: u64 = 8 * 60 * 60;
 const MAX_SESSIONS: i64 = 32;
 const MAX_FAILED_ATTEMPTS: i64 = 3;
+// A concurrent owner write can briefly make connection setup or an IMMEDIATE
+// transaction wait. Bound the wait so normal contention does not surface as
+// a server error, while a stuck database still fails closed.
+const ACCOUNT_DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 // Version 1: PBKDF2-HMAC-SHA256, 600,000 iterations, 128-bit random salt,
 // 256-bit digest. Version is schema-owned, never taken from HTTP input.
 const ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
@@ -268,7 +272,7 @@ impl AccountStore {
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(Duration::from_millis(250))?;
+        conn.busy_timeout(ACCOUNT_DB_BUSY_TIMEOUT)?;
         conn.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
              PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
@@ -1393,6 +1397,37 @@ mod tests {
             .execute("UPDATE sessions SET expires=0", [])
             .unwrap();
         assert!(!store.authenticate(&fourth).unwrap());
+    }
+
+    #[test]
+    fn owner_status_waits_for_a_brief_exclusive_write() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let (_dir, store, _) = fixture();
+        let mut writer = store.connect().unwrap();
+        let tx = writer
+            .transaction_with_behavior(TransactionBehavior::Exclusive)
+            .unwrap();
+        let (started_tx, started_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let reader = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            done_tx.send(store.has_owner()).unwrap();
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The old 250ms budget returned SQLITE_BUSY here. Do not let the
+        // writer go until the reader has had a chance to encounter that lock.
+        let early = done_rx.recv_timeout(Duration::from_millis(400));
+        tx.commit().unwrap();
+        assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+        assert!(
+            !done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap()
+        );
+        reader.join().unwrap();
     }
 
     #[test]
