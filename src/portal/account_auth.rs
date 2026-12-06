@@ -114,7 +114,7 @@ impl BootstrapKey {
         Ok(Self(hmac::sign(&key, BOOTSTRAP_DOMAIN)))
     }
 
-    fn accepts(&self, supplied: &str) -> bool {
+    pub(super) fn accepts(&self, supplied: &str) -> bool {
         let Some(material) = decode_hex(supplied.as_bytes()).map(Zeroizing::new) else {
             return false;
         };
@@ -782,6 +782,47 @@ impl AccountStore {
             params![digest.as_ref(), kind, owner_session.as_ref().map(|d| d.as_ref())],
         )?;
         Ok(())
+    }
+
+    /// Audit actor lookup only; this does not grant access to any route.
+    pub(super) fn audit_actor(
+        &self,
+        session: &str,
+        team: bool,
+    ) -> Result<Option<(&'static str, String)>> {
+        let Some(hash) = session_hash(session) else {
+            return Ok(None);
+        };
+        let now = epoch()?;
+        let owner = self
+            .connect()?
+            .query_row(
+                "SELECT owner.username FROM sessions JOIN owner ON owner.id=sessions.owner_id
+             WHERE sessions.digest=?1 AND sessions.expires>?2 AND owner.enabled=1",
+                params![hash.as_ref(), now],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(username) = owner {
+            return Ok(Some((
+                if team && !self.totp_enabled()? {
+                    "owner_enrollment"
+                } else {
+                    "owner_account"
+                },
+                username,
+            )));
+        }
+        Ok(self.member(session)?.map(|m| {
+            (
+                match m.phase {
+                    0 => "member_password_setup",
+                    1 => "member_mfa_setup",
+                    _ => "member",
+                },
+                m.username,
+            )
+        }))
     }
 
     pub(super) fn authenticate(&self, session: &str) -> Result<bool> {

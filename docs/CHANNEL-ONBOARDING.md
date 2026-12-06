@@ -90,3 +90,55 @@ but before saving it in the portal, manage that bot directly in BotFather.
 
 References: [Telegram Managed Bots](https://core.telegram.org/bots/features#managed-bots)
 and [Telegram Bot API](https://core.telegram.org/bots/api#getmanagedbottoken).
+
+## Verify runtime and reply evidence
+
+Open **Settings → Operations → Gateway**, start or restart the portal-managed
+gateway, and select **Refresh status**. The row separates three observations:
+
+1. **Saved setup**: a local WhatsApp link or configured credentials and an
+   explicit reply policy. This does not contact the platform.
+2. **Transport ready**: in this process, WhatsApp has finished its initial
+   offline sync and is logged in, Telegram has returned a successful poll, or
+   Slack has sent a Socket Mode `hello`. Reconnecting is reported separately
+   from a process merely running.
+3. **Last reply accepted by platform**: the platform acknowledged a final send.
+   WhatsApp success requires a matching message-class server ACK, not just the
+   local SDK accepting a send; missing or ambiguous acknowledgments time out.
+   This does not prove the intended device received or read it. Failed or timed
+   out sends report **Unconfirmed**; this signal never triggers retries.
+
+This observation is for the gateway this portal started, not an independently
+launched `lauren run`. After saving new settings, restart the gateway before
+testing. Status snapshots contain only channel, profile, state and coarse
+timestamps; no handset number, channel ID, message ID, text, credentials or
+third-party transport URLs. The snapshot is held in memory and is cleared
+when a process stops or restarts. This is an operational view, not an audit
+or retention system.
+
+### Physical WhatsApp acceptance
+
+Use a dedicated test handset and a **different** allowed contact. Do not use an
+owner's or customer's existing number, and do not enable replies for an entire
+address book.
+
+1. QR-link the handset. Confirm **Linked locally · Replies paused** before
+   enabling replies or starting the gateway. Save the separate allowlist and
+   enable replies, then start the gateway.
+2. Refresh until **Transport ready**. From the allowed contact, send a unique
+   test text. Check that **Allowed message observed** or a session in the bot
+   inspector appears, then wait for the first-message takeover window (up to
+   five minutes). Confirm exactly one reply on the sending phone and a
+   corresponding platform acceptance in Gateway. A denied sender must not
+   produce a model request.
+3. Repeat with a different message. Reply manually from the linked handset
+   during the takeover window: there must be no bot reply and no model call.
+   Restart the gateway and confirm neither event produces a duplicate.
+4. Exercise one reconnect and check a brand-new message. Do not count
+   **Configured** or a platform acknowledgment as a substitute for the phone
+   check. Record each tested platform and device separately.
+
+The browser fixture models the readiness states with synthetic metadata. The
+Rust tests exercise bounded private-pipe frames, the WhatsApp queue's durable
+deduplication and owner-takeover gates, and the Slack receipt queue. A fixture
+does not verify a live provider or a physical handset.

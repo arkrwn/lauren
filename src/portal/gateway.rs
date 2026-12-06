@@ -1,3 +1,4 @@
+use crate::daemon::channel_status::{MAX_SNAPSHOT_BYTES, Monitor, Snapshot};
 use crate::settings_store as store;
 use anyhow::{Context, Result, bail, ensure};
 use lauren::config::Profile;
@@ -7,17 +8,81 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    sync::{Arc, Mutex as StdMutex},
+    time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     sync::Mutex,
+    task::JoinHandle,
 };
 use zeroize::Zeroizing;
 
+type Observed = Arc<StdMutex<Option<(Instant, Snapshot)>>>;
+
+struct Managed {
+    child: Child,
+    revision: String,
+    observed: Observed,
+    reader: JoinHandle<()>,
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
 #[derive(Default)]
-pub struct Gateway(Mutex<Option<Child>>);
+pub struct Gateway(Mutex<Option<Managed>>);
+
+async fn collect_status(mut output: impl AsyncRead + Unpin, observed: Observed) {
+    loop {
+        let Ok(size) = output.read_u32().await else {
+            break;
+        };
+        let size = size as usize;
+        if size == 0 || size > MAX_SNAPSHOT_BYTES {
+            break;
+        }
+        let mut frame = vec![0; size];
+        if output.read_exact(&mut frame).await.is_err() {
+            break;
+        }
+        let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&frame) else {
+            break;
+        };
+        if let Ok(mut slot) = observed.lock() {
+            *slot = Some((Instant::now(), snapshot));
+        }
+    }
+    if let Ok(mut slot) = observed.lock() {
+        *slot = None;
+    }
+}
+
+async fn emit_status(ready: tokio::sync::oneshot::Receiver<()>, monitor: Monitor) -> Result<()> {
+    ready.await?;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let bytes = serde_json::to_vec(&monitor.snapshot())?;
+        ensure!(
+            bytes.len() <= MAX_SNAPSHOT_BYTES,
+            "Gateway status exceeds its limit"
+        );
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut out = std::io::stdout().lock();
+            out.write_all(&(bytes.len() as u32).to_be_bytes())?;
+            out.write_all(&bytes)?;
+            out.flush()?;
+            Ok(())
+        })
+        .await??;
+    }
+}
 #[derive(Debug)]
 pub(super) struct VaultRequired;
 
@@ -57,18 +122,26 @@ pub(crate) async fn worker(path: PathBuf) -> Result<()> {
     let cfg = config(&path, &start.revision)?;
     cfg.unlock_with(&path, pass.as_bytes())?;
     drop(pass);
-    crate::daemon::run_inner(cfg, &path, || {
-        std::io::stdout().write_all(b"R")?;
-        std::io::stdout().flush()?;
+    let monitor = Monitor::enabled();
+    let (signal, ready) = tokio::sync::oneshot::channel();
+    let publisher = tokio::spawn(emit_status(ready, monitor.clone()));
+    let result = crate::daemon::run_inner(cfg, &path, monitor, || {
+        let mut out = std::io::stdout().lock();
+        out.write_all(b"R")?;
+        out.flush()?;
+        let _ = signal.send(());
         Ok(())
     })
-    .await
+    .await;
+    publisher.abort();
+    result
 }
 
-async fn stop(child: &mut Option<Child>) -> Result<()> {
-    let Some(process) = child.as_mut() else {
+async fn stop(child: &mut Option<Managed>) -> Result<()> {
+    let Some(managed) = child.as_mut() else {
         return Ok(());
     };
+    let process = &mut managed.child;
     if process.try_wait()?.is_none() {
         let pid = process
             .id()
@@ -105,7 +178,7 @@ impl Gateway {
             .map_err(|_| anyhow::anyhow!("A gateway operation is already in progress."))?;
         let mut ended = false;
         if let Some(child) = slot.as_mut()
-            && child.try_wait()?.is_some()
+            && child.child.try_wait()?.is_some()
         {
             *slot = None;
             ended = true;
@@ -125,6 +198,7 @@ impl Gateway {
                     .to_owned();
                 let startup = tokio::task::spawn_blocking({
                     let path = path.to_owned();
+                    let revision = revision.clone();
                     move || -> Result<Zeroizing<Vec<u8>>> {
                         let cfg = config(&path, &revision)?;
                         let pass = if let Some(storage) = cfg.vault_path(&path) {
@@ -192,15 +266,39 @@ impl Gateway {
                     matches!(ready, Ok(Ok(1))) && marker == *b"R",
                     "Gateway did not start. Check channel credentials, pairing and whether another gateway owns this installation."
                 );
-                *slot = Some(child);
+                let observed: Observed = Arc::new(StdMutex::new(None));
+                let reader = tokio::spawn(collect_status(output, Arc::clone(&observed)));
+                *slot = Some(Managed {
+                    child,
+                    revision,
+                    observed,
+                    reader,
+                });
             }
             _ => bail!("Unknown gateway action."),
         }
-        let (state, message) = if slot.is_some() {
-            (
-                "running",
-                "Gateway started. Verify live delivery with the configured test accounts.",
-            )
+        let mut channels = Snapshot::new();
+        let (state, message) = if let Some(managed) = slot.as_ref() {
+            let current = store::snapshot(path)
+                .ok()
+                .is_some_and(|(revision, _)| revision == managed.revision);
+            if current {
+                if let Ok(observed) = managed.observed.lock()
+                    && let Some((received, snapshot)) = observed.as_ref()
+                    && received.elapsed() <= Duration::from_secs(5)
+                {
+                    channels = snapshot.clone();
+                }
+                (
+                    "running",
+                    "Gateway process running. Transport and reply evidence are shown separately.",
+                )
+            } else {
+                (
+                    "running",
+                    "Gateway uses an earlier configuration. Restart it before testing the saved settings.",
+                )
+            }
         } else if ended {
             (
                 "failed",
@@ -209,6 +307,46 @@ impl Gateway {
         } else {
             ("stopped", "No gateway managed by this portal is running.")
         };
-        Ok(json!({"state":state,"message":message}))
+        Ok(json!({"state":state,"message":message,"channels":channels}))
+    }
+}
+
+#[cfg(test)]
+mod status_pipe_tests {
+    use super::*;
+    use crate::daemon::channel_status::{Channel, ReplyState, Transport};
+
+    #[tokio::test]
+    async fn private_pipe_clears_stale_observations_when_framing_fails() {
+        let monitor = Monitor::enabled();
+        let reporter = monitor.channel("fixture", Channel::Whatsapp);
+        reporter.transport(Transport::Ready);
+        reporter.inbound();
+        reporter.reply(ReplyState::Accepted);
+        let frame = serde_json::to_vec(&monitor.snapshot()).unwrap();
+        let observed: Observed = Arc::new(StdMutex::new(None));
+        let (output, mut writer) = tokio::io::duplex(2 * frame.len());
+        let reader = tokio::spawn(collect_status(output, Arc::clone(&observed)));
+        writer.write_u32(frame.len() as u32).await.unwrap();
+        writer.write_all(&frame).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some((_, current)) = observed.lock().unwrap().as_ref() {
+                    let view = serde_json::to_value(current).unwrap();
+                    assert_eq!(view["fixture"]["whatsapp"]["transport"], "ready");
+                    assert_eq!(view["fixture"]["whatsapp"]["last_reply"], "accepted");
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        writer
+            .write_u32(MAX_SNAPSHOT_BYTES as u32 + 1)
+            .await
+            .unwrap();
+        reader.await.unwrap();
+        assert!(observed.lock().unwrap().is_none());
     }
 }

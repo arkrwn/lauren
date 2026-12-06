@@ -1,0 +1,56 @@
+# Run on the Lauren host as a separate service identity. Use a dedicated
+# client cert and private PKI; the example DNS name is not a real destination.
+data_dir = "/var/lib/vector-lauren-edge"
+
+[sources.audit_spool]
+type = "file"
+include = ["/var/log/lauren-audit/events.jsonl"]
+read_from = "beginning"
+max_line_bytes = 2048
+glob_minimum_cooldown_ms = 1000
+rotate_wait_secs = 300
+
+[transforms.parse_jsonl]
+type = "remap"
+inputs = ["audit_spool"]
+drop_on_abort = true
+drop_on_error = true
+source = '''
+. = object!(parse_json!(string!(.message)))
+'''
+
+[transforms.valid_schema]
+type = "filter"
+inputs = ["parse_jsonl"]
+condition = '.schema == "lauren.audit.v1" && .service == "lauren"'
+
+[transforms.audit_fields]
+type = "remap"
+inputs = ["valid_schema"]
+# Strip collector metadata such as local paths and hostnames.
+source = '''
+. = {
+  "schema": .schema, "service": .service, "source": .source,
+  "event_id": .event_id, "request_id": .request_id, "instance": .instance,
+  "ts": .ts, "action": .action, "stage": .stage, "outcome": .outcome,
+  "status_code": .status_code, "actor_kind": .actor_kind, "actor_id": .actor_id,
+  "claimed_actor_id": .claimed_actor_id, "target_id": .target_id,
+  "suppressed_rejections_total": .suppressed_rejections_total,
+  "suppressed_observations_total": .suppressed_observations_total
+}
+'''
+
+[sinks.secure_forward]
+type = "vector"
+inputs = ["audit_fields"]
+routing.endpoints = ["https://siem-collector.example.invalid:7443"]
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 268435488
+buffer.when_full = "block"
+tls.enabled = true
+tls.ca_file = "/etc/vector/pki/siem-server-ca.pem"
+tls.crt_file = "/etc/vector/pki/lauren-client.pem"
+tls.key_file = "/etc/vector/pki/lauren-client.key"
+tls.verify_certificate = true
+tls.verify_hostname = true

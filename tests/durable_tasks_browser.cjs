@@ -13,6 +13,8 @@ const {chromium} = require("playwright");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lauren-task-browser-"));
 const task = "Browser fixture: durable schedule should run only once.";
+const completeTask = "Browser fixture: save and review a completed result.";
+const completedReply = "The complete result is encrypted and recoverable.";
 const modelRequests = [];
 let modelHit;
 const sawModel = new Promise(resolve => { modelHit = resolve; });
@@ -23,10 +25,19 @@ const provider = http.createServer(async (req, res) => {
     assert.equal(req.url, "/v1/chat/completions");
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    modelRequests.push(JSON.parse(Buffer.concat(chunks)));
-    modelHit();
-    // Intentionally do not respond: simulate the portal stopping mid-run.
-    res.on("close", () => {});
+    const body = JSON.parse(Buffer.concat(chunks));
+    modelRequests.push(body);
+    const prompt = body.messages.at(-1)?.content;
+    if (prompt === completeTask) {
+      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+        choices:[{message:{content:completedReply}}],
+      }));
+    } else {
+      assert.equal(prompt, task);
+      modelHit();
+      // Intentionally do not respond: simulate the portal stopping mid-run.
+      res.on("close", () => {});
+    }
   } catch (e) {
     res.writeHead(500).end();
     console.error(e);
@@ -36,7 +47,7 @@ provider.on("connection", socket => {
   sockets.add(socket);
   socket.once("close", () => sockets.delete(socket));
 });
-let running, browser;
+let running, browser, portalPort = "0";
 const binary = path.resolve(process.argv[2] || "target/debug/lauren");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function stop() {
@@ -48,7 +59,7 @@ async function stop() {
   running = null;
 }
 async function launch(env) {
-  running = spawn(binary, ["portal", "--port", "0"], {env, stdio:["ignore","pipe","pipe"]});
+  running = spawn(binary, ["portal", "--port", portalPort], {env, stdio:["ignore","pipe","pipe"]});
   let errors = "";
   running.stderr.on("data", data => { errors += data; });
   const lines = readline.createInterface({input:running.stdout});
@@ -59,14 +70,16 @@ async function launch(env) {
       wait(10000).then(() => { throw Error("Portal unavailable: " + errors); }),
     ]);
     assert.match(url, /^https:\/\/127\.0\.0\.1:\d+\/#\w+$/);
+    portalPort = new URL(url).port;
     return url;
   } finally {
     lines.close();
   }
 }
-async function tasks(url) {
+async function tasks(url, mobile = false) {
   const origin = new URL(url).origin;
-  const ctx = await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:"block",timezoneId:"UTC"});
+  const ctx = await browser.newContext({ignoreHTTPSErrors:true,serviceWorkers:"block",timezoneId:"UTC",
+    viewport:mobile ? {width:390,height:844} : {width:1340,height:920}});
   await ctx.route("**/*", route => {
     if (new URL(route.request().url()).origin === origin) return route.continue();
     return route.abort();
@@ -74,7 +87,23 @@ async function tasks(url) {
   const page = await ctx.newPage();
   await page.goto(url);
   await page.locator("#sections").getByRole("button", {name:"Tasks",exact:true}).click();
-  return {ctx,page,row:page.locator("#job-list > li").filter({hasText:task})};
+  return {ctx,page,row:row(page,task),complete:row(page,completeTask)};
+}
+function row(page, text) {
+  return page.locator("#job-list > li").filter({hasText:text});
+}
+function checkpoint(locator, state) {
+  return locator.and(locator.page().locator(`[data-checkpoint="${state}"]`));
+}
+async function schedule(page, prompt, due) {
+  const form = page.locator("#schedule-form");
+  if (!(await form.isVisible())) await page.getByText("Schedule once", {exact:true}).click();
+  await form.getByLabel("Scheduled task").fill(prompt);
+  await form.getByLabel("Run at").fill(due.toISOString().slice(0,16));
+  await form.getByRole("checkbox", {name:"Let this profile send the task to its model at that time"}).check();
+  await form.getByRole("checkbox", {name:"Keep this schedule after portal restart"}).check();
+  await form.getByRole("button", {name:"Schedule task",exact:true}).click();
+  await checkpoint(row(page,prompt),"pending").waitFor();
 }
 (async () => {
   await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
@@ -93,38 +122,62 @@ soul = "Synthetic private assistant"
     LAUREN_VAULT_PASSWORD_FILE:unlock, NO_PROXY:"127.0.0.1,localhost"};
   delete env.LAUREN_VAULT_PASSWORD;
   browser = await chromium.launch({executablePath:process.env.LAUREN_TEST_CHROMIUM || undefined});
-  const first = await tasks(await launch(env));
-  await first.page.getByText("Schedule once", {exact:true}).click();
-  const form = first.page.locator("#schedule-form");
-  await form.getByLabel("Scheduled task").fill(task);
+  const firstUrl = await launch(env);
+  const first = await tasks(firstUrl);
   // The normal browser control exposes minutes, not seconds.
   const due = new Date(Math.ceil((Date.now()+24_000)/60_000)*60_000);
-  await form.getByLabel("Run at").fill(due.toISOString().slice(0,16));
-  await form.getByRole("checkbox", {name:"Let this profile send the task to its model at that time"}).check();
-  await form.getByRole("checkbox", {name:"Keep this schedule after portal restart"}).check();
-  await form.getByRole("button", {name:"Schedule task",exact:true}).click();
-  await first.row.filter({hasText:"Survives portal restart"}).waitFor();
+  await schedule(first.page,task,due);
+  await schedule(first.page,completeTask,due);
   assert.equal(modelRequests.length, 0);
+  const refs = [await first.row.getAttribute("data-run-ref"),await first.complete.getAttribute("data-run-ref")];
+  assert.match(refs[0], /^[0-9a-f]{64}$/);
+  assert.match(refs[1], /^[0-9a-f]{64}$/);
+  assert.notEqual(refs[0],refs[1]);
+
+  const mobile = await tasks(firstUrl,true);
+  await checkpoint(mobile.row,"pending").waitFor();
+  assert.equal(await mobile.row.getAttribute("data-run-ref"),refs[0]);
+  assert.equal(await mobile.complete.getAttribute("data-run-ref"),refs[1]);
+  assert.equal(modelRequests.length,0,"opening Tasks on another device does not dispatch");
+  await mobile.ctx.close();
   await first.ctx.close();
   await stop();
 
-  const second = await tasks(await launch(env));
-  await second.row.filter({hasText:"Survives portal restart"}).waitFor();
+  const second = await tasks(await launch(env),true);
+  await checkpoint(second.row,"pending").waitFor();
+  assert.equal(await second.row.getAttribute("data-run-ref"),refs[0]);
   assert.equal(modelRequests.length, 0, "opening Tasks does not call the model");
   await Promise.race([sawModel, wait(90_000).then(() => { throw Error("Scheduled task never reached provider"); })]);
-  assert.equal(modelRequests.length, 1);
-  assert.deepEqual(modelRequests[0].messages.filter(i => i.role === "user").map(i => i.content), [task]);
-  assert(Buffer.byteLength(JSON.stringify(modelRequests[0].messages)) < 2048);
+  await checkpoint(second.row,"claimed").waitFor();
+  await checkpoint(second.complete,"completed").waitFor();
+  assert.equal(await second.row.getAttribute("data-run-ref"),refs[0]);
+  assert.equal(await second.complete.getAttribute("data-run-ref"),refs[1]);
+  assert.equal(modelRequests.length, 2);
+  assert.deepEqual(modelRequests.map(r=>r.messages.filter(i => i.role === "user").map(i => i.content)).sort(),
+    [[task],[completeTask]].sort());
+  assert(modelRequests.every(r=>Buffer.byteLength(JSON.stringify(r.messages)) < 2048));
+  // Draft review should also persist without a model call.
+  await second.page.getByRole("button",{name:"Drafts",exact:true}).click();
+  const draft = second.page.getByRole("article").filter({hasText:completeTask});
+  await draft.getByRole("button",{name:"Mark reviewed",exact:true}).click();
+  await draft.getByText("Reviewed locally",{exact:true}).waitFor();
+  assert.equal(modelRequests.length, 2, "review does not dispatch");
   await stop();
   await second.ctx.close();
 
   const third = await tasks(await launch(env));
-  await third.row.filter({hasText:"Not rerun automatically"}).waitFor();
+  await checkpoint(third.row,"interrupted").filter({hasText:"Not rerun automatically"}).waitFor();
+  await checkpoint(third.complete,"completed").filter({hasText:completedReply}).waitFor();
+  assert.equal(await third.row.getAttribute("data-run-ref"),refs[0]);
+  assert.equal(await third.complete.getAttribute("data-run-ref"),refs[1]);
+  await third.page.getByRole("button",{name:"Drafts",exact:true}).click();
+  await third.page.getByRole("article").filter({hasText:completeTask}).getByText("Reviewed locally",{exact:true}).waitFor();
+  await third.page.getByRole("button",{name:"Runs",exact:true}).click();
   await third.page.reload();
-  await third.row.filter({hasText:"Not rerun automatically"}).waitFor();
+  await checkpoint(third.row,"interrupted").filter({hasText:"Not rerun automatically"}).waitFor();
   await wait(500);
-  assert.equal(modelRequests.length, 1, "no duplicate provider call after restart and reload");
-  console.log("Durable Tasks browser: submitted in UI, restored pending, claimed once, stopped mid-provider, Needs review shown after restart/reload; one bounded provider body.");
+  assert.equal(modelRequests.length, 2, "no duplicate provider call after restart and reload");
+  console.log("Durable Tasks browser: desktop/mobile, stable refs, restored pending, claimed once, saved and reviewed completion, interruption shown, no replay or history.");
 })().catch(e => {
   process.exitCode = 1;
   console.error(e);

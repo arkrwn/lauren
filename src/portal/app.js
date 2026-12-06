@@ -194,7 +194,7 @@ async function streamChat(body, update, signal, complete) {
     throw Error(failure.error || "Chat request failed.");
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
-  let buffered = "", text = "", done = false, usage = null, review = null;
+  let buffered = "", text = "", done = false, usage = null, review = null, memorySources = null;
   try {
     while (true) {
       const packet = await reader.read();
@@ -205,7 +205,7 @@ async function streamChat(body, update, signal, complete) {
         const line = JSON.parse(buffered.slice(0,end));
         buffered = buffered.slice(end+1);
         if (line.error) throw Error(line.error);
-        if (line.done) { done=true; usage=line.usage; review=line.review; break; }
+        if (line.done) { done=true; usage=line.usage; review=line.review; memorySources=line.memory_sources; break; }
         if (typeof line.delta !== "string") throw Error("Invalid chat stream.");
         text += line.delta;
         update(text);
@@ -218,7 +218,7 @@ async function streamChat(body, update, signal, complete) {
     reader.releaseLock();
   }
   if (!done || !text.trim()) throw Error("The response ended before a complete reply arrived.");
-  complete?.(usage,review);
+  complete?.(usage,review,memorySources);
   return text;
 }
 function stopPreview() {
@@ -414,11 +414,17 @@ async function openProfile(name) {
   if (selected !== name) {
     telegramFlow = null;
     learningEpoch++;
+    correctionUndo = null;
     $("skill-learning-form").reset();
     $("skill-learning-status").textContent = "";
     $("skill-learning-proposal").replaceChildren();
     $("skill-learning-evidence").replaceChildren();
     $("skill-learning-review").hidden = true;
+    $("skill-learning-fixtures").hidden = true;
+    $("skill-learning-fixtures").reset();
+    $("skill-learning-evaluation-status").textContent = "";
+    $("skill-learning-versions").hidden = true;
+    $("skill-learning-history").replaceChildren();
     clearTimeout(telegramTimer);
     $("telegram-link-passphrase").value = "";
   }
@@ -522,7 +528,7 @@ async function openProfile(name) {
   $("chat-form").elements.prompt.value = currentThread(name).draft || "";
   window.laurenVoice?.configure(result.speech);
   const needsSetup = !result.settings.model || providerKeyMissing;
-  $("overview-setup").hidden = !needsSetup;
+  renderOnboarding();
   $("get-started").hidden = !needsSetup;
   $("overview-insight").textContent = needsSetup ? "Connect a model to start using this profile."
     : providerUnlockMode === "manual" ? "Enable model access in Settings → Vault."
@@ -840,6 +846,58 @@ $("provider-preset").onchange = event => {
 };
 const wizard = $("quick-setup"), setup = $("setup-form"), setupFields = setup.elements;
 let setupSnapshot = null, setupBusy = false, catalogEpoch = 0;
+let onboardingOwnerMfa = false;
+function onboardingKey(name) { return "laurenFirstReply:" + historyScope + ":" + name; }
+function renderOnboarding() {
+  const card = $("overview-setup"), test = $("onboarding-test");
+  if (!selected) { card.hidden = true; return; }
+  const model = $("overview-model").textContent;
+  const missing = !model || providerKeyMissing;
+  const locked = !missing && providerUnlockMode === "manual";
+  let checked = false;
+  try { checked = !missing && !locked && sessionStorage.getItem(onboardingKey(selected)) === revision; } catch {}
+  card.hidden = false;
+  if (checked) card.open = false;
+  $("onboarding-owner").hidden = !ownerAccounts;
+  $("onboarding-owner-status").textContent = "Owner signed in.";
+  $("onboarding-mfa").hidden = !ownerAccounts;
+  $("onboarding-mfa-status").textContent = onboardingOwnerMfa ? "Authenticator enrolled." : "Add an authenticator in Sign-in settings.";
+  $("onboarding-model-status").textContent = missing ? (model ? "Save the provider credential before chatting." : "Pick a provider and model.") : "Saved: " + model;
+  $("onboarding-reply-status").textContent = checked ? "A reply completed in this tab with these settings."
+    : missing ? "Configure a model first." : locked ? "Enable model access in Vault." : "Opens a draft. Nothing is sent until you press Send.";
+  $("onboarding-invite").hidden = !teamEnabled || !onboardingOwnerMfa;
+  test.disabled = missing;
+  test.textContent = locked ? "Open Vault for Chat" : "Open test chat";
+}
+function markOnboardingReply(name, rev) {
+  if (!chats.has(name)) return;
+  try { sessionStorage.setItem(onboardingKey(name),rev); } catch {}
+  if (selected === name) renderOnboarding();
+}
+$("onboarding-configure").onclick = openSetupWizard;
+$("onboarding-test").onclick = () => {
+  if (providerUnlockMode === "manual") { navigate("vault"); return; }
+  const form = $("chat-form");
+  navigate("chat");
+  const thread = currentThread(selected);
+  // No synthetic request, and never replace a draft the owner started.
+  if (!thread.pending && !form.elements.prompt.value.trim()) {
+    form.elements.prompt.value = thread.draft = "Reply with one short sentence to confirm this chat works.";
+    fitChatComposer();
+    saveHistory(selected);
+  }
+  form.elements.prompt.focus();
+};
+function setupRecovery(message, kind) {
+  $("setup-status").textContent = message;
+  $("setup-recovery").hidden = !kind;
+  $("setup-focus-model").hidden = kind !== "catalog";
+  $("setup-open-model").hidden = kind !== "catalog" && kind !== "model";
+  $("setup-reload-profile").hidden = kind !== "stale";
+}
+$("setup-focus-model").onclick = () => setupFields.model.focus();
+$("setup-open-model").onclick = () => { wizard.close(); navigate("model"); };
+$("setup-reload-profile").onclick = () => location.reload();
 function setupStage(onModel) {
   $("setup-welcome").hidden = onModel;
   $("setup-model").hidden = !onModel;
@@ -861,7 +919,7 @@ function setupSelectProvider() {
   catalogEpoch++;
   $("setup-catalog").disabled=false;
   $("setup-model-list").hidden=true;
-  $("setup-status").textContent="";
+  setupRecovery("",null);
   const name = setupFields.provider.value;
   const old = setupSnapshot.provider;
   const preset = providerPresets.find(p=>p.id===name && (!providers[name] || providers[name].base_url===p.base_url));
@@ -932,7 +990,7 @@ $("setup-catalog").onclick = async () => {
   const chosen = setupFields.provider.value, epoch = ++catalogEpoch, button = $("setup-catalog");
   const {name,revision:rev} = setupSnapshot;
   button.disabled=true;
-  $("setup-status").textContent="Finding models…";
+  setupRecovery("Finding models…",null);
   $("setup-model-list").hidden=true;
   try {
     const {models}=await api("setup/models",{name,revision:rev,provider:chosen,secret:setupFields.secret.value.trim()},AbortSignal.timeout(11000));
@@ -942,10 +1000,16 @@ $("setup-catalog").onclick = async () => {
     }));
     $("setup-model-picker").selectedIndex=-1;
     $("setup-model-list").hidden=!models.length;
-    $("setup-status").textContent=models.length ? models.length+" models available. Pick one or enter an ID."
-      : "No models found. Enter a model ID.";
+    setupRecovery(models.length ? models.length+" models available. Pick one or enter an ID."
+      : "No models found. Enter a model ID from your provider.", models.length ? null : "catalog");
   } catch(error) {
-    if (epoch === catalogEpoch) $("setup-status").textContent=error.message;
+    if (epoch !== catalogEpoch) return;
+    if (error.status === 409) setupRecovery("Profile settings changed. Reload before trying again.", "stale");
+    else if (error.status === 401 || error.status === 403)
+      setupRecovery("Model discovery was not authorized. Check the key or enter a model ID manually.", "catalog");
+    else setupRecovery(chosen === "ollama"
+      ? "Could not list local models. Check that Ollama is running on the Lauren host, or enter a model ID manually."
+      : "Could not list models. Check provider access, or enter a model ID manually.", "catalog");
   } finally {
     if (epoch === catalogEpoch) button.disabled=false;
   }
@@ -961,7 +1025,7 @@ setup.onsubmit = async event => {
   const secret = setupFields.secret.value.trim(), passphrase = setupFields.passphrase.value;
   const confirm = setupFields.confirm.value;
   if (secret && (new TextEncoder().encode(passphrase).length < 12 || (!activeVault && passphrase !== confirm))) {
-    $("setup-status").textContent = "Use at least 12 bytes and confirm the new passphrase.";
+    setupRecovery("Use at least 12 bytes and confirm the new passphrase.",null);
     return;
   }
   const body = {name:configured.name,revision:configured.revision,provider:setupFields.provider.value,
@@ -969,7 +1033,7 @@ setup.onsubmit = async event => {
   const controls = Array.from(setup.querySelectorAll("button,input,select"));
   setupBusy = true;
   controls.forEach(el => el.disabled = true);
-  $("setup-status").textContent = "Saving your model…";
+  setupRecovery("Saving your model…",null);
   try {
     await api("setup/model",body,AbortSignal.timeout(20000));
     await openProfile(configured.name);
@@ -978,7 +1042,21 @@ setup.onsubmit = async event => {
     refreshChatUnlock();
     $("chat-form").elements.prompt.focus();
   } catch (error) {
-    $("setup-status").textContent = error.status === 409 ? "Settings changed. Close setup, refresh and try again." : error.message;
+    if (error.status === 409) setupRecovery("Settings changed. Reload settings before saving; secret fields will be cleared.","stale");
+    else {
+      const localSetupHelp = {
+        "Enter a model ID of up to 256 bytes.":"Check the model ID. Copy the exact ID from your provider and try again.",
+        "Enter an API key before opening chat.":"This provider needs a key before Chat can send a message.",
+        "Enter an API key when switching to this provider.":"Enter a key that belongs to the new provider, not the previous one.",
+        "Invalid API key.":"Check the key for accidental line breaks or whitespace.",
+        "Cannot unlock the vault.":"Vault did not open. Enter the existing Vault passphrase, not the owner login password.",
+        "Configured vault file is missing. Recover it before saving.":"The configured Vault is missing on the host. Recover it before saving a key."
+      };
+      setupRecovery(error.status === 429 ? "Setup is busy. Wait a moment and try saving again."
+        : Object.hasOwn(localSetupHelp,error.message) ? localSetupHelp[error.message]
+        : "The model setup could not be completed. Check the model ID and re-enter any required key and Vault passphrase.","model");
+    }
+    setupFields.passphrase.value = setupFields.confirm.value = "";
   } finally {
     setupBusy = false;
     setupFields.secret.value = "";
@@ -1446,13 +1524,31 @@ function renderWhatsAppSetup() {
     ? "Enable replies and save, then start or restart Gateway. Send your test message from an allowed contact, not the linked handset."
     : "Replies can stay off without contacts. Add a different WhatsApp number to enable replies; the linked handset cannot be its own allowed contact.";
 }
+let gatewayObserved = null;
+function gatewayChannelLabel(bot, channel) {
+  if (!bot[channel]) {
+    return channel === "whatsapp" && bot.whatsappLink === "linked" ? "Linked locally · Replies paused"
+      : channel === "telegram" && bot.name === selected && telegramLinked ? "Bot linked · Replies paused" : "Off";
+  }
+  const saved = channel === "whatsapp"
+    ? bot.whatsappLink === "linked" ? "Linked locally · Configured" : "Configured · Link unverified"
+    : "Configured";
+  const map = gatewayObserved?.revision === revision ? gatewayObserved.channels : null;
+  const runtime = map && Object.hasOwn(map,bot.name) ? map[bot.name]?.[channel] : null;
+  if (!runtime) return saved + " · Transport not observed";
+  const transport = {starting:"Connecting",ready:"Transport ready",reconnecting:"Reconnecting",unavailable:"Transport unavailable"};
+  const reply = runtime.last_reply === "accepted" ? "Last reply accepted by platform"
+    : runtime.last_reply === "unconfirmed" ? "Last reply unconfirmed"
+    : runtime.last_inbound ? "Allowed message observed · No reply sent yet" : "No reply observed";
+  const displayTime = value => Number.isSafeInteger(value) && value > 0 && value < 8e12
+    ? " (" + new Date(value * 1000).toLocaleString() + ")" : "";
+  const laterInbound = runtime.last_reply_at && runtime.last_inbound > runtime.last_reply_at
+    ? " · Newer allowed message observed" + displayTime(runtime.last_inbound) : "";
+  return saved + " · " + (transport[runtime.transport] || "Transport not observed") + " · " + reply + displayTime(runtime.last_reply_at) + laterInbound;
+}
 function renderWhatsAppSummary() {
   $("gateway-profiles").replaceChildren();
-  for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>{
-    if (c === "whatsapp" && bot.whatsappLink === "linked" && !bot.whatsapp) return "Linked · Replies paused";
-    if (c === "whatsapp" && bot.whatsappLink === "unverified") return "Configured · Link unverified";
-    return bot[c] ? "Configured" : "Off";
-  })]);
+  for (const bot of botProfiles) addRow($("gateway-profiles"),[bot.name,...["telegram","slack","whatsapp"].map(c=>gatewayChannelLabel(bot,c))]);
   const active = botProfiles.find(bot=>bot.name===selected);
   const channels = ["telegram","slack","whatsapp"].filter(c => active?.[c])
     .map(c => ({telegram:"Telegram",slack:"Slack",whatsapp:"WhatsApp"})[c]);
@@ -1703,6 +1799,24 @@ $("chat-options").addEventListener("keydown",event => {
   details.open = false;
   details.querySelector("summary").focus({preventScroll:true});
 });
+function memoryProof(row, sources) {
+  const detail = document.createElement("details"), label = document.createElement("summary");
+  detail.className = "memory-proof";
+  label.textContent = "Memory included in this reply";
+  const list = document.createElement("ul"), note = document.createElement("p");
+  note.textContent = "These statements were sent as context. This does not prove the model relied on them.";
+  for (const source of sources) {
+    const item = document.createElement("li"), category = source.kind === "fact" ? "Owner-stated fact" : "Tentative assumption";
+    const observed = Number.isSafeInteger(source.observed_at) && source.observed_at > 0
+      ? " (" + new Date(source.observed_at*1000).toLocaleDateString() + ")" : "";
+    item.textContent = category + " · " + source.source + observed + ": " + source.text;
+    list.append(item);
+  }
+  const manage = document.createElement("button");
+  manage.type = "button"; manage.textContent = "Review or correct memory";
+  manage.onclick = () => navigate("memory", true, false, manage);
+  detail.append(label,note,list,manage); row.append(detail);
+}
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const lines = $("chat-lines");
@@ -1720,6 +1834,9 @@ function renderChat() {
     if (!thread.pending) addEditAction(row,selected,thread,index);
     const answer = appendRecord(lines,"Lauren",reply,true,true);
     presentation?.reply(answer,reply,pair);
+    if (thread.memoryProof?.pair === pair && thread.memoryProof.sources.length) {
+      memoryProof(answer,thread.memoryProof.sources);
+    }
   }
   if (thread.pendingPrompt) presentation?.attachToRow(appendRecord(lines,"You",thread.pendingPrompt),thread.pendingFiles);
   if (thread.partial) {
@@ -2369,6 +2486,7 @@ $("chat-form").onsubmit = async event => {
   thread.accessFailed = false;
   thread.accessIssue = "";
   try {
+    let recalled = [];
     const reply = await streamChat(body,value => {
       thread.partial = value;
       if (name !== selected || currentThread(name) !== thread) return;
@@ -2380,16 +2498,21 @@ $("chat-form").onsubmit = async event => {
         line.textContent = value;
         if (following) viewport.scrollTop = viewport.scrollHeight;
       } else renderChat();
-    },thread.abort.signal,(usage,review)=>{
+    },thread.abort.signal,(usage,review,sources)=>{
+      if (Array.isArray(sources)) recalled = sources.slice(0,4).filter(item => item &&
+        ["fact","assumption"].includes(item.kind) && typeof item.text === "string" && item.text.length <= 300 &&
+        typeof item.source === "string" && item.source.length <= 80);
       recordUsage(thread,usage);
       if (body.review_format && typeof review?.note === "string" && review.note.length <= 240) {
         thread.reviewNote = "Format check: " + review.note;
       }
     });
     const pair = [prompt,reply];
+    thread.memoryProof = {pair,sources:recalled};
     presentation?.success(thread,pair,attachments);
     thread.turns = [...thread.turns,pair].slice(-40);
     thread.count++;
+    markOnboardingReply(name,body.revision);
     if (chats.has(name)) saveHistory(name);
     const state = chats.get(name);
     if (ownerAccounts && state?.keep && state.threads.includes(thread) && thread.syncRevision && !thread.syncPaused) {
@@ -2451,9 +2574,14 @@ async function refreshTasks() {
     jobs.sort((a,b)=>rank(a)-rank(b) || (rank(a) === 1 ? a.run_at-b.run_at : b.id-a.id));
     for (const job of jobs) {
       const state = job.state === "needs_review" ? "Needs review" : job.state;
-      const title = "#" + job.id + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + state;
+      const reference = job.durable ? "Run " + job.run_ref.slice(0,10) : "#" + job.id;
+      const phase = {pending:"Pending",claimed:"Dispatch claimed",completed:"Result saved",failed:"No result saved",stopped:"Stopped",interrupted:"Interrupted after claim",missed:"Missed before claim",configuration_changed:"Configuration changed",capacity:"Capacity reached",uncertain:"Outcome uncertain"}[job.checkpoint];
+      const title = reference + " · " + (job.mode === "worker" ? "Worker: " + job.target : job.source + " → " + job.target) + " · " + state;
       const time = job.run_at ? "\n\nScheduled for " + new Date(job.run_at * 1000).toLocaleString() + (job.durable && job.state === "scheduled" ? " · Survives portal restart" : "") : "";
-      const row = appendRecord(list,title,job.task + time + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+      const checkpoint = phase ? "\n\nCheckpoint: " + phase : "";
+      const row = appendRecord(list,title,job.task + time + checkpoint + (job.reply ? "\n\nResult: " + job.reply : job.error ? "\n\n" + job.error : ""));
+      row.dataset.runRef = job.run_ref;
+      if (job.checkpoint) row.dataset.checkpoint = job.checkpoint;
       if (["scheduled","running"].includes(job.state) && job.source === name) {
         const stop = document.createElement("button");
         stop.type = "button";
@@ -2461,9 +2589,9 @@ async function refreshTasks() {
         stop.onclick = async () => {
           stop.disabled = true;
           try {
-            await api("chat/jobs/cancel",{name,id:job.id});
+            await api("chat/jobs/cancel",{name,run_ref:job.run_ref});
             if (selected === name && panel === "tasks") {
-              status.textContent = (job.state === "scheduled" ? "Schedule #" + job.id + " cancelled." : "Task #" + job.id + " stopped locally.");
+              status.textContent = (job.state === "scheduled" ? "Schedule " + reference + " cancelled." : "Task " + reference + " stopped locally.");
               await refreshTasks();
             }
           } catch (error) {
@@ -2478,7 +2606,7 @@ async function refreshTasks() {
           cancelPlan.onclick = async () => {
             cancelPlan.disabled = true;
             try {
-              const result = await api("chat/jobs/cancel",{name,id:job.id,series:true});
+              const result = await api("chat/jobs/cancel",{name,run_ref:job.run_ref,series:true});
               if (selected === name && panel === "tasks") {
                 status.textContent = "Cancelled " + result.cancelled + " pending runs.";
                 await refreshTasks();
@@ -2492,7 +2620,7 @@ async function refreshTasks() {
       }
     }
     if (lastTaskLaunch?.name === name) {
-      const latest = jobs.find(job=>job.id === lastTaskLaunch.id);
+      const latest = jobs.find(job=>job.run_ref === lastTaskLaunch.runRef);
       if (latest?.state === "failed") {
         setTaskFeedback("Task #" + latest.id + " failed. " + (latest.error || "Check the task result."),true,Boolean(latest.error?.includes("Vault")));
         lastTaskLaunch = null;
@@ -2531,7 +2659,7 @@ async function refreshPrepared() {
       article.className = "surface prepared-draft";
       heading.textContent = item.requested_task;
       source.className = "note";
-      source.textContent = (item.scheduled ? "Scheduled task" : item.mode === "consult" ? "Consultation" : "Worker task") + " · " + item.target + " · #" + item.id;
+      source.textContent = (item.scheduled ? "Scheduled task" : item.mode === "consult" ? "Consultation" : "Worker task") + " · " + item.target + " · " + (item.durable ? "Run " + item.run_ref.slice(0,10) : "#" + item.id);
       state.textContent = {pending:"Needs review",reviewed:"Reviewed locally",dismissed:"Dismissed"}[item.review];
       state.className = "prepared-state";
       draft.className = "prepared-text";
@@ -2545,7 +2673,7 @@ async function refreshPrepared() {
         button.onclick = async () => {
           for (const child of buttons.children) child.disabled = true;
           try {
-            await api("chat/prepared/review",{name,id:item.id,review:value});
+            await api("chat/prepared/review",{name,run_ref:item.run_ref,review:value});
             if (current()) {
               await refreshPrepared();
               list.querySelector("[data-draft='" + item.id + "'] h3")?.focus({preventScroll:true});
@@ -2634,7 +2762,7 @@ action($("job-form"), async () => {
     const result = await api("chat/jobs/start",body);
     if (selected !== source) return;
     form.elements.prompt.value = "";
-    lastTaskLaunch = {name:source,id:result.id};
+    lastTaskLaunch = {name:source,runRef:result.run_ref};
     setTaskFeedback("Task #" + result.id + " started. Follow it in Recent tasks.");
     if (panel === "tasks" && taskView === "runs") await refreshTasks();
   } catch(error) {
@@ -2687,8 +2815,11 @@ async function skillLearning(action, values = {}) {
   const name = selected, epoch = ++learningEpoch;
   const status = $("skill-learning-status"), proposal = $("skill-learning-proposal");
   const evidence = $("skill-learning-evidence"), review = $("skill-learning-review");
+  const fixtures = $("skill-learning-fixtures"), evaluation = $("skill-learning-evaluation-status");
+  const versions = $("skill-learning-versions"), history = $("skill-learning-history");
   const current = () => name === selected && epoch === learningEpoch;
-  review.hidden = true;
+  review.hidden = fixtures.hidden = versions.hidden = true;
+  history.replaceChildren(); evaluation.textContent = "";
   proposal.replaceChildren();
   evidence.replaceChildren();
   status.textContent = "Loading workflow evidence…";
@@ -2699,7 +2830,8 @@ async function skillLearning(action, values = {}) {
     const states = {insufficient:"Needs three distinct successful runs.",
       inconsistent:"The runs do not agree on a clear procedure.",
       counterexample:"A counterexample blocks the proposal.",
-      ready:result.reviewed ? "Proposal reviewed; not enabled." : "Proposal ready to review."};
+      ready:result.reviewed ? "Proposal reviewed; not enabled." :
+        result.evaluation?.passed ? "Proposal ready to review." : "Check this proposal with offline fixtures."};
     status.textContent = result.deleted ? "No evidence remains." : states[result.state] || "No workflow evidence.";
     for (const step of result.proposal || []) {
       const item = document.createElement("li");
@@ -2713,8 +2845,36 @@ async function skillLearning(action, values = {}) {
       forget.onclick = () => skillLearning("forget",{workflow:result.workflow,run:record.run,revision:result.revision});
       item.append(forget);
     }
-    review.hidden = result.state !== "ready" || result.reviewed;
+    const lines = value => value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    fixtures.hidden = result.state !== "ready" || result.reviewed;
+    fixtures.elements.positive.value = result.evaluation?.positive?.join("\n") ?? "";
+    fixtures.elements.negative.value = result.evaluation?.negative?.join("\n") ?? "";
+    fixtures.onsubmit = event => {
+      event.preventDefault();
+      void skillLearning("evaluate", {workflow:result.workflow,revision:result.revision,
+        positive:lines(fixtures.elements.positive.value),negative:lines(fixtures.elements.negative.value)});
+    };
+    if (result.evaluation) {
+      evaluation.textContent = "Positive fixture: " + (result.evaluation.positive_ok ? "pass" : "fail") +
+        " · Negative fixture: " + (result.evaluation.negative_ok ? "pass" : "fail");
+    }
+    review.hidden = result.state !== "ready" || result.reviewed || !result.evaluation?.passed;
     review.onclick = () => skillLearning("review",{workflow:result.workflow,revision:result.revision});
+    versions.hidden = !result.versions?.length;
+    for (const version of result.versions ?? []) {
+      const chosen = version.revision === result.reference;
+      const item = appendRecord(history,(chosen ? "Reference draft" : "Reviewed version") + " · " +
+        new Date(version.reviewed_at * 1000).toLocaleString(),version.steps.join("\n"));
+      const restore = document.createElement("button");
+      restore.type = "button"; restore.textContent = "Reopen for review";
+      restore.disabled = chosen;
+      restore.onclick = () => {
+        if (confirm("Reopen this version as a comparison draft? Current approval and fixture results will reset.")) {
+          void skillLearning("rollback",{workflow:result.workflow,revision:result.revision,version:version.revision});
+        }
+      };
+      item.append(restore);
+    }
     if (action === "observe") {
       learningForm.elements.run.value = "";
       learningForm.elements.steps.value = "";
@@ -2730,6 +2890,7 @@ learningForm.onsubmit = event => {
     steps:learningForm.elements.steps.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)});
 };
 $("skill-learning-load").onclick = () => skillLearning("inspect");
+let correctionUndo = null;
 async function updateAutomaticMemory(change = {}) {
   const name = selected, epoch = ++automaticEpoch;
   const toggle = $("automatic-memory-toggle");
@@ -2744,6 +2905,10 @@ async function updateAutomaticMemory(change = {}) {
   try {
     const result = await api("memory/automatic", {name, revision, ...change});
     if (!renderable()) return;
+    if (change.clear || change.forget || change.enabled === false) {
+      correctionUndo = null;
+      for (const thread of chats.get(name)?.threads ?? []) delete thread.memoryProof;
+    }
     toggle.checked = result.enabled;
     toggle.disabled = false;
     clear.disabled = !result.records.length;
@@ -2777,6 +2942,17 @@ function renderStudioMemory(records, name, renderable) {
       (!query || row.text.toLocaleLowerCase().includes(query)));
     label.textContent = records.length ? records.length + " retained statements." : "No retained statements.";
     if ((kind || query) && matches.length !== records.length) label.textContent += " " + matches.length + " matches.";
+    if (correctionUndo?.name === name) {
+      const undo = document.createElement("button"), candidate = correctionUndo;
+      undo.type = "button"; undo.textContent = "Undo last correction";
+      undo.onclick = async () => {
+        if (candidate !== correctionUndo) return;
+        correctionUndo = null;
+        await updateAutomaticMemory({correct:{id:candidate.id, expected:candidate.corrected,
+          text:candidate.previous, expected_version:candidate.version}});
+      };
+      label.append(" ",undo);
+    }
     for (const row of matches) {
       const title = (row.kind === "fact" ? "Owner-stated fact" : "Tentative assumption") + " · " + row.observations + " observations";
       const item = appendRecord(list, title, row.text);
@@ -2808,9 +2984,15 @@ function renderStudioMemory(records, name, renderable) {
         event.preventDefault();
         save.disabled = true;
         try {
-          await api("memory/automatic", {name, revision,
-            correct:{id:row.id, expected:row.text, text:field.value}});
-          if (renderable()) await updateAutomaticMemory();
+          const corrected = field.value.trim();
+          const result = await api("memory/automatic", {name, revision,
+            correct:{id:row.id, expected:row.text, text:corrected}});
+          if (renderable()) {
+            correctionUndo = typeof result.correction_version === "string"
+              ? {name,id:row.id,previous:row.text,corrected,version:result.correction_version}
+              : null;
+            await updateAutomaticMemory();
+          }
         } catch (error) {
           if (renderable()) notice.textContent = error.message;
         } finally { save.disabled = false; }
@@ -3437,7 +3619,13 @@ async function gatewayAction(command, passphrase = "", pending = null, opener = 
     $("gateway-state").textContent = result.state[0].toUpperCase() + result.state.slice(1);
     $("gateway-state").dataset.state = result.state;
     message.textContent = result.message;
+    gatewayObserved = {revision:replyRevision,channels:result.channels || {}};
+    renderWhatsAppSummary();
   } catch(error) {
+    if (command === "status") {
+      gatewayObserved = null;
+      renderWhatsAppSummary();
+    }
     if (command === "status") {
       $("gateway-state").textContent = "Unknown";
       $("gateway-state").dataset.state = "unknown";
@@ -3483,6 +3671,9 @@ gatewayUnlock.addEventListener("cancel",event => {
 const ownerForm = $("owner-form");
 let registrationOpen = false, registeringOwner = false, ownerTotpAvailable = false, ownerPasskeyAvailable = false;
 function clearBrowserSession() {
+  correctionUndo = null;
+  for (const state of chats.values()) for (const thread of state.threads) delete thread.memoryProof;
+  document.querySelectorAll(".memory-proof").forEach(node=>node.remove());
   window.laurenChatWorkspace?.clear();
   browserSessionClosing = true;
   document.body.dataset.accountReady = "false";
@@ -3495,7 +3686,7 @@ function clearBrowserSession() {
   try {
     sessionStorage.removeItem("laurenPortal");
     for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith("laurenHistoryV1:") || key.startsWith("laurenActiveV1:"))
+      if (key.startsWith("laurenHistoryV1:") || key.startsWith("laurenActiveV1:") || key.startsWith("laurenFirstReply:"))
         sessionStorage.removeItem(key);
     }
   } catch {}
@@ -3531,6 +3722,7 @@ function ownerMode(register, replaceUrl = false) {
 async function ownerEntry() {
   const info = await api("account/status");
   teamEnabled=Boolean(info.team);
+  onboardingOwnerMfa=Boolean(info.totp_enabled);
   ownerTotpAvailable = Boolean(info.totp_available);
   ownerPasskeyAvailable = Boolean(info.passkey_available);
   if (info.authenticated) {
@@ -3830,7 +4022,58 @@ function hideInvitePassword() {
   $("team-invite-password").textContent="";
 }
 $("team-invite-clear").onclick=hideInvitePassword;
-let adminGeneration=0;
+let adminGeneration=0, accessPreviewEpoch=0, accessPreviewOpener=null;
+function closeAccessPreview(restore=false) {
+  accessPreviewEpoch++;
+  $("team-access-preview").hidden=true;
+  $("team-access-summary").textContent="";
+  $("team-access-details").replaceChildren();
+  if (restore && accessPreviewOpener?.isConnected) accessPreviewOpener.focus();
+  accessPreviewOpener=null;
+}
+$("team-access-close").onclick=()=>closeAccessPreview(true);
+async function previewAccess(payload, opener) {
+  const epoch=++accessPreviewEpoch;
+  accessPreviewOpener=opener;
+  $("team-access-preview").hidden=false;
+  $("team-access-title").focus();
+  $("team-access-summary").textContent="Checking saved permissions…";
+  $("team-access-details").replaceChildren();
+  try {
+    const item=await api("team/admin",{op:"preview",...payload});
+    if(epoch!==accessPreviewEpoch || panel!=="account") return;
+    const label={proposed:"Available after password and MFA setup",active:"Active member policy",disabled:"Blocked: account disabled",
+      expired:"Blocked: temporary password expired",password_pending:"Blocked until temporary password is changed and enrollment is complete",
+      mfa_pending:"Blocked until MFA is enrolled"}[item.state];
+    const allowed=item.state==="active" || item.state==="proposed";
+    $("team-access-summary").textContent=(payload.username ? payload.username+" · " : "")+(label || "Access unavailable");
+    const line=(name,value)=>{
+      const li=document.createElement("li");
+      const term=document.createElement("strong");
+      term.textContent=name+": ";
+      li.append(term,document.createTextNode(value));
+      return li;
+    };
+    const choices=[
+      line("Group",item.group),
+      line("Profile",item.profile),
+      line("Chat",!allowed ? "Unavailable at current enrollment state" : item.chat ? "Allowed by group" : "Blocked by group"),
+      line("Knowledge",!allowed ? "Unavailable at current enrollment state" : !item.knowledge ? "Blocked by group" :
+        !item.sources.length ? "No sources selected" : item.sources.join(", ")),
+      ...Object.entries(teamToolLabels).map(([id,name])=>line(name,
+        !item.group_tools.includes(id) ? "Blocked by group" : !item.tools.includes(id) ? "Blocked for this user" :
+        !allowed ? "Unavailable at current enrollment state" : "Allowed"))
+    ];
+    $("team-access-details").replaceChildren(...choices);
+  } catch (error) {
+    if(epoch===accessPreviewEpoch && panel==="account") $("team-access-summary").textContent=error.message;
+  }
+}
+$("team-preview-group").onclick=event=>{
+  const group=$("team-invite").elements.group.value;
+  if(group) void previewAccess({group},event.currentTarget);
+};
+$("team-invite").elements.group.addEventListener("change",()=>closeAccessPreview());
 function applyAdminPassword(result) {
   if(result.temporary_password && panel==="account") {
     $("team-invite-password").textContent=result.username+": "+result.temporary_password;
@@ -3869,6 +4112,12 @@ async function refreshTeamAdmin() {
       disallow[tool]=check;item.append(check,document.createTextNode(" Block "+label));restrictions.append(item);
     }
     row.append(restrictions);
+    const preview=document.createElement("button");
+    preview.type="button";
+    preview.textContent="Preview access";
+    preview.setAttribute("aria-label","Preview access for "+m.username);
+    preview.onclick=()=>{void previewAccess({username:m.username},preview);};
+    row.append(preview);
     const buttons=[
       ["Assign group",()=>({op:"assign",group:select.value})],
       ["Save tool restrictions",()=>({op:"restrict_tools",denied_tools:Object.keys(disallow).filter(t=>disallow[t].checked)})],
@@ -3888,7 +4137,9 @@ async function refreshTeamAdmin() {
   }));
 }
 async function runTeamAdmin(payload) {
+  closeAccessPreview();
   hideInvitePassword();
+  $("team-admin-status").textContent="";
   try {
     const result=await api("team/admin",payload);
     if(panel!=="account") return;
@@ -3912,6 +4163,7 @@ let passkeyAbort = null;
 let accountTotpActive = false, accountTotpSetup = false, accountSecurityEpoch = 0;
 function clearAccountSecrets() {
   adminGeneration++;
+  closeAccessPreview();
   hideInvitePassword();
   accountSecurityEpoch++;
   accountPasswordForm.reset();
@@ -3941,6 +4193,8 @@ async function refreshAccountSecurity() {
     $("account-passkey-host-note").hidden = Boolean(info.passkey_available);
     $("account-totp-form").hidden = !info.totp_available;
     accountTotpActive = Boolean(info.totp_enabled);
+    onboardingOwnerMfa = accountTotpActive;
+    renderOnboarding();
     accountPasskeyForm.hidden = !info.passkey_available;
     $("account-passkey-code").hidden = !accountTotpActive;
     accountPasskeyForm.elements.code.required = accountTotpActive;

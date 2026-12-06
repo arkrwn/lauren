@@ -90,7 +90,8 @@ async function run() {
   await seedField.waitFor();
   const ownerSeed=await seedField.textContent();
   assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
-  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,step()));
+  const claimedCounter=step();
+  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,claimedCounter));
   const [confirmed]=await Promise.all([
     owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/totp/confirm"),
     owner.locator("#team-totp-submit").click()
@@ -118,6 +119,23 @@ async function run() {
     await owner.locator("#studio-doc-status").getByText("Document saved and indexed",{exact:false}).waitFor();
   }
   await owner.goto(origin+"/#account");
+  if(process.env.LAUREN_TEST_AUDIT_FAILURE==="1"){
+    const dir=process.env.LAUREN_AUDIT_DIR;
+    assert.match(dir,/^.*lauren-audit-browser-[^/]+$/);
+    const events=path.join(dir,"events.jsonl"), saved=path.join(dir,"events.previous");
+    fs.renameSync(events,saved);
+    fs.mkdirSync(events,{mode:0o700});
+    try {
+      const blocked=await call(owner,"team/admin",{op:"save_group",name:"blocked-fixture",profile:"personal",chat:true,knowledge:false});
+      assert.equal(blocked.status,503,"protected mutation must fail when the spool is unavailable");
+    } finally {
+      fs.rmdirSync(events);
+      fs.renameSync(saved,events);
+    }
+    const current=await call(owner,"team/admin",{op:"list"});
+    assert.equal(current.status,200);
+    assert.ok(!current.data.groups.some(g=>g.name==="blocked-fixture"));
+  }
   const group=owner.locator("#team-group");
   await group.getByLabel("Group name").fill("chat");
   await group.getByLabel("Shared profile").selectOption("personal");
@@ -183,6 +201,11 @@ async function run() {
   await member.getByText("Verified model reply",{exact:true}).waitFor();
   assert.equal(modelCalls,1);
   assert.equal((await call(member,"team/admin",{op:"list"})).status,403);
+  if(process.env.LAUREN_TEST_AUDIT_FAILURE==="1"){
+    assert.equal((await call(member,"team/admin",{
+      op:"save_group",name:"blocked-member",profile:"personal",chat:true,knowledge:false
+    })).status,403);
+  }
   assert.equal((await call(member,"profiles")).status,401);
   const hidden=await call(member,"team/workspace",{op:"search",query:"private draft"});
   assert.equal(hidden.status,200);
@@ -202,11 +225,65 @@ async function run() {
   assert.equal((await call(member,"team/workspace",{op:"chat",prompt:"Revoked"})).status,403);
   assert.equal((await call(member,"team/workspace",{op:"tool",tool:"text_stats",input:"just words"})).status,403);
   await stop();
+  const maintenance=process.env.LAUREN_TEST_MAINTENANCE_TOOL;
+  if (maintenance) {
+    const instance=process.env.LAUREN_TEST_MAINTENANCE_ROOT;
+    assert.equal(path.basename(instance),"site");
+    assert.match(path.basename(path.dirname(instance)),/^lauren-maintenance-browser\.[A-Za-z0-9]+$/);
+    assert.equal(fs.realpathSync(instance),instance);
+    const {execFileSync}=require("node:child_process");
+    const run=args=>execFileSync(maintenance,["--root",instance,...args],{encoding:"utf8"});
+    const next=process.env.LAUREN_TEST_MAINTENANCE_NEXT_ARCHIVE;
+    let snapshot;
+    if(next){
+      const nextVersion=process.env.LAUREN_TEST_MAINTENANCE_NEXT_VERSION;
+      const exact=process.env.LAUREN_TEST_MAINTENANCE_NEXT_SHA;
+      const upgrade=["upgrade","--archive",next,"--version",nextVersion,"--sha256",exact];
+      run(upgrade);
+      snapshot=run([...upgrade,"--apply"]).match(/snapshot-[0-9a-f]{32}/)[0];
+      assert.ok(run(["inspect"]).includes("Installed: Lauren "+nextVersion));
+      const upgraded=await start();
+      assert.ok(!upgraded.includes("#claim="));
+      const cleanUpgrade=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+      const upgradeOwner=await cleanUpgrade.newPage();
+      await upgradeOwner.goto(upgraded);
+      const now=Math.max(claimedCounter+1,step());
+      assert.equal(await signIn(upgradeOwner,"owner.fixture",ownerPassword,otp(ownerSeed,now)),200);
+      await upgradeOwner.locator("body[data-account-ready=true]").waitFor();
+      const groups=await call(upgradeOwner,"team/admin",{op:"list"});
+      assert.equal(groups.status,200);
+      assert.ok(groups.data.groups.some(g=>g.name==="chat"));
+      assert.ok(groups.data.members.some(m=>m.username==="invite.fixture"&&!m.enabled));
+      await cleanUpgrade.close();
+      await stop();
+      console.log("PASS: verified upgrade to the exact candidate, original owner MFA, group and member state preserved.");
+    }else{
+      snapshot=run(["backup","--apply"]).match(/snapshot-[0-9a-f]{32}/)[0];
+    }
+    assert.match(run(["verify",snapshot]),/[1-9][0-9]* SQLite databases/);
+    const db=path.join(instance,"state.accounts","owners.sqlite3");
+    const original=next?null:fs.readFileSync(db);
+    // This is the newly created, disposable owner fixture started by the guard.
+    fs.writeFileSync(db,Buffer.from("simulated failed post-upgrade account database"));
+    assert.ok(run(["rollback",snapshot,"--apply"]).includes("Restored: Lauren "+process.env.LAUREN_TEST_MAINTENANCE_VERSION+"."));
+    if(original) assert.deepEqual(fs.readFileSync(db),original);
+  }
   const reopened=await start();
   assert.equal(reopened.includes("#claim="),false);
   const after=await context.newPage();
   await after.goto(reopened);
   assert.equal((await call(after,"account/status")).data.registration_open,false);
+  if (maintenance) {
+    const freshContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+    const freshOwner=await freshContext.newPage();
+    await freshOwner.goto(reopened);
+    await freshOwner.getByRole("heading",{name:"Sign in"}).waitFor();
+    const freshCounter=Math.max(claimedCounter+1,step());
+    assert.equal(await signIn(freshOwner,"owner.fixture",ownerPassword,otp(ownerSeed,freshCounter)),200);
+    await freshOwner.locator("body[data-account-ready=true]").waitFor();
+    console.log("PASS: guarded release package, verified backup, atomic rollback, and fresh owner MFA sign-in.");
+    await freshContext.close();
+  }
   assert.deepEqual(errors,[]);
   console.log("PASS: fresh browser owner claim, mandatory owner TOTP, model setup, groups, temporary user password rotation, MFA, login/logout, scoped model response, privilege separation, revocation and restart.");
 }

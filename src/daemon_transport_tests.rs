@@ -20,7 +20,13 @@ async fn socket_reconnect_acknowledges_replay_without_a_second_turn() {
             WebSocketStream::from_raw_socket(a, Role::Client, None),
             WebSocketStream::from_raw_socket(b, Role::Server, None)
         );
+        let monitor = Monitor::enabled();
+        let status = monitor.channel("fixture", Channel::Slack);
         let envelopes = async {
+            server
+                .send(Message::Text(r#"{"type":"hello"}"#.into()))
+                .await
+                .unwrap();
             let envelope = format!("envelope-{run}");
             let message = json!({"type":"events_api","envelope_id":envelope,"payload":{"event_id":"Ev1","event":{"type":"app_mention","channel":"C1","user":"U1","ts":"1.0","text":"hello"}}});
             server
@@ -38,12 +44,21 @@ async fn socket_reconnect_acknowledges_replay_without_a_second_turn() {
                 .unwrap();
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(slack_frames(client, &cfg, &receipts, &tx), envelopes)
+            tokio::join!(
+                slack_frames(client, &cfg, &receipts, &tx, &status),
+                envelopes
+            )
         })
         .await
         .unwrap();
         result.unwrap();
         assert_eq!(rx.try_recv().is_ok(), run == 0);
+        let observed = serde_json::to_value(monitor.snapshot()).unwrap();
+        assert_eq!(observed["fixture"]["slack"]["transport"], "ready");
+        assert!(
+            observed["fixture"]["slack"]["last_reply"].is_null(),
+            "Socket handshake and ingress ACK are not reply evidence"
+        );
     }
 }
 
@@ -102,6 +117,7 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
         };
         let review_profile = profile.clone();
         let review_name = name.clone();
+        let monitor = Monitor::enabled();
         let runtime = Runtime {
             name: name.clone(),
             providers: Arc::new(BTreeMap::from([(profile.provider.clone(), provider)])),
@@ -109,10 +125,11 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             http: Client::builder().no_proxy().build().unwrap(),
             sessions: HashMap::new(),
             settings,
+            monitor: monitor.clone(),
         };
         let receipts = crate::telegram_receipts::Receipts::open(dir.path(), 123).unwrap();
         let task = tokio::spawn(telegram_forever(
-            name,
+            name.clone(),
             runtime,
             cfg,
             format!("{base}/bot123:fixture"),
@@ -181,6 +198,22 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
             .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        let evidence = serde_json::to_value(monitor.snapshot()).unwrap();
+        let item = &evidence[&name]["telegram"];
+        assert_eq!(item["transport"], "ready");
+        if restart {
+            assert!(
+                item["last_reply"].is_null(),
+                "a replay after restart sends no reply"
+            );
+            assert!(
+                item["last_inbound"].is_null(),
+                "a replay is not new inbound activity"
+            );
+        } else {
+            assert_eq!(item["last_reply"], "accepted");
+            assert!(item["last_inbound"].is_u64());
+        }
         if !restart {
             assert_eq!(
                 crate::actions::dispatch(

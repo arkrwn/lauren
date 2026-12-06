@@ -1,0 +1,32 @@
+<!-- Example manager-side local rules. Reserve a collision-free local ID range. -->
+<group name="lauren,">
+  <rule id="115801" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="schema" type="pcre2">^lauren\.audit\.v1$</field>
+    <description>Lauren audit record</description>
+  </rule>
+  <rule id="115802" level="6">
+    <if_sid>115801</if_sid>
+    <field name="stage">^result$</field>
+    <field name="action" type="pcre2">^auth\.(login|passkey\.login_finish)$</field>
+    <field name="outcome" type="pcre2">^(denied|limited)$</field>
+    <description>Lauren login denied or throttled</description>
+    <options>no_full_log</options>
+  </rule>
+  <rule id="115803" level="7">
+    <if_sid>115801</if_sid>
+    <field name="stage">^result$</field>
+    <field name="action" type="pcre2">^(owner\.claim|rbac\.(group\.save|member\.mfa\.exempt|member\.tools\.restrict|member\.assign|member\.password\.reset)|auth\.(password\.change|mfa\.disable|passkey\.remove))$</field>
+    <field name="outcome">^success$</field>
+    <description>Lauren privileged security change</description>
+    <options>no_full_log</options>
+  </rule>
+  <rule id="115804" level="6">
+    <if_sid>115801</if_sid>
+    <field name="stage">^result$</field>
+    <field name="action" type="pcre2">^(rbac\..*|member\.tool\.use|member\.tool\.[a-z_]+|member\.knowledge\.search)$</field>
+    <field name="outcome">^denied$</field>
+    <description>Lauren access denied by application policy</description>
+    <options>no_full_log</options>
+  </rule>
+</group>

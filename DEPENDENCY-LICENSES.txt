@@ -9,7 +9,7 @@ See ATTRIBUTION.md for separately documented upstream code and notices.
 Apache License 2.0 (Apache-2.0)
 
 Applies to:
-- lauren 0.0.4
+- lauren 0.0.5
 
 
                                  Apache License

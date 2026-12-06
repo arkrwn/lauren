@@ -95,9 +95,9 @@ impl Queue {
         text: Option<&str>,
         stamp: i64,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if stamp < now - RETENTION || stamp > now + 60 || id.is_empty() || id.len() > 256 {
-            return Ok(());
+            return Ok(false);
         }
         let tx = self.0.savepoint()?;
         tx.execute("DELETE FROM receipt WHERE at < ?", [now - RETENTION])?;
@@ -107,7 +107,7 @@ impl Queue {
             |r| r.get(0),
         )?;
         if seen {
-            return Ok(());
+            return Ok(false);
         }
         let count: i64 = tx.query_row("SELECT count(*) FROM receipt", [], |r| r.get(0))?;
         ensure!(count < 65536, "WhatsApp receipt store full");
@@ -116,11 +116,12 @@ impl Queue {
             params![id, owner, now, phone],
         )?;
         if added == 0 {
-            return Ok(());
+            return Ok(false);
         }
-        if owner {
+        let accepted = if owner {
             tx.execute("UPDATE chat SET prompt=NULL,due=NULL,active=0,last_owner=max(last_owner,?),epoch=epoch+1 WHERE phone=? AND last_owner<=?",
                        params![stamp,phone,stamp])?;
+            false
         } else if let Some(text) = text.filter(|v| !v.trim().is_empty() && v.len() <= 16384) {
             tx.execute(
                 "UPDATE chat SET
@@ -128,10 +129,12 @@ impl Queue {
                     prompt=CASE WHEN prompt IS NULL OR length(cast(prompt AS blob))+length(cast(? AS blob))+1>16384 THEN ? ELSE prompt||char(10)||? END
                  WHERE phone=? AND last_owner<?",
                 params![now,now,now+WINDOW,text,text,text,phone,stamp],
-            )?;
-        }
+            )? == 1
+        } else {
+            false
+        };
         tx.commit()?;
-        Ok(())
+        Ok(accepted)
     }
 
     // Claim before invoking any external service. A process loss can drop the claimed turn.
@@ -196,13 +199,13 @@ mod tests {
         let path = d.path().join("turns");
         let open = || Queue::open(&path, &[PHONE.to_owned()]);
         let mut q = open()?;
-        q.observe(PHONE, "a", false, Some("hello"), 1000, 1000)?;
-        q.observe("15550102222", "x", false, Some("denied"), 1000, 1000)?;
+        assert!(q.observe(PHONE, "a", false, Some("hello"), 1000, 1000)?);
+        assert!(!q.observe("15550102222", "x", false, Some("denied"), 1000, 1000)?);
         assert!(q.claim(1299)?.is_none());
         drop(q);
         let mut q = open()?;
-        q.observe(PHONE, "manual", true, None, 1299, 1300)?;
-        q.observe(PHONE, "a", false, Some("hello"), 1000, 1300)?;
+        assert!(!q.observe(PHONE, "manual", true, None, 1299, 1300)?);
+        assert!(!q.observe(PHONE, "a", false, Some("hello"), 1000, 1300)?);
         assert!(q.claim(1301)?.is_none());
         q.observe(PHONE, "b", false, Some("next"), 1302, 1302)?;
         assert!(q.claim(1601)?.is_none());

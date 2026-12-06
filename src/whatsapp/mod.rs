@@ -1,3 +1,4 @@
+use crate::daemon::channel_status::{Channel, ReplyState, Reporter, Transport};
 mod activity;
 mod qr;
 mod queue;
@@ -18,7 +19,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use whatsapp_rust::{
     pair_code::PairCodeOptions, prelude::*, store::DeviceStore, waproto::whatsapp::Message,
 };
@@ -267,11 +268,19 @@ pub async fn pair(parent: &Path, profile: &str, cfg: &WhatsApp) -> Result<()> {
     Ok(())
 }
 
+struct PendingAck {
+    id: String,
+    phone: String,
+    signal: oneshot::Sender<bool>,
+}
+
 struct Inbox {
     cfg: WhatsApp,
     queue: Queue,
     ready: bool,
     failed: bool,
+    status: Option<Reporter>,
+    pending_ack: Option<PendingAck>,
 }
 
 impl Inbox {
@@ -291,14 +300,18 @@ impl Inbox {
         self.queue.begin_batch()?;
         let result = self.apply_messages(messages);
         self.queue.finish_batch(result.is_ok())?;
-        result
+        if result? && let Some(status) = &self.status {
+            status.inbound();
+        }
+        Ok(())
     }
 
     fn apply_messages<'a>(
         &mut self,
         messages: impl IntoIterator<Item = &'a whatsapp_rust::types::events::InboundMessage>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let observed = now()?;
+        let mut accepted = false;
         for msg in messages {
             let info = &msg.info;
             let source = &info.source;
@@ -341,7 +354,7 @@ impl Inbox {
             };
             let stamp = info.timestamp.as_secs();
             if let Some(phone) = phone {
-                self.queue.observe(
+                accepted |= self.queue.observe(
                     &phone,
                     &info.id,
                     source.is_from_me,
@@ -353,14 +366,48 @@ impl Inbox {
                 self.queue.unknown_owner(&info.id, stamp)?;
             }
         }
-        Ok(())
+        Ok(accepted)
     }
 
     fn on_event(&mut self, event: &Event) -> Result<()> {
         match event {
             Event::OfflineSyncCompleted(_) => self.ready = true,
-            Event::Disconnected(_) | Event::OfflineSyncInterrupted(_) => self.ready = false,
-            Event::LoggedOut(_) | Event::PairingQrCode(_) => self.failed = true,
+            Event::Disconnected(_) | Event::OfflineSyncInterrupted(_) => {
+                self.ready = false;
+                self.pending_ack.take();
+                if let Some(status) = &self.status {
+                    status.transport(Transport::Reconnecting);
+                }
+            }
+            Event::LoggedOut(_) | Event::PairingQrCode(_) => {
+                self.failed = true;
+                self.pending_ack.take();
+                if let Some(status) = &self.status {
+                    status.transport(Transport::Unavailable);
+                }
+            }
+            Event::ServerAck(ack) => {
+                if let Some(pending) = &self.pending_ack
+                    && ack.id == pending.id
+                    && ack.class.as_deref() == Some("message")
+                {
+                    let compatible = match &ack.from {
+                        // A bare server acknowledgment has no recipient identity, but
+                        // the authenticated platform still positively matches our ID.
+                        None => true,
+                        Some(from) if from.user.is_empty() => true,
+                        Some(from) if from.is_pn() => from.user.as_str() == pending.phone,
+                        Some(from) if from.is_lid() => self
+                            .queue
+                            .phone_for(&from.user)?
+                            .is_some_and(|phone| phone == pending.phone),
+                        Some(_) => false,
+                    };
+                    if compatible && let Some(pending) = self.pending_ack.take() {
+                        let _ = pending.signal.send(ack.error.is_none());
+                    }
+                }
+            }
             Event::Messages(_) => {
                 self.on_messages(event.messages())?;
             }
@@ -406,6 +453,7 @@ impl EventHandler for Handler {
             EventKind::Disconnected,
             EventKind::LoggedOut,
             EventKind::PairingQrCode,
+            EventKind::ServerAck,
             EventKind::Messages,
         ])
     }
@@ -438,21 +486,47 @@ async fn dispatch(rt: &mut Runtime, handler: &Handler, client: &Client, turn: Tu
         }
     };
     let id = client.generate_message_id();
+    let target = jid.parse()?;
+    let (signal, ack) = oneshot::channel();
     {
-        let inbox = handler.lock()?;
+        let mut inbox = handler.lock()?;
         if !inbox.ready || inbox.failed || !inbox.queue.record_send(&turn, id.as_str(), now()?)? {
             return Ok(());
         }
+        // Register before calling send: the authenticated ServerAck event may
+        // arrive before the SDK returns from submitting the stanza.
+        inbox.pending_ack = Some(PendingAck {
+            id: id.as_str().to_owned(),
+            phone: turn.chat.clone(),
+            signal,
+        });
     }
-    let request = SendRequest::new(&jid.parse()?, Message::text(reply))
+    let request = SendRequest::new(&target, Message::text(reply))
         .with_options(SendOptions::default().with_message_id(id));
-    if matches!(
+    let submitted = matches!(
         tokio::time::timeout(Duration::from_secs(30), client.send(request)).await,
         Ok(Ok(_))
-    ) {
-        handler.lock()?.queue.confirmed(&turn, now()?)?;
+    );
+    let accepted = submitted
+        && matches!(
+            tokio::time::timeout(Duration::from_secs(15), ack).await,
+            Ok(Ok(true))
+        );
+    let mut inbox = handler.lock()?;
+    inbox.pending_ack = None;
+    if let Some(status) = &inbox.status {
+        status.reply(if accepted {
+            ReplyState::Accepted
+        } else {
+            ReplyState::Unconfirmed
+        });
+    }
+    if accepted {
+        inbox.queue.confirmed(&turn, now()?)?;
     } else {
-        eprintln!("WhatsApp delivery unconfirmed; turn will not be retried");
+        eprintln!(
+            "WhatsApp reply has no successful message acknowledgement; turn will not be retried"
+        );
     }
     Ok(())
 }
@@ -473,6 +547,8 @@ pub async fn run(
         queue,
         ready: false,
         failed: false,
+        status: Some(rt.channel_status(Channel::Whatsapp)),
+        pending_ack: None,
     })));
     let bot = Bot::builder()
         .with_backend(db)
@@ -486,7 +562,21 @@ pub async fn run(
     let mut handle = bot.spawn();
     let worker = async {
         loop {
-            let turn = handler.lock()?.next_turn(client.is_logged_in(), now()?)?;
+            let turn = {
+                let mut inbox = handler.lock()?;
+                let logged_in = client.is_logged_in();
+                let ready = inbox.ready && logged_in;
+                if ready && let Some(status) = &inbox.status {
+                    status.transport(Transport::Ready);
+                }
+                let turn = inbox.next_turn(logged_in, now()?)?;
+                if turn.is_some()
+                    && let Some(status) = &inbox.status
+                {
+                    status.inbound();
+                }
+                turn
+            };
             if let Some(turn) = turn {
                 dispatch(&mut rt, &handler, &client, turn).await?;
             } else {
@@ -597,6 +687,78 @@ mod tests {
         )
     }
 
+    #[test]
+    fn only_matching_class_chat_and_successful_server_ack_counts() -> Result<()> {
+        use whatsapp_rust::types::events::ServerAck;
+        let dir = tempfile::tempdir()?;
+        let queue = Queue::open(&dir.path().join("queue"), &[PEER.into()])?;
+        let (signal, mut ack) = oneshot::channel();
+        let mut inbox = Inbox {
+            cfg: WhatsApp {
+                account: "15550102222".into(),
+                allowed_users: vec![PEER.into()],
+            },
+            queue,
+            ready: true,
+            failed: false,
+            status: None,
+            pending_ack: Some(PendingAck {
+                id: "current".into(),
+                phone: PEER.into(),
+                signal,
+            }),
+        };
+        let peer = format!("{PEER}@s.whatsapp.net").parse::<Jid>()?;
+        let wrong = "15550102222@s.whatsapp.net".parse::<Jid>()?;
+        for rejected in [
+            ServerAck::builder()
+                .id("old".into())
+                .class("message".into())
+                .from(peer.clone())
+                .build(),
+            ServerAck::builder()
+                .id("current".into())
+                .class("receipt".into())
+                .from(peer.clone())
+                .build(),
+            ServerAck::builder()
+                .id("current".into())
+                .class("message".into())
+                .from(wrong)
+                .build(),
+        ] {
+            inbox.on_event(&Event::ServerAck(rejected))?;
+            assert!(matches!(
+                ack.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+        }
+        inbox.on_event(&Event::ServerAck(
+            ServerAck::builder()
+                .id("current".into())
+                .class("message".into())
+                .from(peer.clone())
+                .build(),
+        ))?;
+        assert!(ack.try_recv()?);
+        let (signal, mut ack) = oneshot::channel();
+        inbox.pending_ack = Some(PendingAck {
+            id: "new".into(),
+            phone: PEER.into(),
+            signal,
+        });
+        inbox.on_event(&Event::ServerAck(
+            ServerAck::builder()
+                .id("new".into())
+                .class("message".into())
+                .from(peer)
+                .error("479".into())
+                .build(),
+        ))?;
+        assert!(!ack.try_recv()?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn restart_waits_for_manual_outbound_sync_before_releasing_due_turns() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -612,6 +774,8 @@ mod tests {
                 queue,
                 ready: false,
                 failed: false,
+                status: None,
+                pending_ack: None,
             })
         };
         let start = now()?;

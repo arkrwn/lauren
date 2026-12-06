@@ -125,6 +125,11 @@
         <label id="setup-confirm-label">Confirm passphrase <input name="confirm" type="password" maxlength="4096" autocomplete="off"></label>
       </div>
       <p id="setup-status" class="note" role="status" aria-live="polite"></p>
+      <div id="setup-recovery" class="button-row" hidden>
+        <button id="setup-focus-model" type="button">Enter model ID manually</button>
+        <button id="setup-open-model" type="button">Open model settings</button>
+        <button id="setup-reload-profile" type="button">Reload settings</button>
+      </div>
       <div class="setup-actions"><button type="button" id="setup-back" class="quiet">Back</button><button class="primary" type="submit" id="setup-submit">Save and open chat</button></div>
     </section>
   </form>
@@ -196,12 +201,15 @@
         <div class="snapshot"><span>Reported tokens</span><strong id="overview-tokens">—</strong><small id="overview-token-detail">Provider-reported · not billing</small></div>
         <div class="snapshot"><span>Task activity</span><strong id="overview-task-count">—</strong><small id="overview-task-detail">Current portal run</small></div>
       </div>
-      <div class="surface setup-card" id="overview-setup" hidden>
-        <div class="section-intro"><h2>Setup checklist</h2><p>Chat does not need a gateway.</p></div>
-        <div class="setup-step"><span>01</span><div><strong>Choose a model</strong><p>Pick the model for this profile.</p></div><button type="button" data-panel="model">Model settings</button></div>
-        <div class="setup-step"><span>02</span><div><strong>Save provider credentials</strong><p>Add a key if required.</p></div><button type="button" data-panel="vault">Open Vault</button></div>
-        <div class="setup-step"><span>03</span><div><strong>Connect a platform</strong><p>Telegram, Slack, or WhatsApp.</p></div><button type="button" data-panel="channels">Set up Channels</button></div>
-      </div>
+      <details class="surface setup-card" id="overview-setup" open hidden>
+        <summary><strong>Setup checklist</strong></summary>
+        <p class="note">A first reply does not need a messaging channel or a gateway.</p>
+        <div class="setup-step" id="onboarding-owner"><span>01</span><div><strong>Claim owner account</strong><p id="onboarding-owner-status"></p></div><button type="button" data-panel="account">Sign-in settings</button></div>
+        <div class="setup-step" id="onboarding-mfa"><span>02</span><div><strong>Enroll MFA</strong><p id="onboarding-mfa-status"></p></div><button type="button" data-panel="account">Manage MFA</button></div>
+        <div class="setup-step"><span>03</span><div><strong>Connect a model</strong><p id="onboarding-model-status"></p></div><button type="button" id="onboarding-configure">Choose or change model</button></div>
+        <div class="setup-step"><span>04</span><div><strong>Verify a reply</strong><p id="onboarding-reply-status"></p></div><button type="button" id="onboarding-test">Open test chat</button></div>
+        <div class="setup-step" id="onboarding-invite"><span>05</span><div><strong>Invite a member (optional)</strong><p>Preview group access before creating a user.</p></div><button type="button" data-panel="account">Users and groups</button></div>
+      </details>
     </section>
     <section data-view="chat" hidden>
       <div class="chat-layout">
@@ -415,6 +423,7 @@
       </details>
       <div class="section-bar"><h2>Recent tasks</h2><button type="button" id="activity-refresh">Refresh tasks</button></div>
       <p role="status" id="job-status"></p>
+      <p class="note">Durable runs have a stable reference across devices and restarts. Opening Tasks never dispatches a run.</p>
       <ul id="job-list" class="record-list"></ul>
       </div>
       <div id="task-drafts" hidden aria-label="Prepared drafts">
@@ -624,7 +633,7 @@
     </section>
     <section data-view="gateway" hidden>
       <div class="section-intro section-bar"><h2>Messaging runtime</h2><span class="state-badge" id="gateway-state">Checking</span></div>
-      <p class="note">Manages this dashboard’s gateway for all configured profiles. Link WhatsApp and save credentials first.</p>
+      <p class="note">This page shows this portal’s gateway only. A saved link or a running process does not prove a channel is connected. Refresh after sending a test message from an allowed account.</p>
       <form id="gateway-form">
         <div class="button-row">
           <button type="button" data-action="status">Refresh status</button>
@@ -645,7 +654,8 @@
           </div>
         </form>
       </dialog>
-      <div class="table-wrap"><table><caption>Configured channels by profile</caption><thead><tr><th scope="col">Profile</th><th scope="col">Telegram</th><th scope="col">Slack</th><th scope="col">WhatsApp</th></tr></thead><tbody id="gateway-profiles"></tbody></table></div>
+      <div class="table-wrap"><table><caption>Channel setup, transport, and recent reply evidence</caption><thead><tr><th scope="col">Profile</th><th scope="col">Telegram</th><th scope="col">Slack</th><th scope="col">WhatsApp</th></tr></thead><tbody id="gateway-profiles"></tbody></table></div>
+      <p class="note">“Accepted by platform” acknowledges a send, not delivery or reading on a recipient device. Observations reset when the gateway restarts.</p>
     </section>
     <form id="profile" hidden novalidate>
       <section data-view="model"><div class="section-intro"><h2>Primary route</h2><p>Changes apply to this profile only.</p></div>
@@ -783,7 +793,18 @@
         <p id="skill-learning-status" role="status"></p>
         <ol id="skill-learning-proposal"></ol>
         <ul id="skill-learning-evidence" class="record-list"></ul>
+        <form id="skill-learning-fixtures" hidden>
+          <p class="note">Offline order check only. Use a fresh successful trace and a trace the proposed order should reject. No step is executed.</p>
+          <label>Positive fixture, one step per line <textarea name="positive" rows="3" maxlength="1300" required></textarea></label>
+          <label>Negative fixture, one step per line <textarea name="negative" rows="3" maxlength="1300" required></textarea></label>
+          <button type="submit">Evaluate fixtures</button>
+        </form>
+        <p id="skill-learning-evaluation-status" role="status"></p>
         <button type="button" id="skill-learning-review" hidden>Mark proposal reviewed</button>
+        <div id="skill-learning-versions" hidden>
+          <h3>Reviewed versions</h3>
+          <ol id="skill-learning-history" class="record-list"></ol>
+        </div>
       </details>
     </section>
     <section data-view="advanced" class="surface separate-panel" hidden>
@@ -904,7 +925,13 @@
           <label>Username <input name="username" maxlength="48" required></label>
           <label>Group <select name="group" required></select></label>
           <button type="submit">Create user and password</button>
+          <button type="button" id="team-preview-group">Preview group access</button>
         </form>
+        <section id="team-access-preview" hidden aria-labelledby="team-access-title">
+          <div class="button-row"><h3 id="team-access-title" tabindex="-1">Effective access</h3><button type="button" id="team-access-close">Close preview</button></div>
+          <p id="team-access-summary" role="status"></p>
+          <ul id="team-access-details"></ul>
+        </section>
         <div id="team-invitation" hidden>
           <p>Share this one-time password privately. It expires in 24 hours.</p>
           <code id="team-invite-password"></code>

@@ -1,0 +1,6 @@
+<!-- Add this localfile block inside the existing agent ossec_config.
+     Read exactly one location: either this local spool OR the collector copy. -->
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/lauren-audit/events.jsonl</location>
+</localfile>

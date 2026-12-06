@@ -144,6 +144,7 @@ impl Turn {
 pub(super) struct RunReply {
     text: String,
     pub usage: Option<lauren::stream::Usage>,
+    pub memory_sources: Vec<automatic_memory::MemorySource>,
 }
 
 // Use the same modest history window for every portal turn. Reopening a
@@ -234,6 +235,7 @@ struct TurnContext {
     vault: Option<Vault>,
     text: Option<String>,
     memory_epoch: Option<i64>,
+    memory_sources: Vec<automatic_memory::MemorySource>,
 }
 
 #[derive(Debug)]
@@ -336,7 +338,7 @@ pub async fn run(
     let use_knowledge = turn.use_knowledge;
     let isolated = turn.isolated;
     let settings_path = path.clone();
-    let TurnContext { config: cfg, vault, text: context, memory_epoch } =
+    let TurnContext { config: cfg, vault, text: context, memory_epoch, memory_sources } =
         tokio::task::spawn_blocking(move || -> Result<TurnContext> {
             let (current, cfg) = store::snapshot(&path)?;
             if current != revision {
@@ -384,7 +386,9 @@ pub async fn run(
                     context.as_deref().unwrap_or(&prompt)
                 ));
             }
-            Ok(TurnContext { config: cfg, vault, text: context, memory_epoch: recalled.map(|value| value.epoch) })
+            let (memory_epoch, memory_sources) = recalled
+                .map(|value| (Some(value.epoch), value.sources)).unwrap_or_default();
+            Ok(TurnContext { config: cfg, vault, text: context, memory_epoch, memory_sources })
         })
         .await??;
     let profile = &cfg.profiles[&turn.name];
@@ -467,14 +471,14 @@ pub async fn run(
             } else {
                 model.stream_with_usage(|| Ok(true), delta, resolve, true).await?
             };
-            Ok::<_, anyhow::Error>(RunReply {text: String::new(), usage: usage.available()})
+            Ok::<_, anyhow::Error>(RunReply {text: String::new(), usage: usage.available(), memory_sources})
         } else {
             let text = if has_files {
                 model.answer_with_portal_attachment(image, resolve).await?
             } else {
                 model.answer_with_credentials(|| Ok(true), resolve).await?
             };
-            Ok(RunReply {text, usage: None})
+            Ok(RunReply {text, usage: None, memory_sources})
         }
     }).await
         .context("The model turn timed out.")?

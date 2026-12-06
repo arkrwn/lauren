@@ -71,7 +71,19 @@ retention. Recall uses local token overlap, not a second inference call.
 Open **Why remembered?** to see the source type, last observation, retention
 reason and expiration. **Correct** replaces only the selected owner statement,
 preserves whether it is a fact or an assumption, and refuses a stale edit.
-Correction does not call a model. Forget or clear records from the same screen.
+Correction does not call a model. **Undo last correction** is offered for
+one edit in the current tab. It is refused if the same record has been
+corrected, observed again, expired or forgotten since. The previous value
+is kept in that tab's memory only for undo, not in the database. Forget and
+Clear are permanent; neither can be undone.
+
+For the most recent successful reply in an open chat, expand **Memory included
+in this reply** to see the specific facts and assumptions Lauren included in
+the model request. It labels the latest source (chat, manual Memory settings,
+owner correction, or legacy owner input) and last-observed date. It does not
+claim that the model actually relied on an excerpt. The explanation is
+available to the signed-in owner in the current tab, not in exported or
+synced conversations. Invited members' replies never use owner memory.
 Switching learning off
 stops both retention and recall but retains existing rows until cleared or
 expired. In-flight earlier turns cannot write again after a toggle or deletion.

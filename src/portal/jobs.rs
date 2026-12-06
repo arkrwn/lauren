@@ -1,5 +1,6 @@
 use crate::{handoff, settings_store as store};
 use anyhow::{Context, Result, bail, ensure};
+use ring::{digest, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -13,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::{
     chat::{self, Turn},
-    schedule_store::{Outcome, ScheduleStore},
+    schedule_store::{Archived, Checkpoint, Outcome, ScheduleStore},
 };
 
 const MAX_ACTIVE: usize = 2;
@@ -99,7 +100,7 @@ enum Mode {
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Review {
+pub(super) enum Review {
     #[default]
     Pending,
     Reviewed,
@@ -110,13 +111,18 @@ enum Review {
 #[serde(deny_unknown_fields)]
 struct ReviewRequest {
     name: String,
-    id: u64,
+    #[serde(default, rename = "id")]
+    _legacy_id: Option<u64>,
+    run_ref: String,
     review: Review,
 }
 
 #[derive(Clone, Serialize)]
 struct Job {
     id: u64,
+    run_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<Checkpoint>,
     mode: Mode,
     source: String,
     target: String,
@@ -168,8 +174,8 @@ impl Jobs {
         })
         .await??;
         let jobs = Self(Arc::default(), disk, Arc::default());
-        for (entry, outcome, reply) in history {
-            jobs.show_archived(entry, outcome, reply)?;
+        for run in history {
+            jobs.show_archived(run)?;
         }
         for (id, entry) in entries {
             if jobs
@@ -179,21 +185,37 @@ impl Jobs {
             {
                 // A due time or configuration that no longer matches the
                 // owner's confirmation must not run on startup.
+                let phase =
+                    if entry.run_at <= SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() {
+                        Checkpoint::Missed
+                    } else {
+                        Checkpoint::ConfigurationChanged
+                    };
                 let disk = Arc::clone(jobs.1.as_ref().expect("entries require a store"));
-                tokio::task::spawn_blocking(move || disk.archive(&id, Outcome::NeedsReview))
-                    .await??;
-                jobs.show_archived(entry, Outcome::NeedsReview, None)?;
+                let archive_id = id.clone();
+                tokio::task::spawn_blocking(move || disk.archive(&archive_id, phase)).await??;
+                jobs.show_archived(Archived {
+                    id,
+                    entry,
+                    outcome: Outcome::NeedsReview,
+                    phase,
+                    reply: None,
+                    review: Review::Pending,
+                })?;
             }
         }
         Ok(jobs)
     }
 
-    fn show_archived(
-        &self,
-        entry: Schedule,
-        outcome: Outcome,
-        reply: Option<String>,
-    ) -> Result<()> {
+    fn show_archived(&self, run: Archived) -> Result<()> {
+        let Archived {
+            id: record,
+            entry,
+            outcome,
+            phase,
+            reply,
+            review,
+        } = run;
         let mut state = self
             .0
             .lock()
@@ -211,21 +233,22 @@ impl Jobs {
             .checked_add(1)
             .context("Activity ID limit reached.")?;
         let id = state.last;
-        let (label, error) = outcome.reported();
         state.items.push_back(Job {
             id,
+            run_ref: stable_ref(&record),
+            checkpoint: Some(phase),
             mode: Mode::Worker,
             source: entry.name.clone(),
             target: entry.name,
             task: entry.prompt,
-            state: label,
+            state: outcome.reported(),
             run_at: Some(entry.run_at),
-            durable_record: None,
-            series: None,
+            durable_record: Some(record),
+            series: entry.series,
             durable: true,
-            review: Review::Pending,
+            review,
             reply,
-            error: error.map(str::to_owned),
+            error: phase.message().map(str::to_owned),
         });
         Ok(())
     }
@@ -260,6 +283,8 @@ impl Jobs {
                 job.reply.as_ref().map(|draft| {
                     json!({
                         "id":job.id,
+                        "run_ref":job.run_ref,
+                        "durable":job.durable,
                         "mode":job.mode,
                         "requested_task":job.task,
                         "draft":draft,
@@ -289,12 +314,18 @@ impl Jobs {
             .items
             .iter_mut()
             .find(|job| {
-                job.id == input.id
+                job.run_ref == input.run_ref
                     && job.source == input.name
                     && job.state == "complete"
                     && job.reply.is_some()
             })
             .context("No draft owned by this profile.")?;
+        if let Some(record) = job.durable_record.as_deref() {
+            self.1
+                .as_ref()
+                .context("schedule storage is unavailable")?
+                .review(record, input.review)?;
+        }
         job.review = input.review;
         Ok(json!({"review":job.review}))
     }
@@ -307,7 +338,9 @@ impl Jobs {
 
     fn cancel_blocking(&self, path: &Path, request: Value) -> Result<Value> {
         let (name, _) = activity_profile(path, &request)?;
-        let id = request["id"].as_u64().context("Choose a task.")?;
+        let reference = request["run_ref"]
+            .as_str()
+            .context("Refresh Tasks to get the current run reference.")?;
         let mut state = self
             .0
             .lock()
@@ -316,7 +349,9 @@ impl Jobs {
             let group = state
                 .items
                 .iter()
-                .find(|job| job.id == id && job.source == name)
+                .find(|job| {
+                    job.run_ref == reference && job.source == name && job.state == "scheduled"
+                })
                 .and_then(|job| job.series.clone())
                 .context("No recurring plan owned by this profile.")?;
             let ids: Vec<_> = state
@@ -346,6 +381,7 @@ impl Jobs {
                 .take_batch(&records)?;
             for job in state.items.iter_mut().filter(|job| ids.contains(&job.id)) {
                 job.state = "cancelled";
+                job.checkpoint = Some(Checkpoint::Stopped);
             }
             for id in &ids {
                 if let Some(stop) = state.stops.remove(id) {
@@ -358,7 +394,9 @@ impl Jobs {
             .items
             .iter_mut()
             .find(|job| {
-                job.id == id && job.source == name && matches!(job.state, "running" | "scheduled")
+                job.run_ref == reference
+                    && job.source == name
+                    && matches!(job.state, "running" | "scheduled")
             })
             .context("No running or scheduled task owned by this profile.")?;
         if job.state == "scheduled"
@@ -378,6 +416,10 @@ impl Jobs {
                 .finish(record, Outcome::Cancelled, None)?;
         }
         job.state = "cancelled";
+        let id = job.id;
+        if job.durable {
+            job.checkpoint = Some(Checkpoint::Stopped);
+        }
         if let Some(stop) = state.stops.remove(&id) {
             let _ = stop.send(());
         }
@@ -453,12 +495,21 @@ impl Jobs {
         let writer = Arc::clone(&disk);
         let keys = tokio::task::spawn_blocking(move || writer.put_batch(&save)).await??;
         let mut ids = Vec::with_capacity(entries.len());
+        let mut refs = Vec::with_capacity(entries.len());
         for (entry, key) in entries.into_iter().zip(&keys) {
             match self
                 .queue_schedule(path.clone(), entry, Some(key.clone()))
                 .await
             {
-                Ok(result) => ids.push(result["id"].as_u64().context("Missing task identifier")?),
+                Ok(result) => {
+                    ids.push(result["id"].as_u64().context("Missing task identifier")?);
+                    refs.push(
+                        result["run_ref"]
+                            .as_str()
+                            .context("Missing run reference")?
+                            .to_owned(),
+                    );
+                }
                 Err(error) => {
                     tokio::task::spawn_blocking(move || disk.take_batch(&keys)).await??;
                     let mut state = self
@@ -477,7 +528,7 @@ impl Jobs {
                 }
             }
         }
-        Ok(json!({"ids":ids}))
+        Ok(json!({"ids":ids,"run_refs":refs}))
     }
 
     async fn queue_schedule(
@@ -597,7 +648,10 @@ impl Jobs {
         let disk = self.1.clone();
         let task = input.prompt.clone();
         let target = input.name.clone();
-        let id = tokio::task::spawn_blocking(move || -> Result<u64> {
+        // A stale DOM or stored API request cannot mutate a different task
+        // even when the portal reuses an in-memory numeric id after restart.
+        let ephemeral_ref = super::token(&SystemRandom::new())?;
+        let (id, run_ref) = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
             let mut state = ledger
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
@@ -647,9 +701,15 @@ impl Jobs {
                 }
                 None => None,
             };
+            let run_ref = durable_record
+                .as_deref()
+                .map(stable_ref)
+                .unwrap_or(ephemeral_ref);
             state.stops.insert(id, stop);
             state.items.push_back(Job {
                 id,
+                run_ref: run_ref.clone(),
+                checkpoint: durable_record.as_ref().map(|_| Checkpoint::Pending),
                 mode,
                 source,
                 target,
@@ -667,7 +727,7 @@ impl Jobs {
                 reply: None,
                 error: None,
             });
-            Ok(id)
+            Ok((id, run_ref))
         })
         .await??;
         let ledger = Arc::clone(&self.0);
@@ -681,6 +741,8 @@ impl Jobs {
                         tokio::time::sleep_until(due).await;
                         let queue = Arc::clone(&ledger);
                         let claim_store = disk.clone();
+                        let claim_path = path.clone();
+                        let expected_revision = input.revision.clone();
                         let claimed = tokio::task::spawn_blocking(move || -> Result<bool> {
                             let mut state = queue.lock().map_err(|_| anyhow::anyhow!("Activity is unavailable."))?;
                             let active = state.items.iter().filter(|job| job.state == "running").count();
@@ -688,13 +750,20 @@ impl Jobs {
                                 .context("Schedule no longer active.")?;
                             if let Some(record) = &job.durable_record {
                                 let store = claim_store.as_ref().context("schedule storage is unavailable")?;
-                                if active >= MAX_ACTIVE {
-                                    store.archive(record, Outcome::NeedsReview)?;
+                                let checkpoint = if active >= MAX_ACTIVE {
+                                    Checkpoint::Capacity
+                                } else if !crate::settings_store::snapshot(&claim_path).is_ok_and(|(revision, _)| revision == expected_revision) {
+                                    Checkpoint::ConfigurationChanged
+                                } else {
+                                    Checkpoint::Claimed
+                                };
+                                store.archive(record, checkpoint)?;
+                                job.checkpoint = Some(checkpoint);
+                                job.error = checkpoint.message().map(str::to_owned);
+                                if checkpoint != Checkpoint::Claimed {
                                     job.state = "needs_review";
-                                    job.error = Some("Two tasks were already running; check this task before starting it again.".into());
                                     return Ok(false);
                                 }
-                                store.archive(record, Outcome::Claimed)?;
                             }
                             ensure!(active < MAX_ACTIVE, "Two tasks were already running at this scheduled time.");
                             job.state = "running";
@@ -739,30 +808,49 @@ impl Jobs {
                             .is_err()
                         {
                             job.state = "needs_review";
-                            job.error = Some(
-                                "Could not save the task outcome. Check before starting it again."
-                                    .into(),
-                            );
+                            job.checkpoint = Some(Checkpoint::Uncertain);
+                            job.error = Checkpoint::Uncertain.message().map(str::to_owned);
                             return;
                         }
                     }
                     match result {
                         Ok(reply) => {
                             job.state = "complete";
+                            job.error = None;
+                            if job.durable {
+                                job.checkpoint = Some(Checkpoint::Completed);
+                            }
                             let limit = if job.durable { 8192 } else { 24_576 };
                             job.reply = Some(reply[..reply.floor_char_boundary(limit)].to_owned());
                         }
                         Err(error) => {
                             job.state = "failed";
-                            job.error = Some(error.to_string());
+                            if job.durable {
+                                job.checkpoint = Some(Checkpoint::Failed);
+                                job.error = Checkpoint::Failed.message().map(str::to_owned);
+                            } else {
+                                job.error = Some(error.to_string());
+                            }
                         }
                     }
                 }
             })
             .await;
         });
-        Ok(json!({"id":id}))
+        Ok(json!({"id":id,"run_ref":run_ref}))
     }
+}
+
+fn stable_ref(record: &str) -> String {
+    // The public reference is not the encrypted archive's internal record key.
+    let mut hash = digest::Context::new(&digest::SHA256);
+    hash.update(b"lauren-task-run-ref/v1\0");
+    hash.update(record.as_bytes());
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn activity_profile<'a>(
