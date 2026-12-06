@@ -107,5 +107,10 @@ sessions. Invited accounts have an expiring password-rotation session, then an e
 authenticator-enrollment session, then a member session. All normal management APIs require
 the owner cookie checked against the owner session table and, in team mode, enrolled TOTP.
 Member APIs resolve their group again on each request, share only explicitly granted
-capabilities, and do not reuse the owner's persona or context in model requests. See
+capabilities, and do not reuse the owner's persona or context in model requests. Member
+history is stored separately, scoped to the account installation, member
+identity and resolved profile. Shared Knowledge filters exact source paths
+in local SQL before loading excerpts. A member's effective tool set is its
+group allowlist minus individual restrictions, and tool calls use a closed
+local registry, not the owner runtime. See
 [account lifecycle, deployment and limits](TEAM-ACCOUNTS.md).

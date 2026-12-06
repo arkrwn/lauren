@@ -1039,3 +1039,14 @@ body[data-workspace-view="chat"] .page-heading{
 #team-admin form{margin:1rem 0}
 .team-user-row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}
 #team-invite-password,#team-seed{overflow-wrap:anywhere}
+
+/* The invited member's workspace is a separate, compact surface. */
+.team-chat-controls {display:flex;flex-wrap:wrap;align-items:end;gap:.5rem}
+.team-chat-controls label {flex:1;min-width:0}
+.team-chat-controls select {max-width:100%}
+.team-chat-recent {display:flex;align-items:center;gap:.5rem}
+#team-chat-reply {max-height:42vh;overflow:auto;overscroll-behavior:contain}
+#team-chat-reply article {margin-block:.6rem;padding:.6rem .75rem;border-radius:.5rem;background:var(--surface)}
+#team-chat-reply article p {margin:0;font-weight:650}
+#team-chat-reply article pre {margin:.15rem 0 .5rem;font:inherit}
+.team-card .team-chat-recent input {width:auto}

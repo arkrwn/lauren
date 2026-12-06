@@ -51,15 +51,37 @@
       </div>
       <button class="primary" type="submit" id="team-totp-submit">Set up authenticator</button>
     </form>
+    <section id="team-conversation" aria-label="Your private conversations" hidden>
+      <div class="team-chat-controls">
+        <label>Your conversations <select id="team-chat-list"></select></label>
+        <button id="team-chat-new" type="button">New chat</button>
+      </div>
+      <form id="team-chat-title" hidden>
+        <label>Conversation title <input name="title" maxlength="96" required></label>
+        <div class="team-chat-controls">
+          <button type="submit">Rename</button>
+          <button id="team-chat-refresh" type="button">Reload chat</button>
+          <button id="team-chat-delete" type="button">Delete chat</button>
+        </div>
+      </form>
+      <p id="team-chat-retention" class="note" hidden>Only the newest turns fit in the saved history.</p>
+      <div id="team-chat-reply" aria-label="Conversation transcript" aria-live="polite"></div>
+    </section>
     <form id="team-chat" hidden>
       <label>Message <textarea name="prompt" rows="3" maxlength="4096" required></textarea></label>
+      <label class="team-chat-recent"><input type="checkbox" name="recent"> Include recent messages in this send</label>
       <button class="primary" type="submit">Send</button>
-      <pre id="team-chat-reply" aria-live="polite"></pre>
     </form>
     <form id="team-knowledge" hidden>
       <label>Search shared knowledge <input name="query" maxlength="512" required></label>
       <button type="submit">Search</button>
       <ul id="team-search-results"></ul>
+    </form>
+    <form id="team-tools" hidden>
+      <label>Tool <select name="tool" required></select></label>
+      <label>Tool input <textarea name="input" rows="3" maxlength="4096" required></textarea></label>
+      <button type="submit">Run tool</button>
+      <pre id="team-tool-output" aria-live="polite"></pre>
     </form>
     <p id="team-entry-status" role="status"></p>
     <button id="team-signout" type="button">Sign out of Lauren</button>
@@ -842,27 +864,12 @@
     </section>
     <section data-view="account" class="data-control" hidden aria-label="Account settings">
       <div class="surface">
-        <div class="info-heading"><h2>Sign-in</h2><button type="button" class="info-tip icon-button" aria-label="About account sign-in" data-tip="Cloudflare Access is separate from Lauren's optional owner account.">ⓘ</button></div>
+        <div class="info-heading"><h2>Sign-in</h2><button type="button" class="info-tip icon-button" aria-label="About account sign-in" data-tip="Manage the account and sign-in methods for this workspace.">ⓘ</button></div>
         <p id="account-mode"></p>
         <div id="account-owner-guide" hidden>
           <h3>Add an owner login</h3>
-          <p>Model setup and Vault do not create a Lauren login. A host operator can add one owner account for this workspace, with a private setup code.</p>
-          <details>
-            <summary>Host setup instructions</summary>
-            <p>On the host, run this as the same operating system user that runs Lauren. Use a new private directory outside Lauren settings and profile backups:</p>
-            <pre><code>owner="$HOME/.config/lauren-owner"
-(umask 077
- mkdir -p -- "$(dirname -- "$owner")" &amp;&amp;
- mkdir -m 700 -- "$owner" &amp;&amp;
- openssl rand -hex 32 &gt; "$owner/owner-setup-code" &amp;&amp;
- openssl rand -hex 32 &gt; "$owner/owner-totp-key")</code></pre>
-            <p>Append these options to your existing Lauren portal command and keep all HTTPS and Cloudflare Access options:</p>
-            <pre><code>--owner-accounts "$owner" \
---owner-bootstrap-key "$owner/owner-setup-code" \
---owner-totp-key "$owner/owner-totp-key"</code></pre>
-            <p>For passkeys, also add <code>--owner-passkeys</code> when the origin has its matching TLS certificate and key configured.</p>
-            <p>Restart Lauren, open this portal, and register using the private setup code. Once you can sign in, remove the bootstrap argument and setup-code file, then restart with owner accounts still enabled. Keep the authenticator key private and backed up separately. Do not share either key or reuse your Vault passphrase.</p>
-          </details>
+          <p>This workspace uses a deployment-managed sign-in mode. The host operator can enable Lauren accounts without changing model or Vault settings.</p>
+          <p><a href="https://github.com/arkrwn/lauren/blob/main/docs/SETUP.md#optional-owner-sign-in" target="_blank" rel="noopener noreferrer">Account setup documentation</a></p>
         </div>
         <div id="account-owner-next" hidden>
           <p>Make sure you can sign in before adding an authenticator or a passkey. Your model and Vault settings are separate.</p>
@@ -882,7 +889,14 @@
           <label>Group name <input name="name" maxlength="48" required></label>
           <label>Shared profile <select name="profile" required></select></label>
           <label><input type="checkbox" name="chat"> Chat with this profile's model</label>
-          <label><input type="checkbox" name="knowledge"> Search this profile's knowledge</label>
+          <label><input type="checkbox" name="knowledge"> Search only selected knowledge sources</label>
+          <label>Shared source paths <textarea name="sources" rows="3" maxlength="3084" placeholder="/portal/handbook.md"></textarea></label>
+          <p class="note">Copy exact source paths from Knowledge, one per line. Leave empty to share none.</p>
+          <fieldset>
+            <legend>Allowed tools</legend>
+            <label><input type="checkbox" name="text_stats"> Text statistics</label>
+            <label><input type="checkbox" name="format_json"> Format JSON</label>
+          </fieldset>
           <button type="submit">Save group</button>
         </form>
         <ul id="team-groups"></ul>

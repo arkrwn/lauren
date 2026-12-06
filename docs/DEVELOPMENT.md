@@ -69,3 +69,11 @@ mandatory MFA, local model simulator, invitation and rotation, group limits and 
 Use a disposable machine and a free loopback port 11434. It requires Playwright and Chromium
 (`LAUREN_TEST_CHROMIUM` can point to a supplied executable). Existing bearer tests use the
 explicit loopback-only `--private-bearer` flag; do not use it for shared deployments.
+
+`node tests/portal_member_history_browser.cjs /absolute/path/to/lauren`
+adds independent contexts for two members and multiple devices using the same
+profile. It checks private conversation isolation, reload/restart without a
+model call, permission revocation, rename/delete, and bounded opt-in context.
+The team test also exercises an explicit Knowledge source and a user-level
+tool restriction. Both tests simulate the model and use the same loopback
+port; run them sequentially from a clean Linux environment.

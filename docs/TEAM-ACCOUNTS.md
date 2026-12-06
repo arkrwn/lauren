@@ -14,9 +14,11 @@ The owner password is separate from the Vault passphrase.
 ## Invite someone
 
 1. Open **Settings → Sign-in & security → Users and groups**.
-2. Create a group, choose the profile it can use, and grant **Chat** and/or
-   **Search shared knowledge**. No box means no shared capability. Use a
-   dedicated profile for knowledge you intend to share.
+2. Create a group, choose one saved profile and explicitly grant **Chat**,
+   **Search only selected knowledge sources**, and/or individual tools.
+   To share knowledge, paste exact indexed source paths, one per line (for
+   example `/portal/handbook.md`). No directories, wildcards or implicit
+   full-profile access. No selected source means no shared documents.
 3. Create a username in that group. Share the generated 24-hour temporary
    password privately. Lauren only shows it once.
 4. The invited person opens the normal sign-in page. They must replace the
@@ -34,7 +36,37 @@ persona, rules, files, tools, decision hooks or fallback models. The owner is
 responsible for charges on an explicitly shared API profile. Chat is capped at
 60 requests per member per clock hour, plus a service-wide concurrency limit.
 Personal subscription presets with explicit individual-use restrictions are not
-shared. Search only exposes results from the chosen shared knowledge index.
+shared. Search runs in the chosen profile's local lexical index and returns
+only the selected source paths. Embedded/reranking model services are not
+used for member search. Updates at an allowed source path are shared; edit
+the grant when you no longer intend to share that source. Review pre-existing
+groups after upgrading: their old Knowledge checkbox does not share any
+document until the owner explicitly selects sources.
+
+## Member conversations and tools
+
+- Member conversations are saved in server-local, permission-restricted
+  SQLite, scoped by installation, member, and profile. Members can reopen,
+  rename or delete their own conversations across browsers and restarts.
+  The owner UI does not expose their transcripts. An operating-system
+  administrator with access to the data directory is outside this boundary;
+  the database is not encrypted by Lauren. History keeps up to twelve
+  conversations per member and profile, with up to 30 completed turns and
+  128 KiB per conversation. Individual stored replies have a 16 KiB limit;
+  clipped and omitted history is indicated in the browser.
+- Reopening or refreshing a saved conversation does not run inference.
+  Chat is stateless by default. A member can opt into sending a bounded
+  amount of their own recent conversation in the next model request (up to
+  two completed prompt/reply pairs, totaling at most 4 KiB).
+  Switching groups or profiles does not move old conversations across
+  profile boundaries. Deleting is separate from revoking access.
+- **Text statistics** and **Format JSON** are the current member tools.
+  They accept member-supplied text, run locally, and do not send prompts
+  or credentials to a model, call the network, read files, or execute
+  commands. Tools are off by default. A group's allowlist is the ceiling;
+  per-user restrictions can only remove access. Both are enforced on the
+  server and changes revoke the affected sessions. There is no member
+  access to the owner's shell, MCP or external actions.
 
 ## Verified Access reverse proxy
 

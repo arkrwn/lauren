@@ -30,6 +30,13 @@ const fixture=http.createServer((req,res)=>{
   });
 });
 const step=()=>Math.floor(Date.now()/30_000);
+// Use the previous slot for enrollment so the next sign-in can use a fresh
+// code without waiting a whole slot. Do not enter that code across a rollover.
+async function previousStep() {
+  const untilRollover=30_000-(Date.now()%30_000);
+  if(untilRollover<6000) await new Promise(resolve=>setTimeout(resolve,untilRollover+120));
+  return step()-1;
+}
 function otp(seed,time) {
   let bits=0,acc=0;
   const bytes=[],alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -83,7 +90,7 @@ async function run() {
   await seedField.waitFor();
   const ownerSeed=await seedField.textContent();
   assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
-  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,step()-1));
+  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,step()));
   const [confirmed]=await Promise.all([
     owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/totp/confirm"),
     owner.locator("#team-totp-submit").click()
@@ -101,11 +108,24 @@ async function run() {
   await owner.locator("#setup-model-picker").selectOption("test-model");
   await owner.locator("#setup-submit").click();
   await owner.locator("#quick-setup").waitFor({state:"hidden"});
+  await owner.goto(origin+"/#memory");
+  await owner.getByRole("button",{name:"Knowledge",exact:true}).click();
+  for (const [name,body] of [["team-handbook.md","Orion team handbook: shared onboarding."],["team-private.md","Orion private draft: personal notes."]]) {
+    await owner.getByRole("button",{name:"New document",exact:true}).click();
+    await owner.getByLabel("Import Markdown or text").setInputFiles({name,mimeType:"text/markdown",buffer:Buffer.from(body)});
+    await owner.locator("#studio-doc-status").getByText("File loaded",{exact:false}).waitFor();
+    await owner.getByRole("button",{name:"Save and index",exact:true}).click();
+    await owner.locator("#studio-doc-status").getByText("Document saved and indexed",{exact:false}).waitFor();
+  }
   await owner.goto(origin+"/#account");
   const group=owner.locator("#team-group");
   await group.getByLabel("Group name").fill("chat");
   await group.getByLabel("Shared profile").selectOption("personal");
   await group.getByLabel("Chat with this profile's model").check();
+  await group.getByLabel("Search only selected knowledge sources").check();
+  await group.getByLabel("Shared source paths").fill("/portal/team-handbook.md");
+  await group.getByLabel("Text statistics",{exact:true}).check();
+  await group.getByLabel("Format JSON",{exact:true}).check();
   await group.getByRole("button",{name:"Save group"}).click();
   const invite=owner.locator("#team-invite");
   await invite.getByLabel("Group",{exact:true}).selectOption("chat");
@@ -117,6 +137,14 @@ async function run() {
   assert.match(temp,/^[A-Za-z0-9_-]{32}$/);
   await owner.locator("#team-invite-clear").click();
   assert.equal(await passwordBox.textContent(),"");
+  const row=owner.locator("#team-users li").filter({hasText:"invite.fixture"});
+  await row.getByLabel("Block Format JSON",{exact:true}).check();
+  owner.once("dialog",dialog=>dialog.accept());
+  const [restricted]=await Promise.all([
+    owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/team/admin" && r.request().postDataJSON().op==="restrict_tools"),
+    row.getByRole("button",{name:"Save tool restrictions"}).click(),
+  ]);
+  assert.equal(restricted.status(),200);
   const memberCtx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
   const member=await memberCtx.newPage();
   member.on("pageerror",e=>errors.push(e.message));
@@ -134,17 +162,31 @@ async function run() {
   await member.locator("#team-totp-submit").click();
   await member.locator("#team-seed").waitFor();
   const memberSeed=await member.locator("#team-seed").textContent();
-  await member.locator("#team-totp").getByLabel("Authenticator code").fill(otp(memberSeed,step()-1));
+  await member.locator("#team-totp").getByLabel("Authenticator code").fill(otp(memberSeed,await previousStep()));
   await member.locator("#team-totp-submit").click();
   await member.getByRole("heading",{name:"Shared workspace"}).waitFor();
-  assert.equal(await member.locator("#team-knowledge").isVisible(),false);
-  await member.locator("#team-chat").getByLabel("Message").fill("Member fixture turn");
+  const shared=member.locator("#team-knowledge");
+  await shared.getByLabel("Search shared knowledge").fill("Orion");
+  await shared.getByRole("button",{name:"Search"}).click();
+  await shared.getByText("Orion team handbook: shared onboarding.",{exact:true}).waitFor();
+  assert.equal(await shared.getByText("Orion private draft: personal notes.",{exact:true}).count(),0);
+  assert.equal(await shared.locator("li").count(),1);
+  const tool=member.locator("#team-tools");
+  assert.deepEqual(await tool.locator("option").allTextContents(),["Text statistics"]);
+  await tool.getByLabel("Tool input").fill("two words");
+  await tool.getByRole("button",{name:"Run tool"}).click();
+  await tool.getByText(/"words": 2/).waitFor();
+  assert.equal(modelCalls,0,"search and local tools do not call the provider");
+  assert.equal((await call(member,"team/workspace",{op:"tool",tool:"format_json",input:"{}"})).status,403);
+  await member.locator("#team-chat").getByLabel("Message",{exact:true}).fill("Member fixture turn");
   await member.locator("#team-chat").getByRole("button",{name:"Send"}).click();
   await member.getByText("Verified model reply",{exact:true}).waitFor();
   assert.equal(modelCalls,1);
   assert.equal((await call(member,"team/admin",{op:"list"})).status,403);
   assert.equal((await call(member,"profiles")).status,401);
-  assert.equal((await call(member,"team/workspace",{op:"search",query:"not shared"})).status,403);
+  const hidden=await call(member,"team/workspace",{op:"search",query:"private draft"});
+  assert.equal(hidden.status,200);
+  assert.deepEqual(hidden.data.results,[]);
   assert.equal((await call(member,"account/totp/disable",{current:memberPassword,code:otp(memberSeed,step())})).status,401);
   await member.locator("#team-signout").click();
   await member.getByRole("heading",{name:"Sign in"}).waitFor();
@@ -158,6 +200,7 @@ async function run() {
   await owner.locator("#team-users").getByRole("button",{name:"Disable user"}).click();
   await owner.locator("#team-users").getByRole("button",{name:"Enable user"}).waitFor();
   assert.equal((await call(member,"team/workspace",{op:"chat",prompt:"Revoked"})).status,403);
+  assert.equal((await call(member,"team/workspace",{op:"tool",tool:"text_stats",input:"just words"})).status,403);
   await stop();
   const reopened=await start();
   assert.equal(reopened.includes("#claim="),false);

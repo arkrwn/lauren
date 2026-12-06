@@ -1,3 +1,6 @@
+#[path = "member_history.rs"]
+mod member_history;
+
 use super::{
     account_auth::team::{AdminAction, EnrollAction, MemberAccess},
     *,
@@ -12,8 +15,33 @@ use zeroize::Zeroizing;
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Workspace {
-    Chat { prompt: String },
-    Search { query: String },
+    Chat {
+        prompt: String,
+        conversation: Option<member_history::Reference>,
+        #[serde(default)]
+        include_recent: bool,
+    },
+    ChatList,
+    ChatCreate {
+        title: String,
+    },
+    ChatRead {
+        id: String,
+    },
+    ChatRename {
+        conversation: member_history::Reference,
+        title: String,
+    },
+    ChatDelete {
+        conversation: member_history::Reference,
+    },
+    Search {
+        query: String,
+    },
+    Tool {
+        tool: team_tools::Tool,
+        input: String,
+    },
 }
 
 static MEMBER_IO: Semaphore = Semaphore::const_new(4);
@@ -47,12 +75,25 @@ pub(super) async fn handle(
             return error(StatusCode::BAD_REQUEST, "Invalid workspace request.");
         };
         return match workspace(accounts, path, session, action).await {
+            Ok(Some(value)) if value.get("error").is_some() => data(StatusCode::BAD_REQUEST, value),
             Ok(Some(value)) => data(StatusCode::OK, value),
             Ok(None) => error(StatusCode::FORBIDDEN, "This group cannot use that feature."),
-            Err(_) => error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The shared feature is unavailable. Ask the owner to check its configuration.",
-            ),
+            Err(err) => match err.downcast_ref::<member_history::Rejected>() {
+                Some(reason) => error(
+                    match reason {
+                        member_history::Rejected::Missing => StatusCode::NOT_FOUND,
+                        member_history::Rejected::Conflict | member_history::Rejected::Full => {
+                            StatusCode::CONFLICT
+                        }
+                        member_history::Rejected::Invalid => StatusCode::BAD_REQUEST,
+                    },
+                    &reason.to_string(),
+                ),
+                None => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The shared feature is unavailable. Ask the owner to check its configuration.",
+                ),
+            },
         };
     }
     let Ok(permit) = Arc::clone(&accounts.kdf).try_acquire_owned() else {
@@ -130,6 +171,19 @@ pub(super) async fn handle(
     }
 }
 
+fn member_history_store<'a>(
+    config: &'a std::path::Path,
+    member: &'a MemberAccess,
+    installation: [u8; 16],
+) -> member_history::Store<'a> {
+    member_history::Store {
+        config,
+        profile: &member.profile,
+        username: &member.username,
+        installation,
+    }
+}
+
 async fn workspace(
     accounts: Arc<PortalAccounts>,
     path: PathBuf,
@@ -150,6 +204,27 @@ async fn workspace(
         return Ok(None);
     }
     match action {
+        Workspace::Tool { tool, input } if member.tools.contains(&tool) => {
+            let permitted = || -> Result<bool> {
+                Ok(accounts.store.member(&session)?.is_some_and(|current| {
+                    current.phase == 2
+                        && current.username == member.username
+                        && current.profile == member.profile
+                        && current.tools.contains(&tool)
+                }))
+            };
+            if !permitted()? {
+                return Ok(None);
+            }
+            let result = match tool.run(&input) {
+                Ok(value) => value,
+                Err(_) => json!({"error": "Invalid input, or the input/output limit was reached."}),
+            };
+            if !permitted()? {
+                return Ok(None);
+            }
+            Ok(Some(result))
+        }
         Workspace::Search { query } if member.knowledge => {
             ensure!(
                 (1..=512).contains(&query.len()) && !query.chars().any(char::is_control),
@@ -163,18 +238,41 @@ async fn workspace(
                 if !cfg.profiles.contains_key(&member.profile) {
                     return Ok(None);
                 }
-                Ok(Some(
-                    json!({"results":knowledge::search(&path,&member.profile,&query)?}),
-                ))
+                let results =
+                    knowledge::search_shared(&path, &member.profile, &query, &member.sources)?;
+                if !authorize_member(&accounts, &session, &member, false)? {
+                    return Ok(None);
+                }
+                Ok(Some(json!({"results":results})))
             })
             .await?
         }
-        Workspace::Chat { prompt } if member.chat => {
+        Workspace::Chat {
+            prompt,
+            conversation,
+            include_recent,
+        } if member.chat => {
             let prompt = prompt.trim();
             ensure!((1..=4096).contains(&prompt.len()), "Invalid prompt.");
+            ensure!(
+                !include_recent || conversation.is_some(),
+                "Choose a saved conversation."
+            );
             let profile_name = member.profile.clone();
-            let (profile,providers,key)=tokio::task::spawn_blocking(move || -> Result<_> {
-                let (_,cfg)=settings_store::snapshot(&path)?;
+            let config_path = path.clone();
+            let chat_scope = member.clone();
+            let check = Arc::clone(&accounts);
+            let lookup_session = session.clone();
+            let Some((profile,providers,key,history,conversation))=tokio::task::spawn_blocking(move || -> Result<Option<_>> {
+                let history = if let Some(reference) = conversation.as_ref() {
+                    let Some(value) = check.store.with_member_chat(&lookup_session,&chat_scope, |installation| {
+                        member_history_store(&config_path,&chat_scope,installation).context(reference,include_recent)
+                    })? else { return Ok(None); };
+                    value
+                } else {
+                    Vec::new()
+                };
+                let (_,cfg)=settings_store::snapshot(&config_path)?;
                 let saved=cfg.profiles.get(&profile_name).context("Shared profile missing.")?;
                 let provider=cfg.providers.get(&saved.provider).context("Provider missing.")?;
                 ensure!(!lauren::provider_catalog::block_fallback(provider)
@@ -186,17 +284,17 @@ async fn workspace(
                     "provider":saved.provider,"model":saved.model,"api_key_env":saved.api_key_env,
                     "soul":"Be a helpful workspace assistant. Answer only the current user's message."
                 }))?;
-                let key=match (cfg.vault_path(&path),saved.api_key_env.as_deref()) {
+                let key=match (cfg.vault_path(&config_path),saved.api_key_env.as_deref()) {
                     (_,None)=>None,
                     (Some(vault_path),Some(reference))=>{
-                        let pass=provider_access::passphrase(&path)?;
+                        let pass=provider_access::passphrase(&config_path)?;
                         Some(Zeroizing::new(Vault::read(&vault_path,pass.as_bytes())?
                             .get(&profile_name,reference).context("Shared model key missing.")?.to_owned()))
                     }
                     (None,Some(reference))=>Some(Zeroizing::new(secret(reference).context("Shared model key missing.")?)),
                 };
-                Ok((profile,cfg.providers,key))
-            }).await??;
+                Ok(Some((profile,cfg.providers,key,history,conversation)))
+            }).await?? else { return Ok(None); };
             ensure!(
                 !key.as_ref().is_some_and(|k| k.starts_with("sk-cp-")
                     && providers[&profile.provider]
@@ -219,7 +317,7 @@ async fn workspace(
                 profile_name: &member.profile,
                 providers: &providers,
                 profile: &profile,
-                history: &Vec::new(),
+                history: &history,
                 prompt,
             }
             .answer_with_credentials(
@@ -234,7 +332,52 @@ async fn workspace(
             if !authorize_member(&accounts, &session, &member, true)? {
                 return Ok(None);
             }
+            if let Some(reference) = conversation {
+                let prompt_owned = prompt.to_owned();
+                return tokio::task::spawn_blocking(move || {
+                    accounts
+                        .store
+                        .with_member_chat(&session, &member, |installation| {
+                            let stored = member_history_store(&path, &member, installation)
+                                .append(&reference, &prompt_owned, &reply)?;
+                            Ok(json!({"reply":reply,"conversation":stored}))
+                        })
+                })
+                .await?;
+            }
             Ok(Some(json!({"reply":reply})))
+        }
+        action if member.chat => {
+            use member_history::Command;
+            let command = match action {
+                Workspace::ChatList => Command::List,
+                Workspace::ChatCreate { title } => Command::Create { title },
+                Workspace::ChatRead { id } => Command::Read { id },
+                Workspace::ChatRename {
+                    conversation,
+                    title,
+                } => Command::Rename {
+                    reference: conversation,
+                    title,
+                },
+                Workspace::ChatDelete { conversation } => Command::Delete {
+                    reference: conversation,
+                },
+                _ => return Ok(None),
+            };
+            tokio::task::spawn_blocking(move || {
+                accounts
+                    .store
+                    .with_member_chat(&session, &member, |installation| {
+                        let (_, cfg) = settings_store::snapshot(&path)?;
+                        ensure!(
+                            cfg.profiles.contains_key(&member.profile),
+                            "Shared profile missing."
+                        );
+                        member_history_store(&path, &member, installation).apply(command)
+                    })
+            })
+            .await?
         }
         _ => Ok(None),
     }

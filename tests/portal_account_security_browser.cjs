@@ -86,8 +86,15 @@ async function main(){
   const seed=await setup.textContent();
   assert.match(seed,/^[A-Z2-7]{32}$/);
   const step=()=>Math.floor(Date.now()/30_000);
+  // Use the previous slot for enrollment so the next sign-in can use a fresh
+  // code without waiting a whole slot. Do not enter that code across a rollover.
+  async function previousStep() {
+    const untilRollover=30_000-(Date.now()%30_000);
+    if(untilRollover<6000) await new Promise(resolve=>setTimeout(resolve,untilRollover+120));
+    return step()-1;
+  }
   await mfa.getByLabel("Current password").fill(password);
-  await mfa.getByLabel("Authenticator code",{exact:true}).fill(otp(seed,step()-1));
+  await mfa.getByLabel("Authenticator code",{exact:true}).fill(otp(seed,await previousStep()));
   await mfa.getByRole("button",{name:"Verify and enable"}).click();
   await page.getByText("Authenticator enabled.",{exact:false}).waitFor();
   assert.equal(await setup.textContent(),"");

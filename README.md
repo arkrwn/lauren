@@ -132,10 +132,10 @@ do not need to install Lauren on both systems.
 | --- | --- |
 | **Chat** | Streaming replies where supported, slash autocomplete, searchable model picker, previews, stop/revise, and PNG/JPEG or small text attachments. PDF and Office uploads are not supported. [Chat workspace](docs/CHAT-WORKSPACE.md) |
 | **Providers** | Official presets for API keys/tokens, eligible subscription routes, and local Ollama; custom OpenAI-compatible and Anthropic-compatible routes are separate. Catalog and usage visibility depend on the provider. [Provider setup and billing](docs/SETUP.md#official-provider-catalog) |
-| **Profiles and access** | A separate persona and model route per profile. In team mode, invite members into groups with explicit access to shared Chat and/or Knowledge. Optional owner WebAuthn passkeys require a configured HTTPS origin. [Accounts](docs/TEAM-ACCOUNTS.md) · [Passkeys](docs/PASSKEYS.md) |
+| **Profiles and access** | A separate persona and model route per profile. In team mode, a group can use one chosen profile with explicit Chat, selected Knowledge sources, and approved local tools. Optional owner WebAuthn passkeys require a configured HTTPS origin. [Accounts](docs/TEAM-ACCOUNTS.md) · [Passkeys](docs/PASSKEYS.md) |
 | **Memory** | Opt-in recall and retention of selected owner statements in private local SQLite. Inspect why an item was remembered, correct it, or forget it. Facts are owner assertions, not independently verified. [Memory](docs/MEMORY-KNOWLEDGE.md#automatic-memory) |
 | **Knowledge** | Separate searchable document index with source excerpts, Markdown/text ingestion, edit/delete, and a Brain Map. Lexical search needs no model; loopback embeddings and reranking are optional. [Knowledge and Brain Map](docs/MEMORY-KNOWLEDGE.md) |
-| **Chats across devices** | Owner-only, opt-in server sync per conversation. Opening a saved chat does not call the model; drafts are not synced. Default browser-tab retention is not server sync. [Chat sync](docs/CHAT-SYNC.md) |
+| **Chats across devices** | Owners can opt into sync. Members have private saved conversations scoped to their account and profile. Reopening does not call the model; drafts are not synced. [Chat sync](docs/CHAT-SYNC.md) |
 | **Tasks and learning** | Text tasks, optional durable schedules, reviewable skill drafts from repeated labeled outcomes, and opt-in format checks. Missed or interrupted durable runs are reviewed, not auto-replayed. Drafts never enable themselves. [Task recovery](docs/DURABLE-TASK-RECOVERY.md) · [Skill learning](docs/SKILL-LEARNING.md) · [Adaptive assistant](docs/ADAPTIVE-ASSISTANT.md) |
 | **Messaging** | Slack Socket Mode, Telegram bots, and WhatsApp QR linking. Link an account, configure access, then start the gateway; linking by itself does not enable replies. [Channel onboarding](docs/CHANNEL-ONBOARDING.md) |
 | **Agent interfaces** | Text-only ACP over stdio, signed loopback webhooks, and a separate inbound single-turn A2A preview. They are not interchangeable and do not expose the owner portal or grant tools. [ACP and webhooks](docs/ACP.md) · [A2A](docs/A2A.md) |
@@ -187,7 +187,7 @@ flowchart TD
     F["Fresh installation"] --> C["Open private one-time owner claim"]
     C --> P["Set owner password and enroll TOTP"]
     P --> O["Owner workspace"]
-    O --> G["Create group and grant Chat and/or Knowledge"]
+    O --> G["Choose profile; grant chat, sources or tools"]
     G --> I["Invite username and privately share temporary password"]
     I --> R["Member signs in and changes password"]
     R --> T["Member enrolls TOTP"]
@@ -196,7 +196,11 @@ flowchart TD
 
 The generated temporary password is shown once and expires in 24 hours. Only
 the owner can change group permissions or exempt an already enrolled member
-from MFA. Use a dedicated profile for documents intended for a shared group.
+from MFA. Explicitly select shared Knowledge sources; personal memory is not
+shared. The group is the tool permission ceiling. An individual account can
+be restricted further, and a member cannot grant themselves new tools.
+The initial member tool set is local Text statistics and Format JSON;
+owner tools and external actions are not shared.
 See [team accounts](docs/TEAM-ACCOUNTS.md) for resets and revocation.
 
 ## Operate a Linux server
@@ -207,6 +211,8 @@ See [team accounts](docs/TEAM-ACCOUNTS.md) for resets and revocation.
   together. Use HTTPS, a private Unix socket, and an identity-aware proxy that
   validates the edge assertion and audience on every request. Do not publish
   an unauthenticated route. Proxy access and Lauren membership are separate.
+  An edge service such as Cloudflare is optional and is not configured in
+  Lauren Settings.
   Once provisioned, both owners and invited members enroll in the browser.
 - **Processes and credentials:** Run as a dedicated unprivileged user, keep
   the binary and service configuration write-protected from other users, and
