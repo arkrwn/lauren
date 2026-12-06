@@ -30,8 +30,8 @@ status.
    default install channel.
 5. **Hand off a PR.** After full QA and fresh release-branch CI, open a PR
    from `release/vX.Y.Z` to `main`. Check the proposed merge tree and
-   disclose remaining compatibility limits. The maintainer merges manually by default; an explicitly authorized
-   release operator may perform that one merge after every check passes.
+   disclose remaining compatibility limits. The maintainer merges manually by
+   default; an explicitly authorized release operator may perform that one merge after every check passes.
    No direct pushes, unattended auto-merge, force-pushes to `main`, or
    bypasses of release checks.
 6. **Publish separately.** Only after owner authorization, verify the exact
@@ -97,8 +97,7 @@ checked first. The manifest's `candidate_tag` must be an annotated,
 version-matched RC tag resolving exactly to `payload_commit`. The tag identifies
 the staging source; the packaged binary can retain the target version, with
 the RC identity recorded separately. Only the evidence file may differ between
-`payload_commit` and
-the release branch being tested. Evidence must be fresh (within seven
+`payload_commit` and the release branch being tested. Evidence must be fresh (within seven
 days). Any source, dependency, or CI policy change requires a fresh
 payload and applicable reevaluation, including when the PR merge tree
 differs because `main` moved.
@@ -115,7 +114,9 @@ underlying evidence. The tested archive digest in the manifest binds the
 staging run; CI verifies its independently built package byte-for-byte
 through installation, not cross-host reproducibility.
 
-Repository setup: enable GitHub Actions and Dependabot alerts. A
+Repository setup: enable GitHub Actions and Dependabot alerts. Keep workflow
+tokens read-only and coordinate checkout SHA changes with the repository Actions
+allowlist so dependency updates cannot silently disable CI. A
 Dependabot config on the default branch schedules Cargo and Actions
 version checks. The PR process still requires a fresh alert read; do not
 grant a workflow a personal token solely to read security alerts.
