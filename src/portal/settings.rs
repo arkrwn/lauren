@@ -471,6 +471,11 @@ fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if !secret.is_empty() && super::provider_access::can_remember(path) {
+        super::provider_access::remember(path, &pass, true).context(
+            "Model saved, but its server access could not be enabled. Check the server credential directory."
+        )?;
+    }
     Ok(json!({"message":"Model saved. Send a message to test the connection."}))
 }
 fn browser_chat_scope(path: &Path) -> String {

@@ -197,24 +197,22 @@ or DeepSeek account balance from the saved official route when available.
 These figures are not interchangeable; unsupported routes report no balance
 rather than estimating one.
 
-Chat and Live Mode do not ask for or send a Vault passphrase. When model
-access is needed, the draft stays intact and the banner links to
-**Settings → Configurations → Vault**. **Allow Chat access** verifies the
-Vault there and grants temporary access in this portal process for up to
-eight hours. It is shared only by already-authorized portal sessions and
-ends when the process stops or you select **End temporary access**. The
-browser does not keep the passphrase. Previewing or editing saved credentials
-still requires independent verification in Vault.
+Chat and Live Mode never ask for or send a Vault passphrase. Set up a
+provider under **Settings → Configurations → Model**. On a trusted host
+configured for persistent provider access, saving a provider key enables
+server-side chat use automatically. For a key already saved before that was
+enabled, use **Reconnect saved key** once in Model settings. Your drafts
+stay intact. Previewing or editing credentials in Vault still requires
+independent verification.
 
-A trusted operator can supply `LAUREN_VAULT_PASSWORD_FILE` or opt into
-**Remember on this server** by setting `LAUREN_PORTAL_UNLOCK_DIR` to a
-dedicated, private, owner-only directory outside the settings tree. The
-owner must verify the existing Vault passphrase and explicitly choose this
-option. It stores a private 0600 unlock file on that host, which allows
-the server and signed-in portal owners to use the configured profiles across
-browser tabs and restarts. Do not include that directory in backups.
-The same Vault screen can forget the saved unlock. This does not enable a
-gateway, schedule, or channel. Never send a Vault passphrase in chat.
+A trusted operator can set `LAUREN_VAULT_PASSWORD_FILE`, or configure
+`LAUREN_PORTAL_UNLOCK_DIR` as a dedicated 0700 directory outside the settings
+tree, owned by the Lauren service. Use one directory per installation.
+Model setup or a verified reconnect stores a 0600 unlock file there so
+provider access persists across restarts. Treat this as a host secret;
+exclude the directory from backups. Vault’s Server credential policy
+can revoke the saved unlock. This does not enable tasks, schedules, gateways
+or channels. Never send a Vault passphrase in chat.
 
 ### Official provider catalog
 
@@ -631,11 +629,17 @@ sessions.
   certificate valid for the exact origin. Keep the existing Cloudflare
   Access socket and `--access-origin` in production. The optional loopback
   test mode uses HTTPS `localhost` and requires a matching PEM certificate.
-  From Account, enter your current password and authenticator code, then
-  choose **Add passkey**. Save it in Bitwarden or another compatible
-  authenticator and use it once more to verify it is discoverable. From the
-  owner login page, **Sign in with a passkey** does not need a username,
-  password or TOTP. The outer Cloudflare Access policy is unchanged.
+  Choose **Add passkey** in Account, then enter the current password and,
+  when enrolled, a fresh authenticator code. Save the passkey in a compatible
+  password manager such as Bitwarden, or use a platform or physical
+  authenticator. Use the passkey once more to finish enrollment. You can
+  enroll several and revoke them individually. On the sign-in page, verify
+  your username and password first, then choose the passkey instead of TOTP.
+  The optional outer proxy access policy is independent.
+
+Use **Settings → Users and Groups** for team management. The owner must
+have an enrolled factor to manage membership and group permissions.
+
 - The owner SQLite schema upgrade is forward-only for older Lauren
   binaries. Keep a private pre-upgrade owner DB snapshot before rolling out
   to an existing enrolled owner. Don't restore the owner DB as a profile import.

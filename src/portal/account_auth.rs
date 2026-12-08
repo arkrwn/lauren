@@ -254,6 +254,12 @@ impl AccountStore {
         if version < 5 {
             team::migrate_permissions(&tx)?;
         }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS owner_password_audit (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                changed_at INTEGER NOT NULL CHECK(changed_at>0)
+            ) STRICT;",
+        )?;
         tx.commit()?;
         Ok(store)
     }
@@ -330,7 +336,9 @@ impl AccountStore {
             return Ok(None);
         }
         create_passkey_identity(&tx)?;
-        let session = issue_session(&tx, epoch()?)?;
+        let now = epoch()?;
+        record_password_change(&tx, now)?;
+        let session = issue_session(&tx, now)?;
         tx.commit()?;
         Ok(Some(session))
     }
@@ -338,18 +346,35 @@ impl AccountStore {
     /// Unknown, incorrect, and locked credentials all return None. Work is
     /// deliberately similar for unknown and known accounts, and the DB write
     /// lock is acquired only after the password KDF.
+    #[cfg(test)]
     pub(super) fn login(&self, username: &str, password: &str) -> Result<Option<String>> {
         self.login_with_totp(username, password, None)
     }
 
     /// Password-only adapters fail closed once MFA is enrolled. An adapter may
     /// supply both credentials in one request; no usable provisional session is issued.
+    #[cfg(test)]
     pub(super) fn login_with_totp(
         &self,
         username: &str,
         password: &str,
         proof: Option<MfaProof<'_>>,
     ) -> Result<Option<String>> {
+        Ok(
+            match self.browser_password_login(username, password, proof, false, true)? {
+                PasswordLogin::Session(token) => Some(token),
+                _ => None,
+            },
+        )
+    }
+    pub(super) fn browser_password_login(
+        &self,
+        username: &str,
+        password: &str,
+        proof: Option<MfaProof<'_>>,
+        use_passkey: bool,
+        issue: bool,
+    ) -> Result<PasswordLogin> {
         let username = normalized_username(username);
         let mut conn = self.connect()?;
         let credential = conn
@@ -362,24 +387,34 @@ impl AccountStore {
         let dummy = ([0u8; 16], Zeroizing::new([0u8; 32]));
         let matches = verify_password(password, credential.as_ref().unwrap_or(&dummy));
         let (Some(username), Some(credential)) = (username, credential) else {
-            return Ok(None);
+            return Ok(PasswordLogin::Rejected);
         };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = epoch()?;
         let Some(failed) = current_failures(&tx, &username, &credential)? else {
-            return Ok(None);
+            return Ok(PasswordLogin::Rejected);
         };
-        let session = if matches && verify_active_totp(&tx, &username, proof, failed, now)? {
-            tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
-            Some(issue_session(&tx, now)?)
+        let result = if !matches {
+            record_failure(&tx, failed)?;
+            PasswordLogin::Rejected
         } else {
-            if !matches {
-                record_failure(&tx, failed)?;
+            let totp = active_totp(&tx)?.is_some();
+            let passkey = use_passkey && has_passkey(&tx)?;
+            if !issue || ((totp || passkey) && (proof.is_none() || !totp)) {
+                if totp || passkey {
+                    PasswordLogin::Factor { totp, passkey }
+                } else {
+                    PasswordLogin::Rejected
+                }
+            } else if verify_active_totp(&tx, &username, proof, failed, now)? {
+                tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+                PasswordLogin::Session(issue_session(&tx, now)?)
+            } else {
+                PasswordLogin::Rejected
             }
-            None
         };
         tx.commit()?;
-        Ok(session)
+        Ok(result)
     }
 
     /// Rotate the owner password after validating the session, a fresh current
@@ -416,9 +451,21 @@ impl AccountStore {
             "UPDATE owner SET password_salt=?1, password_hash=?2, failed_attempts=0 WHERE id=1",
             params![&salt[..], &hash[..]],
         )?;
+        record_password_change(&tx, now)?;
         let token = rotate_sessions(&tx, now)?;
         tx.commit()?;
         Ok(Some(token))
+    }
+
+    pub(super) fn password_changed_at(&self) -> Result<Option<i64>> {
+        Ok(self
+            .connect()?
+            .query_row(
+                "SELECT changed_at FROM owner_password_audit WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Stage one setup secret bound to this live session for ten minutes.
@@ -641,7 +688,7 @@ impl AccountStore {
         let session = if let Some(revision) = revision
             && valid_passkey_blob(verified_credential)
             && session_live(&tx, digest.as_ref(), now)?
-            && write_passkey_cas(&tx, &revision, Some(verified_credential))?
+            && append_passkey(&tx, &revision, verified_credential)?
         {
             tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
             Some(rotate_sessions(&tx, now)?)
@@ -653,11 +700,22 @@ impl AccountStore {
     }
 
     #[allow(dead_code)] // Activated by the transport only when its route is ready.
+    #[cfg(test)]
     pub(super) fn remove_passkey(
         &self,
         session: &str,
         password: &str,
         proof: Option<MfaProof<'_>>,
+    ) -> Result<Option<String>> {
+        self.remove_passkey_by_id(session, password, proof, None)
+    }
+
+    pub(super) fn remove_passkey_by_id(
+        &self,
+        session: &str,
+        password: &str,
+        proof: Option<MfaProof<'_>>,
+        key_id: Option<&str>,
     ) -> Result<Option<String>> {
         let mut conn = self.connect()?;
         let Some(owner) = lookup_owner_session(&conn, session, password)? else {
@@ -678,7 +736,22 @@ impl AccountStore {
             tx.commit()?;
             return Ok(None);
         }
-        if !write_passkey_cas(&tx, &revision, None)? {
+        let replacement = if let Some(key_id) = key_id {
+            let mut records = account.records()?;
+            let before = records.len();
+            records.retain(|record| record.public_id() != key_id);
+            if before == records.len() {
+                return Ok(None);
+            }
+            encode_passkeys(&records)?
+        } else {
+            // Compatibility for the old remove endpoint: never erase several keys.
+            if account.records().is_ok_and(|records| records.len() > 1) {
+                return Ok(None);
+            }
+            None
+        };
+        if !write_passkey_cas(&tx, &revision, replacement.as_deref())? {
             return Ok(None);
         }
         tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
@@ -749,8 +822,23 @@ impl AccountStore {
             && current_revision == revision
             && let Some(stored) = current.credential
         {
-            let unchanged = stored == verified_updated_credential;
-            if unchanged || write_passkey_cas(&tx, &revision, Some(verified_updated_credential))? {
+            let replacement = if stored.first() == Some(&b'[') {
+                let mut records: Vec<super::owner_passkey::StoredPasskey> =
+                    serde_json::from_slice(&stored)?;
+                let verified: super::owner_passkey::StoredPasskey =
+                    serde_json::from_slice(verified_updated_credential)?;
+                let Some(slot) = records
+                    .iter_mut()
+                    .find(|record| record.credential_id() == verified.credential_id())
+                else {
+                    return Ok(None);
+                };
+                *slot = verified;
+                encode_passkeys(&records)?.context("Missing passkeys.")?
+            } else {
+                verified_updated_credential.to_vec()
+            };
+            if stored == replacement || write_passkey_cas(&tx, &revision, Some(&replacement))? {
                 tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
                 Some(issue_session(&tx, now)?)
             } else {
@@ -789,11 +877,7 @@ impl AccountStore {
     }
 
     /// Audit actor lookup only; this does not grant access to any route.
-    pub(super) fn audit_actor(
-        &self,
-        session: &str,
-        team: bool,
-    ) -> Result<Option<(&'static str, String)>> {
+    pub(super) fn audit_actor(&self, session: &str) -> Result<Option<(&'static str, String)>> {
         let Some(hash) = session_hash(session) else {
             return Ok(None);
         };
@@ -808,14 +892,9 @@ impl AccountStore {
             )
             .optional()?;
         if let Some(username) = owner {
-            return Ok(Some((
-                if team && !self.totp_enabled()? {
-                    "owner_enrollment"
-                } else {
-                    "owner_account"
-                },
-                username,
-            )));
+            // Owner sign-in is independent of factor enrollment; privileged
+            // team writes recheck the enrolled factor inside their transaction.
+            return Ok(Some(("owner_account", username)));
         }
         Ok(self.member(session)?.map(|m| {
             (
@@ -974,6 +1053,18 @@ struct ActiveTotp {
     last_step: i64,
 }
 
+pub(super) enum PasswordLogin {
+    Rejected,
+    Registered,
+    Factor { totp: bool, passkey: bool },
+    Session(String),
+}
+fn has_passkey(tx: &Transaction<'_>) -> Result<bool> {
+    Ok(passkey_current(tx)?.is_some_and(|(p, _)| p.credential.is_some()))
+}
+pub(super) fn owner_factor_enrolled(tx: &Transaction<'_>) -> Result<bool> {
+    Ok(active_totp(tx)?.is_some() || has_passkey(tx)?)
+}
 fn active_totp(tx: &Transaction<'_>) -> Result<Option<ActiveTotp>> {
     tx.query_row(
         "SELECT scope,sealed,last_step FROM owner_totp WHERE id=1",
@@ -1057,6 +1148,62 @@ fn passkey_current(tx: &Transaction<'_>) -> Result<Option<(PasskeyAccount, [u8; 
     )
     .optional()
     .map_err(Into::into)
+}
+
+fn record_password_change(tx: &Transaction<'_>, now: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO owner_password_audit(id,changed_at) VALUES(1,?1)
+        ON CONFLICT(id) DO UPDATE SET changed_at=excluded.changed_at",
+        [now],
+    )?;
+    Ok(())
+}
+fn encode_passkeys(records: &[super::owner_passkey::StoredPasskey]) -> Result<Option<Vec<u8>>> {
+    let result = match records {
+        [] => return Ok(None),
+        [one] => serde_json::to_vec(one)?,
+        many => serde_json::to_vec(many)?,
+    };
+    anyhow::ensure!(
+        result.len() <= PASSKEY_CREDENTIAL_CAP,
+        "Passkey storage limit."
+    );
+    Ok(Some(result))
+}
+impl PasskeyAccount {
+    pub(super) fn records(&self) -> Result<Vec<super::owner_passkey::StoredPasskey>> {
+        let Some(bytes) = self.credential.as_deref() else {
+            return Ok(vec![]);
+        };
+        if bytes.first() == Some(&b'[') {
+            Ok(serde_json::from_slice(bytes)?)
+        } else {
+            Ok(vec![serde_json::from_slice(bytes)?])
+        }
+    }
+}
+fn append_passkey(tx: &Transaction<'_>, previous: &[u8; 32], verified: &[u8]) -> Result<bool> {
+    let Some((current, revision)) = passkey_current(tx)? else {
+        return Ok(false);
+    };
+    if &revision != previous {
+        return Ok(false);
+    }
+    if current.credential.is_none() {
+        return write_passkey_cas(tx, previous, Some(verified));
+    }
+    let key: super::owner_passkey::StoredPasskey = serde_json::from_slice(verified)?;
+    let mut records = current.records()?;
+    if records.len() >= 16
+        || records
+            .iter()
+            .any(|record| record.credential_id() == key.credential_id())
+    {
+        return Ok(false);
+    }
+    records.push(key);
+    let all = encode_passkeys(&records)?;
+    write_passkey_cas(tx, previous, all.as_deref())
 }
 
 fn valid_passkey_blob(blob: &[u8]) -> bool {
@@ -1343,6 +1490,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(store.authenticate(&first).unwrap());
+        assert_eq!(
+            store.audit_actor(&first).unwrap(),
+            Some(("owner_account", "owner".to_owned())),
+        );
         let other = "other";
         assert!(
             store

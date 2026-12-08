@@ -9,7 +9,8 @@ const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 const {createInterface}=require("node:readline");
 const {randomBytes,createHmac}=require("node:crypto");
-const {chromium}=require("playwright");
+const {chromium,firefox}=require("playwright");
+const engine=process.env.LAUREN_TEST_BROWSER==="firefox" ? firefox : chromium;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"lauren-team-qa-"));
 const env={...process.env,LAUREN_HOME:path.join(root,"state")};
@@ -52,12 +53,25 @@ async function start() {
 }
 async function stop() { if(child?.exitCode===null) {child.kill();await once(child,"exit");} }
 const fresh=()=>randomBytes(22).toString("base64url");
-async function signIn(page,username,password,code="") {
-  const form=page.locator("#owner-form");
+const legacyBase=process.env.LAUREN_TEST_MAINTENANCE_VERSION==="0.0.4";
+const loginResponse=r=>new URL(r.url()).pathname==="/api/account/login";
+const loginForm=page=>page.locator("#owner-form");
+async function signIn(page,username,password,code="",legacy=false) {
+  const form=loginForm(page);
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password",{exact:true}).fill(password);
-  if(code) await form.locator("input[name=code]").fill(code);
-  const [reply]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/login"),form.getByRole("button",{name:"Sign in",exact:true}).click()]);
+  if(code && legacy) await form.locator("input[name=code]").fill(code);
+  const [reply]=await Promise.all([page.waitForResponse(loginResponse),form.getByRole("button",{name:"Sign in",exact:true}).click()]);
+  if(legacy || !code || reply.status()!==200) return reply.status();
+  assert.equal((await reply.json()).mfa_required,true);
+  assert.equal(await reply.headerValue("set-cookie"),null);
+  return verifyCode(page,code);
+}
+async function verifyCode(page,code) {
+  const form=loginForm(page);
+  await page.getByRole("heading",{name:"Verify your sign-in"}).waitFor();
+  await form.locator("input[name=code]").fill(code);
+  const [reply]=await Promise.all([page.waitForResponse(loginResponse),form.getByRole("button",{name:"Verify code",exact:true}).click()]);
   return reply.status();
 }
 async function call(page,route,body={}) {
@@ -70,8 +84,11 @@ async function run() {
   fixture.listen(11434,"127.0.0.1");await once(fixture,"listening");
   const claim=await start(), origin=new URL(claim).origin;
   assert.match(claim,/#claim=[0-9a-f]{64}$/);
-  browser=await chromium.launch({executablePath:process.env.LAUREN_TEST_CHROMIUM,args:["--disable-background-networking"]});
+  browser=await engine.launch(engine===firefox
+    ? {executablePath:process.env.LAUREN_TEST_FIREFOX}
+    : {executablePath:process.env.LAUREN_TEST_CHROMIUM,args:["--disable-background-networking"]});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1340,height:920}});
+  await context.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   const owner=await context.newPage(), errors=[];
   owner.on("pageerror",e=>errors.push(e.message));
   await owner.goto(claim);
@@ -80,23 +97,54 @@ async function run() {
   await ownerForm.getByLabel("Username").fill("owner.fixture");
   await ownerForm.getByLabel("Password",{exact:true}).fill(ownerPassword);
   await ownerForm.getByLabel("Confirm password").fill(ownerPassword);
-  await ownerForm.getByRole("button",{name:"Register owner"}).click();
-  await owner.getByRole("heading",{name:"Protect your account"}).waitFor();
-  assert.equal((await call(owner,"profiles")).status,401);
-  assert.equal((await call(owner,"team/admin",{op:"list"})).status,403);
-  await owner.locator("#team-totp").getByLabel("Owner password").fill(ownerPassword);
-  await owner.locator("#team-totp-submit").click();
-  const seedField=owner.locator("#team-seed");
-  await seedField.waitFor();
-  const ownerSeed=await seedField.textContent();
-  assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
-  const claimedCounter=step();
-  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,claimedCounter));
-  const [confirmed]=await Promise.all([
-    owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/totp/confirm"),
-    owner.locator("#team-totp-submit").click()
-  ]);
-  assert.equal(confirmed.status(),200);
+  let ownerSeed,claimedCounter;
+  if(legacyBase) {
+    await ownerForm.getByRole("button",{name:"Register owner"}).click();
+    await owner.getByRole("heading",{name:"Protect your account"}).waitFor();
+    assert.equal((await call(owner,"profiles")).status,401);
+    assert.equal((await call(owner,"team/admin",{op:"list"})).status,403);
+    await owner.locator("#team-totp").getByLabel("Owner password").fill(ownerPassword);
+    await owner.locator("#team-totp-submit").click();
+    const seedField=owner.locator("#team-seed");
+    await seedField.waitFor();
+    ownerSeed=await seedField.textContent();
+    assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
+    claimedCounter=step();
+    await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,claimedCounter));
+    const [confirmed]=await Promise.all([
+      owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/totp/confirm"),
+      owner.locator("#team-totp-submit").click()
+    ]);
+    assert.equal(confirmed.status(),200);
+  } else {
+    const [registered]=await Promise.all([
+      owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/register"),
+      ownerForm.getByRole("button",{name:"Register owner"}).click()
+    ]);
+    assert.equal(registered.status(),200);
+    assert.equal(await registered.headerValue("set-cookie"),null);
+    await owner.waitForURL("**/login");
+    assert.equal((await call(owner,"profiles")).status,401);
+    assert.equal(await signIn(owner,"owner.fixture",ownerPassword),200);
+    await owner.locator("body[data-account-ready=true]").waitFor();
+    assert.equal((await call(owner,"profiles")).status,200);
+    assert.equal((await call(owner,"team/admin",{op:"list"})).status,403);
+    await owner.goto(origin+"/#account");
+    const mfa=owner.locator("#account-totp-form");
+    await owner.locator("#account-totp-open").click();
+    await mfa.getByLabel("Current password").fill(ownerPassword);
+    await mfa.getByRole("button",{name:"Set up authenticator"}).click();
+    const seedField=owner.locator("#account-totp-seed");
+    await seedField.waitFor();
+    ownerSeed=await seedField.textContent();
+    assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
+    await owner.locator("#account-totp-qr").waitFor();
+    claimedCounter=await previousStep();
+    await mfa.getByLabel("Current password").fill(ownerPassword);
+    await mfa.getByLabel("Authenticator code",{exact:true}).fill(otp(ownerSeed,claimedCounter));
+    await mfa.getByRole("button",{name:"Verify and enable"}).click();
+    await owner.getByText("Authenticator enabled.",{exact:false}).waitFor();
+  }
   await owner.locator("body[data-account-ready=true]").waitFor({timeout:7000}).catch(async e=>{
     throw Error(JSON.stringify({entry:await owner.locator("#owner-status").textContent(),team:await owner.locator("#team-entry-status").textContent(),errors}),{cause:e});
   });
@@ -118,7 +166,7 @@ async function run() {
     await owner.getByRole("button",{name:"Save and index",exact:true}).click();
     await owner.locator("#studio-doc-status").getByText("Document saved and indexed",{exact:false}).waitFor();
   }
-  await owner.goto(origin+"/#account");
+  await owner.goto(origin+(legacyBase?"/#account":"/#users-groups"));
   if(process.env.LAUREN_TEST_AUDIT_FAILURE==="1"){
     const dir=process.env.LAUREN_AUDIT_DIR;
     assert.match(dir,/^.*lauren-audit-browser-[^/]+$/);
@@ -136,6 +184,7 @@ async function run() {
     assert.equal(current.status,200);
     assert.ok(!current.data.groups.some(g=>g.name==="blocked-fixture"));
   }
+  if(!legacyBase) await owner.locator("#team-add-group").click();
   const group=owner.locator("#team-group");
   await group.getByLabel("Group name").fill("chat");
   await group.getByLabel("Shared profile").selectOption("personal");
@@ -145,8 +194,9 @@ async function run() {
   await group.getByLabel("Text statistics",{exact:true}).check();
   await group.getByLabel("Format JSON",{exact:true}).check();
   await group.getByRole("button",{name:"Save group"}).click();
+  if(!legacyBase) await owner.locator("#team-invite-editor summary").click();
   const invite=owner.locator("#team-invite");
-  await invite.getByLabel("Group",{exact:true}).selectOption("chat");
+  await invite.locator('select[name="group"]').selectOption("chat");
   await invite.getByLabel("Username").fill("invite.fixture");
   await invite.getByRole("button",{name:"Create user and password"}).click();
   const passwordBox=owner.locator("#team-invite-password");
@@ -155,7 +205,8 @@ async function run() {
   assert.match(temp,/^[A-Za-z0-9_-]{32}$/);
   await owner.locator("#team-invite-clear").click();
   assert.equal(await passwordBox.textContent(),"");
-  const row=owner.locator("#team-users li").filter({hasText:"invite.fixture"});
+  const row=owner.locator(legacyBase?"#team-users li":"#team-users tr").filter({hasText:"invite.fixture"});
+  if(!legacyBase) await row.locator("summary").click();
   await row.getByLabel("Block Format JSON",{exact:true}).check();
   owner.once("dialog",dialog=>dialog.accept());
   const [restricted]=await Promise.all([
@@ -164,6 +215,7 @@ async function run() {
   ]);
   assert.equal(restricted.status(),200);
   const memberCtx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844}});
+  await memberCtx.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   const member=await memberCtx.newPage();
   member.on("pageerror",e=>errors.push(e.message));
   await member.goto(origin+"/");
@@ -214,14 +266,24 @@ async function run() {
   await member.locator("#team-signout").click();
   await member.getByRole("heading",{name:"Sign in"}).waitFor();
   assert.equal(await signIn(member,"invite.fixture",temp),401);
-  assert.equal(await signIn(member,"invite.fixture",memberPassword),401);
-  assert.equal(await signIn(member,"invite.fixture",memberPassword,otp(memberSeed,step())),200);
+  if(legacyBase){
+    assert.equal(await signIn(member,"invite.fixture",memberPassword),401);
+    assert.equal(await signIn(member,"invite.fixture",memberPassword,otp(memberSeed,step()),true),200);
+  }else{
+    assert.equal(await signIn(member,"invite.fixture",memberPassword),200);
+    await member.getByRole("heading",{name:"Verify your sign-in"}).waitFor();
+    assert.equal((await call(member,"account/status")).data.authenticated,false);
+    assert.equal((await call(member,"team/workspace",{op:"chat",prompt:"Not yet verified"})).status,401);
+    assert.equal(modelCalls,1,"an incomplete sign-in must not invoke the model");
+    assert.equal(await verifyCode(member,otp(memberSeed,step())),200);
+  }
   await member.getByRole("heading",{name:"Shared workspace"}).waitFor();
-  await owner.goto(origin+"/#account");
-  await owner.locator("#team-users").getByText(/invite.fixture/).waitFor();
+  await owner.goto(origin+(legacyBase?"/#account":"/#users-groups"));
+  await row.waitFor();
+  if(!legacyBase && !await row.locator("details").evaluate(el=>el.open)) await row.locator("summary").click();
   owner.once("dialog", dialog=>dialog.accept());
   await owner.locator("#team-users").getByRole("button",{name:"Disable user"}).click();
-  await owner.locator("#team-users").getByRole("button",{name:"Enable user"}).waitFor();
+  await owner.locator("#team-users").getByRole("button",{name:"Enable user",includeHidden:true}).waitFor({state:"attached"});
   assert.equal((await call(member,"team/workspace",{op:"chat",prompt:"Revoked"})).status,403);
   assert.equal((await call(member,"team/workspace",{op:"tool",tool:"text_stats",input:"just words"})).status,403);
   await stop();
@@ -270,7 +332,17 @@ async function run() {
   }
   const reopened=await start();
   assert.equal(reopened.includes("#claim="),false);
-  const after=await context.newPage();
+  // --port 0 chooses a new origin on restart; keep browser traffic restricted
+  // to the HTTPS loopback endpoint printed by this freshly spawned process.
+  const reopenedUrl=new URL(reopened);
+  assert.equal(reopenedUrl.protocol,"https:");
+  assert.equal(reopenedUrl.hostname,"127.0.0.1");
+  assert.ok(reopenedUrl.port && !reopenedUrl.username && !reopenedUrl.password);
+  const reopenedOrigin=reopenedUrl.origin;
+  const restartedContext=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1340,height:920}});
+  await restartedContext.route("**/*",route=>new URL(route.request().url()).origin===reopenedOrigin?route.continue():route.abort());
+  const after=await restartedContext.newPage();
+  after.on("pageerror",e=>errors.push(e.message));
   await after.goto(reopened);
   assert.equal((await call(after,"account/status")).data.registration_open,false);
   if (maintenance) {
@@ -279,13 +351,13 @@ async function run() {
     await freshOwner.goto(reopened);
     await freshOwner.getByRole("heading",{name:"Sign in"}).waitFor();
     const freshCounter=Math.max(claimedCounter+1,step());
-    assert.equal(await signIn(freshOwner,"owner.fixture",ownerPassword,otp(ownerSeed,freshCounter)),200);
+    assert.equal(await signIn(freshOwner,"owner.fixture",ownerPassword,otp(ownerSeed,freshCounter),legacyBase),200);
     await freshOwner.locator("body[data-account-ready=true]").waitFor();
     console.log("PASS: guarded release package, verified backup, atomic rollback, and fresh owner MFA sign-in.");
     await freshContext.close();
   }
   assert.deepEqual(errors,[]);
-  console.log("PASS: fresh browser owner claim, mandatory owner TOTP, model setup, groups, temporary user password rotation, MFA, login/logout, scoped model response, privilege separation, revocation and restart.");
+  console.log("PASS: fresh browser owner claim, owner TOTP and mandatory invited-user MFA, model setup, groups, temporary user password rotation, MFA, login/logout, scoped model response, privilege separation, revocation and restart.");
 }
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
   await browser?.close();

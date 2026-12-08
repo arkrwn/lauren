@@ -38,6 +38,13 @@ pub(super) struct StoredPasskey {
 }
 
 impl StoredPasskey {
+    pub(super) fn public_id(&self) -> String {
+        ring::digest::digest(&ring::digest::SHA256, self.credential_id())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
     pub(super) fn owner(&self) -> Uuid {
         self.owner
     }
@@ -245,6 +252,7 @@ impl OwnerPasskeys {
             .and_then(Value::as_object_mut)
             .context("Invalid passkey creation options.")?;
         // This browser option is not proof that the created credential is discoverable.
+        selection.remove("authenticatorAttachment");
         selection.insert("residentKey".into(), json!("required"));
         selection.insert("requireResidentKey".into(), json!(true));
         selection.insert("userVerification".into(), json!("required"));
