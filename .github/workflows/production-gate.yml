@@ -1,14 +1,10 @@
 name: Production release gate
 
 on:
-  push:
-    branches:
-      - "release/v*"
   pull_request:
     branches:
       - main
     types: [opened, reopened, synchronize, ready_for_review]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,7 +15,8 @@ concurrency:
 
 jobs:
   production-gate:
-    # Non-release PRs do not become an alternate path to a green gate.
+    # Draft work never builds; a non-release PR fails the source preflight.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     env:
@@ -31,14 +28,13 @@ jobs:
     steps:
       - name: Require a same-repository release branch
         env:
-          EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
           TARGET_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REPO" != "$TARGET_REPO" ]]; then
+          if [[ "$HEAD_REPO" != "$TARGET_REPO" ]]; then
             echo "Release evidence must come from a branch in this repository."
             exit 1
           fi
@@ -130,4 +126,4 @@ jobs:
           LAUREN_RELEASE_DIR="$out" LAUREN_INSTALL_DIR="$install_root/bin" LAUREN_HOME="$install_root/state" sh install.sh "v$version"
           test "$("$install_root/bin/lauren" --version)" = "lauren $version"
           cmp target/release/lauren "$install_root/bin/lauren"
-          echo "CI ran against the checked-out tree. Owner review and manual merge are still required."
+          echo "CI built the proposed merge tree. A release operator must verify this result before merging."

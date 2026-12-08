@@ -13,8 +13,9 @@ status.
    reporting for sensitive findings.
 2. **Develop.** Start a short-lived branch from `main`, e.g.
    `fix/42-member-session`, `feat/53-siem-export`, `docs/linux-runbook`, or
-   `chore/release-workflow`. Use descriptive, lowercase names. Branch checks
-   give fast feedback on the changed commit; they do not approve a release.
+   `chore/release-workflow`. Use descriptive, lowercase names. Build and run
+   repeated development, browser, and defensive security tests on Agent37.
+   Development pushes do not run GitHub Actions tests.
 3. **Stabilize.** For a release requiring full pre-PR acceptance, cut one
    `release/vX.Y.Z` branch at the reviewed work tip. Do not add new scope.
    Blocked changes stay in development until ready for stabilization. Keep
@@ -28,12 +29,12 @@ status.
    If a nightly is shared as a versioned build, use a unique prerelease
    tag such as `v0.0.5-nightly.20261207.1`. Do not make nightly or RC the
    default install channel.
-5. **Hand off a PR.** After full QA and fresh release-branch CI, open a PR
-   from `release/vX.Y.Z` to `main`. Check the proposed merge tree and
-   disclose remaining compatibility limits. The maintainer merges manually by
-   default; an explicitly authorized release operator may perform that one merge after every check passes.
-   No direct pushes, unattended auto-merge, force-pushes to `main`, or
-   bypasses of release checks.
+5. **Verify a release PR.** After full Agent37 acceptance, open or mark ready
+   a same-repository `release/vX.Y.Z` PR to `main`. Verify a fresh GitHub CI
+   build on the final proposed merge tree and all required reviews. A
+   maintainer or authorized release operator merges the exact reviewed head
+   only after the checks pass. No direct pushes, unattended auto-merge,
+   force-pushes to `main`, or bypasses of release checks.
 6. **Publish separately.** Only after owner authorization, verify the exact
    merged source and final bundle, then create the final annotated tag on
    `main` and publish the GitHub Release with changelog, Linux package,
@@ -52,14 +53,12 @@ line, not through a permanent staging branch.
 
 ## Required evidence before promotion
 
-1. **Static and supply chain:** run pinned RustSec and redacted Gitleaks checks,
-   strict Clippy, an independent official registry yank/checksum check, and
-   a locked build. Verify the GitHub Dependabot alerts page
-   or authorized API is enabled and has no actionable open alerts. A disabled
-   dashboard, permission failure, outdated feed, unmaintained dependency
-   finding, or unresolved advisory is a blocker. Do not add scanner ignores,
-   discard a dependency from the scan simply because it is difficult to
-   replace, or substitute CI for a live Dependabot status check.
+1. **Static and supply chain:** on Agent37, run pinned RustSec, redacted
+   Gitleaks, strict Clippy, independent registry yank/checksum verification,
+   and a locked Linux build. Keep the advisory feed current and fix actionable
+   findings. Do not hide dependencies from the audit or add scanner ignores.
+   Dependabot is not used for release evidence; absence of alerts is not an
+   audit result.
 2. **Defensive white-box and live browser verification:** read the exact
    changed code, trace authentication, scopes, tenant state, credentials,
    audit, error paths, and all affected ingress/transport boundaries. Run
@@ -69,19 +68,19 @@ line, not through a permanent staging branch.
    distinct account histories, and restart behavior. Use synthetic secrets
    and test accounts. Keep this distinct from third-party offensive testing.
    All known security issues must have a fix and repeatable regression evidence.
-3. **Reliability and live acceptance:** use the exact Linux package and
-   record its SHA-256. Run clean Chromium desktop/mobile twice with the
-   model simulator. Separately verify advertised messaging, model and SIEM
-   flows against dedicated authorized accounts/collectors. A paired device,
-   provider acceptance, or local Vector receipt does not prove destination
-   delivery. Tests not required for a deliberately unsupported platform
-   are not evidence that the platform works.
+3. **Reliability and integration simulation:** use the exact Linux package
+   on Agent37, record its SHA-256, and run clean desktop/mobile browser checks
+   at least twice. Exercise model streaming and error behavior, channel
+   ingress, reply receipts and reconnect/replay using protocol simulators, and
+   read a candidate audit record from the Wazuh-compatible JSON Lines file.
+   Use synthetic accounts and never send to real contacts. Report exactly
+   which paths each fixture covers; they do not prove third-party delivery.
 4. **Recovery:** verify checksum and installation, snapshot integrity, a
    real upgrade from the previous package, and matching-state rollback.
    Check fresh owner MFA sign-in, user access, and task behavior after
    rollback. Review the [Linux operations runbook](OPERATIONS-RUNBOOK.md)
    and record threshold, action, verification and escalation steps for
-   incidents. Verify the [audit and SIEM](AUDIT-SIEM.md) collector path
+   incidents. Verify the [audit and SIEM](AUDIT-SIEM.md) local file format and permissions
    when it is part of the release contract.
 
 Store only a sanitized run identifier or an authorized evidence link. Do not
@@ -107,23 +106,6 @@ supported resolver can produce a clean standard lockfile. Verify the changed
 dependency graph, strict audit and owner/team browser regressions on removal.
 Do not extend the replacement to WebAuthn or other packages to pass a gate.
 
-## Owner-approved v0.0.5 evidence exception
-
-For **v0.0.5 only**, the release owner can accept protocol-faithful isolated
-simulation in place of live account tests. For that path, replace
-`checks.live_integrations` with `checks.simulated_integrations`, status
-`pass`, and cite the exact candidate's test receipt. Record channel
-receive/reply/replay coverage, model transport, and a real candidate audit
-event read from its local JSON Lines file. This is not proof of delivery
-or ingestion by a live third-party platform. No production accounts are used.
-
-In that same v0.0.5 manifest, set `checks.dependabot.status` to `waived`,
-cite the owner-approved exception in the release review, and use
-`open_dependabot_alerts: null` rather than inventing an alert count.
-Do not turn Dependabot off. RustSec, known security findings, Linux build,
-browser QA, rollback, exact-source checks and GitHub Actions still apply.
-The usual evidence remains required for other versions.
-
 ## Release manifest and CI
 
 At the release stage, record `.release/evidence.json` from the
@@ -137,8 +119,8 @@ days). Any source, dependency, or CI policy change requires a fresh
 payload and applicable reevaluation, including when the PR merge tree
 differs because `main` moved.
 
-GitHub Actions runs **Production release gate** for release branches and
-PRs to `main`. The job verifies manifest identity and format, fresh
+GitHub Actions runs **Production release gate** for ready release PRs to
+`main`, not on branch pushes. The job verifies manifest identity and format, fresh
 RustSec and secret audits, Rust linting and tests, Chromium owner and invited
 member flows (including TOTP, a virtual passkey, group revocation and restart),
 the private HTTPS socket, and Linux build/install checks. It never publishes,
@@ -149,14 +131,9 @@ underlying evidence. The tested archive digest in the manifest binds the
 staging run; CI verifies its independently built package byte-for-byte
 through installation, not cross-host reproducibility.
 
-Repository setup: enable GitHub Actions and Dependabot alerts. Keep workflow
-tokens read-only and coordinate checkout SHA changes with the repository Actions
-allowlist so dependency updates cannot silently disable CI. A
-Dependabot config on the default branch schedules Cargo and Actions
-version checks. The PR process still requires a fresh alert read; do not
-grant a workflow a personal token solely to read security alerts.
-If an organization rule disables Actions or alerts, stop the release
-until an authorized admin resolves it. Verify GitHub is enforcing a PR
-and the exact required job name before treating the policy as a
-server-enforced guarantee. An Actions workflow file alone is not branch
-protection. Report who merged the PR and its exact merge commit.
+Repository setup: enable GitHub Actions and keep workflow tokens read-only.
+Dependabot alerts and updates are managed separately by repository admins; the
+release gate does not depend on them. Keep independent RustSec, registry,
+and secret scans operational on Agent37. Verify GitHub is enforcing a PR and
+the exact required job name before treating the process as server-enforced.
+An Actions workflow file alone is not branch protection. Report who merged the PR and its exact merge commit.

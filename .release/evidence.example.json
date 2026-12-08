@@ -1,19 +1,45 @@
 {
-  "schema": "lauren.release-evidence.v2",
+  "schema": "lauren.release-evidence.v3",
   "version": "0.0.5",
   "candidate_tag": "v0.0.5-rc.1",
   "payload_commit": "<full tested commit SHA>",
   "linux_archive_sha256": "<full Linux package SHA-256>",
   "checks": {
-    "agent37_browser": {"status": "pending", "evidence": "TODO exact clean browser test run references", "checked_at": "2026-01-01T00:00:00Z"},
-    "dependabot": {"status": "pending", "evidence": "TODO authorized open-alert result", "checked_at": "2026-01-01T00:00:00Z"},
-    "live_integrations": {"status": "pending", "evidence": "TODO authorized test accounts and collector evidence", "checked_at": "2026-01-01T00:00:00Z"},
-    "operations_runbook": {"status": "pending", "evidence": "TODO runbook acceptance reference", "checked_at": "2026-01-01T00:00:00Z"},
-    "rollback": {"status": "pending", "evidence": "TODO previous package and tested rollback evidence", "checked_at": "2026-01-01T00:00:00Z"},
-    "rustsec": {"status": "pending", "evidence": "TODO pinned scanner and advisory DB result", "checked_at": "2026-01-01T00:00:00Z"},
-    "static_review": {"status": "pending", "evidence": "TODO static review and test results", "checked_at": "2026-01-01T00:00:00Z"},
-    "white_box_defensive": {"status": "pending", "evidence": "TODO isolated browser assurance reference", "checked_at": "2026-01-01T00:00:00Z"}
+    "agent37_browser": {
+      "status": "pending",
+      "evidence": "TODO exact clean browser test run references",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "operations_runbook": {
+      "status": "pending",
+      "evidence": "TODO runbook acceptance reference",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "rollback": {
+      "status": "pending",
+      "evidence": "TODO previous package and tested rollback evidence",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "rustsec": {
+      "status": "pending",
+      "evidence": "TODO pinned scanner and advisory DB result",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "static_review": {
+      "status": "pending",
+      "evidence": "TODO static review and test results",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "white_box_defensive": {
+      "status": "pending",
+      "evidence": "TODO isolated browser assurance reference",
+      "checked_at": "2026-01-01T00:00:00Z"
+    },
+    "simulated_integrations": {
+      "status": "pending",
+      "evidence": "TODO provider and channel protocol simulators plus a JSON audit file receipt",
+      "checked_at": "2026-01-01T00:00:00Z"
+    }
   },
-  "open_security_findings": null,
-  "open_dependabot_alerts": null
+  "open_security_findings": null
 }

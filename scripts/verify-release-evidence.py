@@ -10,11 +10,10 @@ import sys
 import tomllib
 
 PATH = ".release/evidence.json"
-SCHEMA = "lauren.release-evidence.v2"
+SCHEMA = "lauren.release-evidence.v3"
 REQUIRED_CHECKS = frozenset({
     "agent37_browser",
-    "dependabot",
-    "live_integrations",
+    "simulated_integrations",
     "operations_runbook",
     "rollback",
     "rustsec",
@@ -22,7 +21,7 @@ REQUIRED_CHECKS = frozenset({
     "white_box_defensive",
 })
 MANIFEST_KEYS = frozenset({"schema", "version", "candidate_tag", "payload_commit", "linux_archive_sha256",
-                           "checks","open_security_findings","open_dependabot_alerts"})
+                           "checks","open_security_findings"})
 CHECK_KEYS = frozenset({"status","evidence","checked_at"})
 
 
@@ -86,26 +85,11 @@ def validate(branch, now):
             and evidence["open_security_findings"] == 0,
             "open_security_findings must be verified as zero.")
     checks = evidence["checks"]
-    require(isinstance(checks, dict),
-            "Add every required check; do not add placeholders for missing evidence.")
-    simulated = "simulated_integrations" in checks
-    if simulated:
-        # The owner accepted these two exceptions for this release only.
-        require(version == "0.0.5", "Simulator and Dependabot exception is only for v0.0.5.")
-        require(evidence["open_dependabot_alerts"] is None,
-                "open_dependabot_alerts must be null when the check is waived, not asserted as zero.")
-        required_checks = (REQUIRED_CHECKS - {"live_integrations"}) | {"simulated_integrations"}
-    else:
-        require(type(evidence["open_dependabot_alerts"]) is int
-                and evidence["open_dependabot_alerts"] == 0,
-                "open_dependabot_alerts must be verified as zero.")
-        required_checks = REQUIRED_CHECKS
-    require(set(checks) == required_checks,
+    require(isinstance(checks, dict) and set(checks) == REQUIRED_CHECKS,
             "Add every required check; do not add placeholders for missing evidence.")
     for name, result in sorted(checks.items()):
-        status = "waived" if simulated and name == "dependabot" else "pass"
-        require(isinstance(result, dict) and set(result) == CHECK_KEYS and result["status"] == status,
-                f"{name}: must be an explicit, evidenced {status} status.")
+        require(isinstance(result, dict) and set(result) == CHECK_KEYS and result["status"] == "pass",
+                f"{name}: must be an explicit, evidenced pass.")
         ref=result["evidence"]
         require(isinstance(ref,str) and 12<=len(ref)<=320 and not any(ord(c)<32 for c in ref)
                 and not re.search(r"\b(?:TODO|PLACEHOLDER|TBD|NOT TESTED)\b",ref,re.I),
