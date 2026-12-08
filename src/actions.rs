@@ -581,6 +581,8 @@ allowed_users = [1, 2, 3]
                 endpoint: "http://127.0.0.1:8000/mcp".into(),
                 token_env: None,
                 oauth_expires_unix: None,
+                stdio: None,
+                legacy_sse: false,
                 header_env: Default::default(),
                 tools: vec!["search".into()],
             },

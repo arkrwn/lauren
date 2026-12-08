@@ -248,15 +248,30 @@ pub struct HistorySettings {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServer {
+    #[serde(default)]
     pub endpoint: String,
     pub token_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_expires_unix: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub header_env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdio: Option<McpStdio>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_sse: bool,
     pub tools: Vec<String>,
 }
 
+/// Only a trusted host operator can add a local executable transport.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpStdio {
+    pub program: std::path::PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
 pub const MCP_OAUTH_CREDENTIAL_PREFIX: &str = "LAUREN_MCP_OAUTH_";
 
 pub fn validate_mcp_header(name: &str) -> Result<()> {
@@ -305,6 +320,41 @@ pub fn validate_mcp_header(name: &str) -> Result<()> {
 
 impl McpServer {
     pub fn validate_auth(&self) -> Result<()> {
+        if let Some(stdio) = &self.stdio {
+            ensure!(
+                self.endpoint.is_empty()
+                    && !self.legacy_sse
+                    && self.token_env.is_none()
+                    && self.header_env.is_empty()
+                    && self.oauth_expires_unix.is_none(),
+                "MCP stdio cannot be combined with HTTP configuration."
+            );
+            ensure!(
+                stdio.program.is_absolute()
+                    && stdio.program.file_name().is_some()
+                    && stdio
+                        .program
+                        .components()
+                        .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+                    && stdio.program.as_os_str().as_encoded_bytes().len() <= 1024
+                    && stdio.args.len() <= 32
+                    && stdio
+                        .args
+                        .iter()
+                        .all(|arg| arg.len() <= 1024 && !arg.chars().any(char::is_control))
+                    && stdio.env.len() <= 16
+                    && stdio.env.iter().all(|(key, reference)| env_name(key)
+                        && env_name(reference)
+                        && !reference.starts_with(MCP_OAUTH_CREDENTIAL_PREFIX)),
+                "Invalid MCP stdio executable, args or environment references."
+            );
+            return Ok(());
+        }
+        ensure!(
+            !self.legacy_sse || self.oauth_expires_unix.is_none(),
+            "OAuth uses Streamable HTTP."
+        );
+
         ensure!(
             self.token_env.as_deref().is_none_or(env_name),
             "invalid MCP token reference"
@@ -758,7 +808,9 @@ impl Config {
                     capability_name(server),
                     "{name}: invalid MCP server identifier"
                 );
-                endpoint(&settings.endpoint)?;
+                if settings.stdio.is_none() {
+                    endpoint(&settings.endpoint)?;
+                }
                 settings
                     .validate_auth()
                     .with_context(|| format!("{name}: invalid MCP authentication"))?;

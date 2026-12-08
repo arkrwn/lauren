@@ -453,6 +453,11 @@ pub fn credential_refs(profile: &Profile) -> impl Iterator<Item = &str> {
                 .as_deref()
                 .into_iter()
                 .chain(s.header_env.values().map(String::as_str))
+                .chain(
+                    s.stdio
+                        .iter()
+                        .flat_map(|stdio| stdio.env.values().map(String::as_str)),
+                )
         }))
         .chain(
             profile

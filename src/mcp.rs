@@ -32,19 +32,62 @@ pub(crate) async fn call_with_credentials(
         server.tools.iter().any(|allowed| allowed == tool),
         "MCP tool is disabled"
     );
-    let connection = Connection::new(Some(client), profile, server, resolve).await?;
-    let (session, version) = connection.initialize().await?;
-    let response = connection
-        .post(
-            json!({
-                "jsonrpc":"2.0", "id":2, "method":"tools/call",
-                "params":{"name":tool,"arguments":arguments}
-            }),
-            session.as_ref(),
-            version,
+    let message = json!({"jsonrpc":"2.0", "id":2, "method":"tools/call",
+                         "params":{"name":tool,"arguments":arguments}});
+    let (result, secrets) = if let Some(stdio) = &server.stdio {
+        server.validate_auth()?;
+        let mut named = Vec::new();
+        for (key, reference) in &stdio.env {
+            let secret = Zeroizing::new(resolve(profile, reference)?);
+            ensure!(
+                !secret.is_empty()
+                    && secret.len() <= 8192
+                    && !secret.contains('\0')
+                    && !looks_like_oauth_envelope(&secret),
+                "Invalid local MCP credential."
+            );
+            named.push((key.clone(), secret));
+        }
+        let mut values = named
+            .iter()
+            .map(|(key, value)| (key.clone(), value.to_string()))
+            .collect::<Vec<_>>();
+        let session = crate::mcp_stdio::Session::start(&stdio.program, &stdio.args, &values);
+        for (_, value) in &mut values {
+            use zeroize::Zeroize as _;
+            value.zeroize();
+        }
+        let mut session = session?;
+        let init = session.request(initialize_message(VERSION), 1).await?;
+        static_version(&init)?;
+        session.notify(initialized_message()).await?;
+        let result = session.request(message, 2).await?;
+        (result, named.into_iter().map(|(_, value)| value).collect())
+    } else {
+        let connection = Connection::new(
+            (!server.legacy_sse).then_some(client),
+            profile,
+            server,
+            resolve,
         )
         .await?;
-    let result = receive(response, 2).await?;
+        let mut secrets = connection.secrets.clone();
+        let result = if server.legacy_sse {
+            let mut session = connection.legacy().await?;
+            secrets.extend(session.query_values().map(Zeroizing::new));
+            session.request(message, 2).await?
+        } else {
+            let (session, version) = connection.initialize().await?;
+            if let Some(session) = session.as_ref().and_then(|session| session.to_str().ok())
+                && !session.is_empty()
+            {
+                secrets.push(Zeroizing::new(session.to_owned()));
+            }
+            let response = connection.post(message, session.as_ref(), version).await?;
+            receive(response, 2).await?
+        };
+        (result, secrets)
+    };
     ensure!(result["isError"] != true, "MCP tool returned an error");
     let content = result["content"]
         .as_array()
@@ -55,7 +98,9 @@ pub(crate) async fn call_with_credentials(
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let output = bounded_output(&output, &connection.secrets);
+    let mut secrets = secrets;
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let output = bounded_output(&output, &secrets);
     Ok(if output.is_empty() {
         "MCP tool returned no text.".into()
     } else {
@@ -102,10 +147,16 @@ pub(crate) async fn test_connection(
     server: &McpServer,
     resolve: impl Fn(&str, &str) -> Result<String> + Send,
 ) -> Result<()> {
-    Connection::new(None, profile, server, resolve)
-        .await?
-        .initialize()
-        .await?;
+    ensure!(
+        server.stdio.is_none(),
+        "Local MCP servers cannot be started by browser connection tests."
+    );
+    let connection = Connection::new(None, profile, server, resolve).await?;
+    if server.legacy_sse {
+        connection.legacy().await?;
+    } else {
+        connection.initialize().await?;
+    }
     Ok(())
 }
 
@@ -225,33 +276,48 @@ impl Connection {
 
     async fn initialize(&self) -> Result<(Option<header::HeaderValue>, &'static str)> {
         let initialized = self
-            .post(
-                json!({
-                    "jsonrpc":"2.0", "id":1, "method":"initialize",
-                    "params":{"protocolVersion":VERSION,"capabilities":{},
-                        "clientInfo":{"name":"lauren","version":env!("CARGO_PKG_VERSION")}}
-                }),
-                None,
-                VERSION,
-            )
+            .post(initialize_message(VERSION), None, VERSION)
             .await?;
         let session = initialized.headers().get("MCP-Session-Id").cloned();
         let init = receive(initialized, 1).await?;
-        let version = match init["protocolVersion"].as_str() {
-            Some("2025-03-26") => "2025-03-26",
-            Some("2025-06-18") => "2025-06-18",
-            Some("2025-11-25") => "2025-11-25",
-            Some(_) => bail!("unsupported MCP protocol version"),
-            None => bail!("MCP server omitted its protocol version"),
-        };
-        self.post(
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            session.as_ref(),
-            version,
-        )
-        .await?;
+        let version = static_version(&init)?;
+        self.post(initialized_message(), session.as_ref(), version)
+            .await?;
         Ok((session, version))
     }
+
+    async fn legacy(&self) -> Result<crate::mcp_legacy::Session> {
+        const LEGACY: &str = "2024-11-05";
+        let mut session =
+            crate::mcp_legacy::Session::connect(&self.client, &self.url, &self.headers).await?;
+        let init = session.request(initialize_message(LEGACY), 1).await?;
+        ensure!(
+            init["protocolVersion"].as_str() == Some(LEGACY),
+            "Unsupported legacy MCP protocol version."
+        );
+        session.notify(initialized_message()).await?;
+        Ok(session)
+    }
+}
+
+fn initialize_message(version: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":version,"capabilities":{},
+            "clientInfo":{"name":"lauren","version":env!("CARGO_PKG_VERSION")}}})
+}
+
+fn initialized_message() -> Value {
+    json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+}
+
+fn static_version(init: &Value) -> Result<&'static str> {
+    Ok(match init["protocolVersion"].as_str() {
+        Some("2025-03-26") => "2025-03-26",
+        Some("2025-06-18") => "2025-06-18",
+        Some("2025-11-25") => "2025-11-25",
+        Some(_) => bail!("unsupported MCP protocol version"),
+        None => bail!("MCP server omitted its protocol version"),
+    })
 }
 
 #[derive(Deserialize)]
@@ -386,12 +452,57 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     #[tokio::test]
+    async fn mcp_stdio_profile_call_runs_reviewed_tool_and_redacts_credential() {
+        let folder = tempfile::tempdir().unwrap();
+        let fixture = folder.path().join("stdio-fixture");
+        std::fs::write(&fixture,r#"
+IFS= read -r init || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+IFS= read -r notification || exit 1
+IFS= read -r tool || exit 1
+case "$tool" in *health*) ;; *) exit 1 ;; esac
+printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"private %s"}]}}\n' "$FIXTURE_KEY"
+"#).unwrap();
+        let server: McpServer = serde_json::from_value(json!({
+            "tools":["health"],"stdio":{
+                "program":"/bin/sh","args":[fixture],
+                "env":{"FIXTURE_KEY":"MCP_TEST_REFERENCE"},
+            }
+        }))
+        .unwrap();
+        let client = Client::new();
+        let output = call_with_credentials(
+            &client,
+            "test",
+            &server,
+            "health",
+            json!({}),
+            |profile, reference| {
+                assert_eq!((profile, reference), ("test", "MCP_TEST_REFERENCE"));
+                Ok("synthetic-local-secret".into())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(output, "private [redacted]");
+        assert!(
+            test_connection("test", &server, |_, _| panic!(
+                "browser must not load local credentials"
+            ))
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn negotiates_session_and_reads_one_result_from_sse() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = McpServer {
             endpoint: format!("http://{}/mcp", listener.local_addr().unwrap()),
             token_env: Some("MCP_TEST_BEARER".into()),
             oauth_expires_unix: None,
+            stdio: None,
+            legacy_sse: false,
             header_env: [("X-Api-Key".into(), "MCP_TEST_API_KEY".into())].into(),
             tools: vec!["find".into()],
         };
@@ -537,6 +648,8 @@ tools = ["find"]"#,
             endpoint: "http://127.0.0.1:1/mcp".into(),
             token_env: Some("LAUREN_MCP_OAUTH_FIXTURE".into()),
             oauth_expires_unix: Some(1),
+            stdio: None,
+            legacy_sse: false,
             header_env: Default::default(),
             tools: vec!["find".into()],
         };
@@ -554,6 +667,8 @@ tools = ["find"]"#,
             endpoint: "https://mcp.example.test/new-path".into(),
             token_env: Some("LAUREN_MCP_OAUTH_FIXTURE".into()),
             oauth_expires_unix: Some(4_102_444_800),
+            stdio: None,
+            legacy_sse: false,
             header_env: Default::default(),
             tools: vec!["find".into()],
         };
@@ -590,6 +705,8 @@ tools = ["find"]"#,
             endpoint: format!("http://{}/mcp", listener.local_addr().unwrap()),
             token_env: None,
             oauth_expires_unix: None,
+            stdio: None,
+            legacy_sse: false,
             header_env: Default::default(),
             tools: vec!["find".into()],
         };
@@ -657,6 +774,8 @@ tools = ["find"]"#,
             endpoint: format!("http://{}/mcp", from.local_addr().unwrap()),
             token_env: None,
             oauth_expires_unix: None,
+            stdio: None,
+            legacy_sse: false,
             header_env: [("x-api-key".into(), "MCP_TEST_KEY".into())].into(),
             tools: vec!["find".into()],
         };

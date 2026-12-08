@@ -789,7 +789,10 @@
         <h3>Add MCP server</h3>
         <label>Server ID <input name="id" maxlength="64" required placeholder="my-server" spellcheck="false" autocapitalize="off"></label>
         <label>MCP endpoint <input name="endpoint" type="url" maxlength="2048" placeholder="https://tools.example.com/mcp" required spellcheck="false" autocapitalize="off"></label>
-        <p class="note">Transport: Streamable HTTP.</p>
+        <label>Transport <select name="transport">
+          <option value="http">Streamable HTTP (recommended)</option>
+          <option value="legacy_sse">Legacy HTTP + SSE</option>
+        </select></label>
         <label>Allowed tools <input name="tools" maxlength="4224" placeholder="search, list_items" required spellcheck="false" autocapitalize="off"></label>
         <p class="note">Enter the exact tool names, separated by commas. Only named tools can run.</p>
         <label>Authentication <select name="auth">

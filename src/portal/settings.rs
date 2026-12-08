@@ -505,6 +505,7 @@ fn mcp_settings_view(path: &Path, profile_name: &str) -> Result<Value> {
                     "id":id,"endpoint":server.endpoint,"tools":server.tools,
                     "token_env":server.token_env,"header_env":server.header_env,
             "oauth_expires_unix":server.oauth_expires_unix,
+            "transport":if server.stdio.is_some() { "stdio" } else if server.legacy_sse { "legacy_sse" } else { "http" },
                 })
         })
         .collect::<Vec<_>>();
@@ -617,12 +618,23 @@ pub(super) fn save_mcp_with_expiry(
         ensure!(wrapped.len() <= 8192, "OAuth grant is too large to store.");
         *entry = wrapped;
     }
+    let legacy_sse = match body["transport"].as_str().unwrap_or("http") {
+        "http" => false,
+        "legacy_sse" if expiry.is_none() => true,
+        _ => bail!("Choose Streamable HTTP or legacy HTTP+SSE."),
+    };
+    ensure!(
+        body.get("stdio").is_none() && body.get("program").is_none(),
+        "Local MCP requires host-operator configuration."
+    );
     let server = lauren::config::McpServer {
         endpoint: url.to_string(),
         token_env,
         tools,
         header_env,
         oauth_expires_unix: expiry,
+        stdio: None,
+        legacy_sse,
     };
     let written_revision = store::update_with_revision(path, Some(revision), |cfg| {
         let pairs = secrets

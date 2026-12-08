@@ -480,7 +480,8 @@ function renderMcpSettings(result) {
     const item = document.createElement("li"), name = document.createElement("strong");
     const detail = document.createElement("p"), tools = document.createElement("p");
     name.textContent = server.id;
-    detail.textContent = server.endpoint + " · Streamable HTTP";
+    detail.textContent = server.transport === "stdio" ? "Local stdio · Configured by the host operator"
+      : server.endpoint + (server.transport === "legacy_sse" ? " · Legacy HTTP + SSE" : " · Streamable HTTP");
     tools.textContent = "Allowed tools: " + server.tools.join(", ");
     item.append(name, detail, tools);
     const refs = Object.entries(server.header_env || {}).map(([header,ref])=>header + ": " + ref);
@@ -508,7 +509,7 @@ function renderMcpSettings(result) {
       mcpTestDialog.showModal();
       mcpTestForm.elements.passphrase.focus();
     };
-    item.append(test);
+    if (server.transport !== "stdio") item.append(test);
     list.append(item);
   }
   $("mcp-add").disabled = result.servers.length >= 8;
@@ -616,6 +617,10 @@ mcpForm.onsubmit = async event => {
   mcpStatus(oauth ? "Starting OAuth…" : "Saving MCP server settings…");
   try {
     if (oauth) {
+      if (mcpFields.transport.value !== "http") {
+        mcpStatus("OAuth is available only with Streamable HTTP.",true);
+        return;
+      }
       const result = await api("mcp/oauth/begin",{name,revision:rev,id,endpoint,tools,...oauthFields},AbortSignal.timeout(20000));
       if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
       const authorize = new URL(result.authorize_url), expected = new URL(oauthFields.authorization);
@@ -634,7 +639,7 @@ mcpForm.onsubmit = async event => {
       location.assign(authorize.href);
       return;
     }
-    const result = await api("mcp/settings",{name,revision:rev,id,endpoint,tools,token,headers,passphrase,confirm},AbortSignal.timeout(20000));
+    const result = await api("mcp/settings",{name,revision:rev,id,endpoint,tools,token,headers,passphrase,confirm,transport:mcpFields.transport.value},AbortSignal.timeout(20000));
     if (mcpEpoch !== epoch || selected !== name || panel !== "mcp" || result.name !== name) return;
     if (revision === rev && result.revision === result.written_revision) revision = result.revision;
     if (typeof result.vault_configured === "boolean") activeVault = result.vault_configured;

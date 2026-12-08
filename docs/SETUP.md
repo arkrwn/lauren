@@ -347,9 +347,35 @@ server ID, endpoint, and allowlist. Automatic token refresh, confidential
 clients and dynamic client registration are not supported. Configure the
 HTTPS proxy not to log query strings on the OAuth callback route.
 
-Legacy HTTP+SSE and local stdio are not supported by this form. Streamable HTTP
-may return SSE responses; that is not the legacy transport. Keep credentials
-out of server URLs and query strings.
+Use **Legacy HTTP + SSE** only if the server implements the older MCP
+protocol (2024-11-05). Lauren requires its session POST endpoint to remain on
+the same HTTPS origin. Streamable HTTP can also return SSE-framed responses;
+that isn't the legacy transport. Keep credentials out of server URLs.
+
+### Local stdio MCP (host operators)
+
+Only an operator with access to the Lauren host and configuration can add a
+stdio server. On the server, edit your profile's TOML, then restart the gateway:
+
+```toml
+[profiles.personal.mcp.local_catalog]
+tools = ["list_items"]
+
+[profiles.personal.mcp.local_catalog.stdio]
+program = "/opt/mcp/bin/catalog"
+args = ["--stdio"]
+
+[profiles.personal.mcp.local_catalog.stdio.env]
+CATALOG_API_KEY = "CATALOG_API_KEY_REF"
+```
+
+Install and verify the absolute executable separately. Lauren does not invoke
+a shell implicitly, does not inherit environment variables, and supplies only
+the explicitly mapped credentials. Do not put secrets in arguments. Local
+servers run with the Lauren service's OS permissions, not inside a sandbox.
+Use only trusted executables or a separately isolated service. The browser lists
+local servers but cannot create or start them. All tool requests still require
+the same reviewed MCP invocation and allowlist.
 
 ## Local dashboard
 

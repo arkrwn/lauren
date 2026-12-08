@@ -94,6 +94,8 @@ impl BuiltinTools {
             endpoint: search.endpoint.clone(),
             token_env: search.token_env.clone(),
             oauth_expires_unix: None,
+            stdio: None,
+            legacy_sse: false,
             header_env: Default::default(),
             tools: vec![search.tool.clone()],
         };
