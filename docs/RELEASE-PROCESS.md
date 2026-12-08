@@ -107,6 +107,23 @@ supported resolver can produce a clean standard lockfile. Verify the changed
 dependency graph, strict audit and owner/team browser regressions on removal.
 Do not extend the replacement to WebAuthn or other packages to pass a gate.
 
+## Owner-approved v0.0.5 evidence exception
+
+For **v0.0.5 only**, the release owner can accept protocol-faithful isolated
+simulation in place of live account tests. For that path, replace
+`checks.live_integrations` with `checks.simulated_integrations`, status
+`pass`, and cite the exact candidate's test receipt. Record channel
+receive/reply/replay coverage, model transport, and a real candidate audit
+event read from its local JSON Lines file. This is not proof of delivery
+or ingestion by a live third-party platform. No production accounts are used.
+
+In that same v0.0.5 manifest, set `checks.dependabot.status` to `waived`,
+cite the owner-approved exception in the release review, and use
+`open_dependabot_alerts: null` rather than inventing an alert count.
+Do not turn Dependabot off. RustSec, known security findings, Linux build,
+browser QA, rollback, exact-source checks and GitHub Actions still apply.
+The usual evidence remains required for other versions.
+
 ## Release manifest and CI
 
 At the release stage, record `.release/evidence.json` from the

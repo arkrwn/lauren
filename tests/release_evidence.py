@@ -91,6 +91,56 @@ class ReleaseEvidenceTest(unittest.TestCase):
                     gate.validate("release/v0.0.5", NOW)
                 self.evidence[field] = 0
 
+    def apply_v005_owner_exception(self):
+        self.evidence["open_dependabot_alerts"] = None
+        self.evidence["checks"]["dependabot"].update(
+            status="waived", evidence="Owner-approved v0.0.5 waiver in release review."
+        )
+        del self.evidence["checks"]["live_integrations"]
+        self.evidence["checks"]["simulated_integrations"] = {
+            "status": "pass", "evidence": "Loopback protocol fixtures and JSON audit file.",
+            "checked_at": "2026-12-07T00:00:00Z",
+        }
+
+    def test_v005_can_record_simulator_acceptance_without_claiming_live_or_dependabot(self):
+        self.apply_v005_owner_exception()
+        self.put_evidence()
+        self.assertEqual(gate.validate("release/v0.0.5", NOW), ("0.0.5", self.payload))
+
+    def test_v005_exception_does_not_clear_other_checks_or_invent_zero_alerts(self):
+        self.apply_v005_owner_exception()
+        self.evidence["open_dependabot_alerts"] = 0
+        self.put_evidence()
+        with self.assertRaisesRegex(gate.GateError, "open_dependabot_alerts"):
+            gate.validate("release/v0.0.5", NOW)
+        self.evidence["open_dependabot_alerts"] = None
+        self.evidence["open_security_findings"] = 1
+        self.put_evidence()
+        with self.assertRaisesRegex(gate.GateError, "open_security_findings"):
+            gate.validate("release/v0.0.5", NOW)
+        self.evidence["open_security_findings"] = 0
+        for name, status in [("dependabot", "pass"), ("simulated_integrations", "pending"),
+                             ("rustsec", "waived")]:
+            with self.subTest(name=name):
+                saved = self.evidence["checks"][name]["status"]
+                self.evidence["checks"][name]["status"] = status
+                self.put_evidence()
+                with self.assertRaisesRegex(gate.GateError, name):
+                    gate.validate("release/v0.0.5", NOW)
+                self.evidence["checks"][name]["status"] = saved
+
+    def test_owner_exception_cannot_be_used_for_v006(self):
+        cargo = Path("Cargo.toml")
+        cargo.write_text(cargo.read_text().replace("0.0.5", "0.0.6"))
+        self.commit()
+        payload = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "-am", "Test v0.0.6 RC", "v0.0.6-rc.1", payload)
+        self.evidence.update(version="0.0.6", candidate_tag="v0.0.6-rc.1", payload_commit=payload)
+        self.apply_v005_owner_exception()
+        self.put_evidence()
+        with self.assertRaisesRegex(gate.GateError, "only for v0.0.5"):
+            gate.validate("release/v0.0.6", NOW)
+
     def test_source_changes_invalidate_attestation(self):
         self.put_evidence()
         Path("unreviewed.txt").write_text("new payload\n")
