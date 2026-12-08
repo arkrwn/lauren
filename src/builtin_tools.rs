@@ -93,6 +93,8 @@ impl BuiltinTools {
         let server = McpServer {
             endpoint: search.endpoint.clone(),
             token_env: search.token_env.clone(),
+            oauth_expires_unix: None,
+            header_env: Default::default(),
             tools: vec![search.tool.clone()],
         };
         let argument = match search.query_argument {

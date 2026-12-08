@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect MCP · Lauren</title><link rel="stylesheet" href="/style.css">
+<main class="surface"><h1>Finish MCP connection</h1>
+<p id="mcp-oauth-status" role="status">Checking authorization…</p>
+<form id="mcp-oauth-finish" hidden autocomplete="off">
+<label>Vault passphrase <input name="passphrase" required minlength="12" maxlength="4096" type="password" autocomplete="off"></label>
+<label id="mcp-vault-confirm" hidden>Confirm new Vault passphrase <input name="confirm" minlength="12" maxlength="4096" type="password" autocomplete="off"></label>
+<div class="button-row"><button type="submit">Save MCP connection</button><a href="/">Cancel</a></div>
+</form><p><a href="/">Return to Lauren</a></p></main><script src="/mcp-callback.js"></script></html>

@@ -448,7 +448,12 @@ pub fn credential_refs(profile: &Profile) -> impl Iterator<Item = &str> {
                 .iter()
                 .map(|h| h.token_env.as_str()),
         )
-        .chain(profile.mcp.values().filter_map(|s| s.token_env.as_deref()))
+        .chain(profile.mcp.values().flat_map(|s| {
+            s.token_env
+                .as_deref()
+                .into_iter()
+                .chain(s.header_env.values().map(String::as_str))
+        }))
         .chain(
             profile
                 .speech

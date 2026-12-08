@@ -580,6 +580,8 @@ allowed_users = [1, 2, 3]
             lauren::config::McpServer {
                 endpoint: "http://127.0.0.1:8000/mcp".into(),
                 token_env: None,
+                oauth_expires_unix: None,
+                header_env: Default::default(),
                 tools: vec!["search".into()],
             },
         );
@@ -602,6 +604,14 @@ allowed_users = [1, 2, 3]
             .unwrap()
             .endpoint
             .push_str("/other");
+        assert!(run(&changed, &manager, &approval).1.is_none());
+        let mut changed = profile.clone();
+        changed
+            .mcp
+            .get_mut("catalog")
+            .unwrap()
+            .header_env
+            .insert("x-api-key".into(), "MCP_DIFFERENT_KEY".into());
         assert!(run(&changed, &manager, &approval).1.is_none());
         let (_, call) = run(&profile, &manager, &approval);
         let call = call.unwrap();

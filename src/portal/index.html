@@ -464,6 +464,7 @@
         <button type="button" data-panel="webhook">Webhook</button>
         <button type="button" data-panel="voice">Voice</button>
         <button type="button" data-panel="advanced">Tools &amp; handoff</button>
+        <button type="button" data-panel="mcp">MCP servers</button>
       </nav>
     </div>
           <div id="settings-content">
@@ -743,7 +744,7 @@
         <label>Allowed peer profiles <input name="handoff_peers" placeholder="work, research"></label>
         <p class="note">Both profiles must opt in. Manager approvals remain required.</p>
         <div class="table-wrap"><table><caption>Saved tools and peer profiles</caption><thead><tr><th scope="col">Category</th><th scope="col">Configured entries</th></tr></thead><tbody id="tools-info"></tbody></table></div>
-        <p class="note">Edit tool grants, MCP endpoints, fallback model routes and reviewer roles in TOML with <code>lauren edit</code>.</p>
+        <p class="note">Connect MCP servers in Settings → Operations → MCP servers. Edit other tool grants and reviewer roles in TOML with <code>lauren edit</code>.</p>
       </section>
       <div class="save" id="save"><p id="change-state">No unsaved changes</p><button type="button" id="discard" hidden>Discard changes</button><button class="primary">Save profile</button></div>
     </form>
@@ -768,6 +769,60 @@
           <button>Add provider</button>
         </form>
       </details>
+    </section>
+    <section data-view="mcp" class="surface separate-panel" hidden>
+      <div class="section-intro"><h2>Configured servers</h2><p>Test the connection to check the server handshake without running a tool.</p></div>
+      <p id="mcp-profile" class="note"></p>
+      <p id="mcp-status" role="status"></p>
+      <ul id="mcp-list" class="mcp-list"></ul>
+      <dialog id="mcp-test-dialog" class="action-dialog" aria-labelledby="mcp-test-title">
+        <form id="mcp-test-form">
+          <h3 id="mcp-test-title">Test MCP connection</h3>
+          <p id="mcp-test-summary" class="note"></p>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" minlength="12" autocomplete="off" required></label>
+          <div class="button-row"><button type="submit" class="primary">Test connection</button><button type="button" id="mcp-test-cancel" class="quiet">Cancel</button></div>
+        </form>
+      </dialog>
+      <button type="button" id="mcp-reload" class="quiet" hidden>Reload MCP settings</button>
+      <button id="mcp-add" type="button" class="primary" disabled>Add MCP server</button>
+      <form id="mcp-form" hidden autocomplete="off">
+        <h3>Add MCP server</h3>
+        <label>Server ID <input name="id" maxlength="64" required placeholder="my-server" spellcheck="false" autocapitalize="off"></label>
+        <label>MCP endpoint <input name="endpoint" type="url" maxlength="2048" placeholder="https://tools.example.com/mcp" required spellcheck="false" autocapitalize="off"></label>
+        <p class="note">Transport: Streamable HTTP.</p>
+        <label>Allowed tools <input name="tools" maxlength="4224" placeholder="search, list_items" required spellcheck="false" autocapitalize="off"></label>
+        <p class="note">Enter the exact tool names, separated by commas. Only named tools can run.</p>
+        <label>Authentication <select name="auth">
+          <option value="none">None</option><option value="bearer">Bearer API key or token</option>
+          <option value="header">API key in a named header</option>
+          <option value="oauth">OAuth (advanced, pre-registered client)</option>
+        </select></label>
+        <label id="mcp-bearer" hidden>Bearer API key or token <input name="token" type="password" maxlength="4096" autocomplete="off" disabled></label>
+        <fieldset id="mcp-custom-headers">
+          <legend>Custom headers</legend>
+          <p class="note">Enter values here, not Vault references. Lauren stores the values in Vault and saves their references in the server configuration.</p>
+          <div id="mcp-headers"></div>
+          <button type="button" id="mcp-add-header" class="quiet">Add header</button>
+        </fieldset>
+        <fieldset id="mcp-oauth" hidden disabled>
+          <legend>OAuth public client</legend>
+          <p class="note">Register this exact callback URL with your authorization server. Use a public client that supports authorization code with PKCE, without a client secret.</p>
+          <label>Callback URL <input id="mcp-oauth-callback" type="url" readonly tabindex="0"></label>
+          <label>Public client ID <input name="client_id" maxlength="512" required spellcheck="false" autocapitalize="off"></label>
+          <label>Protected resource metadata URL <input name="resource_metadata" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://tools.example.com/.well-known/oauth-protected-resource/mcp"></label>
+          <label>Issuer URL <input name="issuer" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com"></label>
+          <label>Authorization endpoint <input name="authorization" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com/authorize"></label>
+          <label>Token endpoint <input name="token_endpoint" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com/token"></label>
+          <label>Scopes <input name="scope" maxlength="1024" spellcheck="false" autocapitalize="off" placeholder="tools:read"></label>
+          <p class="note">Enter scopes separated by spaces if required. Automatic token refresh and dynamic client registration are not supported.</p>
+        </fieldset>
+        <fieldset id="mcp-vault" hidden>
+          <legend>Vault verification</legend>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" minlength="12" autocomplete="off" disabled></label>
+          <label id="mcp-confirm" hidden>Confirm new Vault passphrase <input name="confirm" type="password" maxlength="4096" minlength="12" autocomplete="off" disabled></label>
+        </fieldset>
+        <div class="button-row"><button id="mcp-save" type="submit" class="primary">Save MCP server</button><button type="button" id="mcp-cancel" class="quiet">Cancel</button></div>
+      </form>
     </section>
     <section data-view="voice" class="surface separate-panel" hidden>
       <div class="section-intro"><h2>Voice</h2><p>Optional voice service, separate from the chat model.</p></div>

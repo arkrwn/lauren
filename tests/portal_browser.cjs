@@ -121,7 +121,7 @@ async function waitText(locator, value) {
 const settingsRoutes = {
   Model:"configurations", Persona:"configurations", Vault:"configurations", "Memory & knowledge":"configurations",
   Channels:"operations", Gateway:"operations", Webhook:"operations", Voice:"operations",
-  "Tools & handoff":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
+  "Tools & handoff":"operations", "MCP servers":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
 };
 const settingsModal = page => page.getByRole("dialog",{name:"Settings",exact:true});
 async function dismissSettings(page) {
@@ -302,7 +302,7 @@ async function main() {
   await modal.locator("#settings-page-title").filter({hasText:"Channels"}).waitFor();
   assert.equal(await operations.evaluate(el=>el===document.activeElement),true,"keyboard focus stays on the chosen category");
   const operationPages = page.getByRole("navigation",{name:"Operations pages"});
-  assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff"]);
+  assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff","MCP servers"]);
   await settingsPage(page,"Webhook");
   assert.equal(new URL(page.url()).hash,"#webhook");
   await page.reload();
@@ -862,7 +862,7 @@ async function main() {
   }
   await appearanceForm.getByRole("button",{name:"Reset appearance"}).click();
   assert.equal((await rootText())[1],"15px");
-  for (const name of ["Overview","Chat","Tasks","Memory & knowledge","Model","Persona","Vault","Channels","Gateway","Webhook","Voice","Tools & handoff","Appearance"]) {
+  for (const name of ["Overview","Chat","Tasks","Memory & knowledge","Model","Persona","Vault","Channels","Gateway","Webhook","Voice","Tools & handoff","MCP servers","Appearance"]) {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
     assert(await page.locator("#theme-toggle").isVisible());

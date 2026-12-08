@@ -1097,3 +1097,15 @@ body[data-workspace-view="chat"] .page-heading{
     grid-column:auto;padding:.28rem .2rem
   }
 }
+
+.mcp-list {padding:0;list-style:none;display:grid;gap:.55rem}
+.mcp-list li {border:1px solid var(--line);border-radius:10px;padding:.65rem .85rem;overflow-wrap:anywhere}
+.mcp-list p {margin:.25rem 0 0}
+#mcp-form {margin-top:1rem}
+.mcp-header-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:.6rem;margin-bottom:.75rem}
+.mcp-header-row label {margin:0}
+@media (max-width:650px) {
+  .mcp-header-row {grid-template-columns:minmax(0,1fr)}
+  .mcp-header-row button {justify-self:start}
+}
+.mcp-list button {margin-top:.45rem}

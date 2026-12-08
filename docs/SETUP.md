@@ -309,10 +309,47 @@ take effect when the profile is reloaded in the portal. A stale portal form
 cannot overwrite a file changed since the form loaded.
 
 `SOUL.md`, `RULES.md`, memory, knowledge and skills live under the profile.
-The portal edits persona **paths**, not their contents. Fine-grained grants,
-MCP definitions and reviewer roles are managed in TOML. Use **Fallback models**
+The portal edits persona **paths**, not their contents. Fine-grained grants
+and reviewer roles are managed in TOML. Use **Fallback models**
 in the portal to set up to five ordered routes with their own credential references.
 Save the route first, then choose it in **Vault → Credential** to save its actual key.
+
+## Connect an MCP server
+
+1. As the workspace owner, select the profile that should use the server.
+2. Open **Settings → Operations → MCP servers → Add MCP server**.
+3. Enter a server ID, the HTTPS Streamable HTTP endpoint, and a comma-separated
+   allowlist of exact tool names. Use **None**, **Bearer API key or token**,
+   or **API key in a named header**, as required by your server. Add other
+   custom headers only if the MCP server requires them.
+4. If you enter a credential, verify with your Vault passphrase. If no Vault
+   exists yet, choose and confirm a passphrase. The portal writes credential
+   values to Vault and stores references in the profile configuration. It does
+   not show unmasked values or run a tool on save. Use only endpoints you trust;
+   credentials are sent to that configured endpoint.
+5. Select **Test connection** to check the server handshake without running
+   a tool. Enter the Vault passphrase if the saved connection uses Vault
+   credentials. Restart an already running gateway to load the new configuration.
+   Keep the allowed-tool list minimal and review tool calls before approving them.
+
+For a server with supported OAuth authorization over HTTPS, choose
+**OAuth (advanced, pre-registered client)**. Register the exact callback shown
+in the form with the authorization server. Enter the public client ID, protected
+resource metadata URL, issuer, authorization and token endpoints, and scopes
+if required. Select **Continue to authorize** and review the provider's consent
+screen in the same browser tab. This uses authorization code with PKCE.
+Do not enter client secrets or API keys in the OAuth fields. Use a public
+HTTPS Lauren origin and an issuer that supports PKCE S256 with a
+resource-bound bearer token and explicit expiry. Confirm your Vault
+passphrase on return; Lauren stores the grant encrypted and rejects it if
+expired or attached to a different endpoint. To reconnect, repeat the same
+server ID, endpoint, and allowlist. Automatic token refresh, confidential
+clients and dynamic client registration are not supported. Configure the
+HTTPS proxy not to log query strings on the OAuth callback route.
+
+Legacy HTTP+SSE and local stdio are not supported by this form. Streamable HTTP
+may return SSE responses; that is not the legacy transport. Keep credentials
+out of server URLs and query strings.
 
 ## Local dashboard
 

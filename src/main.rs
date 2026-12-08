@@ -17,6 +17,7 @@ mod history;
 mod local_chat;
 mod local_context;
 mod mcp;
+mod mcp_oauth;
 mod portal;
 mod profile_state;
 mod reconnect;

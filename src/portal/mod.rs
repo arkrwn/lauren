@@ -8,6 +8,7 @@ pub(crate) mod gateway;
 mod jobs;
 mod knowledge;
 mod knowledge_models;
+mod mcp_connect;
 mod models;
 mod owner_passkey;
 mod pairing;
@@ -78,6 +79,7 @@ struct App {
     accounts: Option<Arc<PortalAccounts>>,
     audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
+    mcp_oauth: std::sync::Mutex<crate::mcp_oauth::Flows>,
 }
 struct LocalAuthorization {
     key: hmac::Key,
@@ -355,6 +357,7 @@ SHA-256: {}",
         accounts,
         audit: audit::Audit::from_env()?,
         vault_checks: Arc::new(Semaphore::new(2)),
+        mcp_oauth: Default::default(),
     });
     if app.accounts.is_some() {
         if let Some(code) = local_claim.take() {
@@ -575,6 +578,18 @@ impl App {
                 r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out · Lauren</title><h1>Signed out</h1><p><a href="/">Sign in to Lauren</a></p></html>"#,
             );
         }
+        if req.method() == hyper::Method::GET
+            && req.uri().path() == "/oauth/mcp/callback"
+            && self.accounts.is_some()
+        {
+            // An inert document loads first; codes never appear in rendered HTML.
+            // SameSite=Strict still applies to the subsequent authenticated POST.
+            return respond(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                include_str!("mcp-callback.html"),
+            );
+        }
         if req.uri().query().is_some() {
             return error(StatusCode::FORBIDDEN, "This URL is not available.");
         }
@@ -627,6 +642,11 @@ impl App {
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
                     include_str!("chat-archive.js"),
+                ),
+                "/mcp-callback.js" if self.accounts.is_some() => respond(
+                    StatusCode::OK,
+                    "application/javascript; charset=utf-8",
+                    include_str!("mcp-callback.js"),
                 ),
                 "/app.js" => respond(
                     StatusCode::OK,
@@ -1090,7 +1110,13 @@ impl App {
         let offer_setup = self.offer_setup && route == "/api/profiles";
         let vault_check = if matches!(
             route.as_str(),
-            "/api/credentials" | "/api/secret" | "/api/setup/model"
+            "/api/credentials"
+                | "/api/secret"
+                | "/api/setup/model"
+                | "/api/mcp/settings"
+                | "/api/mcp/test"
+                | "/api/mcp/oauth/begin"
+                | "/api/mcp/oauth/finish"
         ) {
             match self.vault_checks.clone().try_acquire_owned() {
                 Ok(permit) => Some(permit),
@@ -1104,6 +1130,44 @@ impl App {
         } else {
             None
         };
+        if matches!(
+            route.as_str(),
+            "/api/mcp/oauth/begin" | "/api/mcp/oauth/finish"
+        ) {
+            let _vault_check = vault_check;
+            let Some(session) = session else {
+                return error(
+                    StatusCode::UNAUTHORIZED,
+                    "An owner account is required for OAuth.",
+                );
+            };
+            return match mcp_connect::handle(
+                &self.mcp_oauth,
+                &self.path,
+                &self.origin,
+                &route,
+                &session,
+                body,
+            )
+            .await
+            {
+                Ok(value) => data(StatusCode::OK, value),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
+        if route == "/api/mcp/test" {
+            let _vault_check = vault_check;
+            return match settings::test_mcp_connection(file, body).await {
+                Ok(value) => data(StatusCode::OK, value),
+                Err(e) if e.is::<settings_store::Stale>() => {
+                    error(StatusCode::CONFLICT, &e.to_string())
+                }
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+        }
         match tokio::task::spawn_blocking(move || {
             let _vault_check = vault_check;
             settings::dispatch(&route, &file, body)

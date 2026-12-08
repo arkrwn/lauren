@@ -250,7 +250,93 @@ pub struct HistorySettings {
 pub struct McpServer {
     pub endpoint: String,
     pub token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_expires_unix: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub header_env: BTreeMap<String, String>,
     pub tools: Vec<String>,
+}
+
+pub const MCP_OAUTH_CREDENTIAL_PREFIX: &str = "LAUREN_MCP_OAUTH_";
+
+pub fn validate_mcp_header(name: &str) -> Result<()> {
+    ensure!(name.len() <= 64, "MCP header name is too long");
+    let field = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| anyhow::anyhow!("invalid MCP header name"))?;
+    // Some proxies normalize underscores to hyphens before enforcing rules.
+    let field = field.as_str().replace('_', "-");
+    ensure!(
+        !field.starts_with("mcp-")
+            && !field.starts_with("proxy-")
+            && !field.starts_with("sec-")
+            && !field.starts_with("x-forwarded-")
+            && !field.starts_with("x-original-")
+            && !matches!(
+                field.as_str(),
+                "accept"
+                    | "accept-encoding"
+                    | "connection"
+                    | "content-encoding"
+                    | "content-length"
+                    | "content-type"
+                    | "cookie"
+                    | "cookie2"
+                    | "expect"
+                    | "forwarded"
+                    | "host"
+                    | "keep-alive"
+                    | "origin"
+                    | "referer"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "via"
+                    | "x-real-ip"
+                    | "x-http-method-override"
+                    | "x-method-override"
+                    | "x-http-method"
+                    | "x-rewrite-url"
+            ),
+        "MCP header is reserved"
+    );
+    Ok(())
+}
+
+impl McpServer {
+    pub fn validate_auth(&self) -> Result<()> {
+        ensure!(
+            self.token_env.as_deref().is_none_or(env_name),
+            "invalid MCP token reference"
+        );
+        let oauth_ref = self
+            .token_env
+            .as_deref()
+            .is_some_and(|name| name.starts_with(MCP_OAUTH_CREDENTIAL_PREFIX));
+        ensure!(
+            match self.oauth_expires_unix {
+                Some(expiry) => oauth_ref && (1..=i64::MAX as u64).contains(&expiry),
+                None => !oauth_ref,
+            },
+            "invalid MCP OAuth expiry or bearer reference"
+        );
+        ensure!(self.header_env.len() <= 16, "too many MCP headers");
+        let mut names = HashSet::new();
+        for (name, reference) in &self.header_env {
+            validate_mcp_header(name)?;
+            let name = name.to_ascii_lowercase().replace('_', "-");
+            ensure!(
+                name != "authorization" || self.token_env.is_none(),
+                "MCP authorization is configured twice"
+            );
+            ensure!(names.insert(name), "duplicate MCP header");
+            ensure!(
+                env_name(reference) && !reference.starts_with(MCP_OAUTH_CREDENTIAL_PREFIX),
+                "invalid MCP header credential reference"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -673,10 +759,9 @@ impl Config {
                     "{name}: invalid MCP server identifier"
                 );
                 endpoint(&settings.endpoint)?;
-                ensure!(
-                    settings.token_env.as_deref().is_none_or(env_name),
-                    "{name}: invalid MCP token reference"
-                );
+                settings
+                    .validate_auth()
+                    .with_context(|| format!("{name}: invalid MCP authentication"))?;
                 ensure!(
                     !settings.tools.is_empty()
                         && settings.tools.len() <= 64

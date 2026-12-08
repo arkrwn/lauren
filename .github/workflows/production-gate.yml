@@ -109,6 +109,7 @@ jobs:
           node tests/portal_member_history_browser.cjs "$binary"
           node tests/portal_channel_readiness_browser.cjs "$binary"
           node tests/portal_memory_review_browser.cjs "$binary"
+          node tests/portal_mcp_browser.cjs "$binary"
           node tests/durable_tasks_browser.cjs "$binary"
           python3 tests/access_portal.py "$binary"
           python3 tests/portal_cli.py "$binary"
