@@ -197,24 +197,22 @@ or DeepSeek account balance from the saved official route when available.
 These figures are not interchangeable; unsupported routes report no balance
 rather than estimating one.
 
-Chat and Live Mode do not ask for or send a Vault passphrase. When model
-access is needed, the draft stays intact and the banner links to
-**Settings → Configurations → Vault**. **Allow Chat access** verifies the
-Vault there and grants temporary access in this portal process for up to
-eight hours. It is shared only by already-authorized portal sessions and
-ends when the process stops or you select **End temporary access**. The
-browser does not keep the passphrase. Previewing or editing saved credentials
-still requires independent verification in Vault.
+Chat and Live Mode never ask for or send a Vault passphrase. Set up a
+provider under **Settings → Configurations → Model**. On a trusted host
+configured for persistent provider access, saving a provider key enables
+server-side chat use automatically. For a key already saved before that was
+enabled, use **Reconnect saved key** once in Model settings. Your drafts
+stay intact. Previewing or editing credentials in Vault still requires
+independent verification.
 
-A trusted operator can supply `LAUREN_VAULT_PASSWORD_FILE` or opt into
-**Remember on this server** by setting `LAUREN_PORTAL_UNLOCK_DIR` to a
-dedicated, private, owner-only directory outside the settings tree. The
-owner must verify the existing Vault passphrase and explicitly choose this
-option. It stores a private 0600 unlock file on that host, which allows
-the server and signed-in portal owners to use the configured profiles across
-browser tabs and restarts. Do not include that directory in backups.
-The same Vault screen can forget the saved unlock. This does not enable a
-gateway, schedule, or channel. Never send a Vault passphrase in chat.
+A trusted operator can set `LAUREN_VAULT_PASSWORD_FILE`, or configure
+`LAUREN_PORTAL_UNLOCK_DIR` as a dedicated 0700 directory outside the settings
+tree, owned by the Lauren service. Use one directory per installation.
+Model setup or a verified reconnect stores a 0600 unlock file there so
+provider access persists across restarts. Treat this as a host secret;
+exclude the directory from backups. Vault’s Server credential policy
+can revoke the saved unlock. This does not enable tasks, schedules, gateways
+or channels. Never send a Vault passphrase in chat.
 
 ### Official provider catalog
 
@@ -311,10 +309,73 @@ take effect when the profile is reloaded in the portal. A stale portal form
 cannot overwrite a file changed since the form loaded.
 
 `SOUL.md`, `RULES.md`, memory, knowledge and skills live under the profile.
-The portal edits persona **paths**, not their contents. Fine-grained grants,
-MCP definitions and reviewer roles are managed in TOML. Use **Fallback models**
+The portal edits persona **paths**, not their contents. Fine-grained grants
+and reviewer roles are managed in TOML. Use **Fallback models**
 in the portal to set up to five ordered routes with their own credential references.
 Save the route first, then choose it in **Vault → Credential** to save its actual key.
+
+## Connect an MCP server
+
+1. As the workspace owner, select the profile that should use the server.
+2. Open **Settings → Operations → MCP servers → Add MCP server**.
+3. Enter a server ID, the HTTPS Streamable HTTP endpoint, and a comma-separated
+   allowlist of exact tool names. Use **None**, **Bearer API key or token**,
+   or **API key in a named header**, as required by your server. Add other
+   custom headers only if the MCP server requires them.
+4. If you enter a credential, verify with your Vault passphrase. If no Vault
+   exists yet, choose and confirm a passphrase. The portal writes credential
+   values to Vault and stores references in the profile configuration. It does
+   not show unmasked values or run a tool on save. Use only endpoints you trust;
+   credentials are sent to that configured endpoint.
+5. Select **Test connection** to check the server handshake without running
+   a tool. Enter the Vault passphrase if the saved connection uses Vault
+   credentials. Restart an already running gateway to load the new configuration.
+   Keep the allowed-tool list minimal and review tool calls before approving them.
+
+For a server with supported OAuth authorization over HTTPS, choose
+**OAuth (advanced, pre-registered client)**. Register the exact callback shown
+in the form with the authorization server. Enter the public client ID, protected
+resource metadata URL, issuer, authorization and token endpoints, and scopes
+if required. Select **Continue to authorize** and review the provider's consent
+screen in the same browser tab. This uses authorization code with PKCE.
+Do not enter client secrets or API keys in the OAuth fields. Use a public
+HTTPS Lauren origin and an issuer that supports PKCE S256 with a
+resource-bound bearer token and explicit expiry. Confirm your Vault
+passphrase on return; Lauren stores the grant encrypted and rejects it if
+expired or attached to a different endpoint. To reconnect, repeat the same
+server ID, endpoint, and allowlist. Automatic token refresh, confidential
+clients and dynamic client registration are not supported. Configure the
+HTTPS proxy not to log query strings on the OAuth callback route.
+
+Use **Legacy HTTP + SSE** only if the server implements the older MCP
+protocol (2024-11-05). Lauren requires its session POST endpoint to remain on
+the same HTTPS origin. Streamable HTTP can also return SSE-framed responses;
+that isn't the legacy transport. Keep credentials out of server URLs.
+
+### Local stdio MCP (host operators)
+
+Only an operator with access to the Lauren host and configuration can add a
+stdio server. On the server, edit your profile's TOML, then restart the gateway:
+
+```toml
+[profiles.personal.mcp.local_catalog]
+tools = ["list_items"]
+
+[profiles.personal.mcp.local_catalog.stdio]
+program = "/opt/mcp/bin/catalog"
+args = ["--stdio"]
+
+[profiles.personal.mcp.local_catalog.stdio.env]
+CATALOG_API_KEY = "CATALOG_API_KEY_REF"
+```
+
+Install and verify the absolute executable separately. Lauren does not invoke
+a shell implicitly, does not inherit environment variables, and supplies only
+the explicitly mapped credentials. Do not put secrets in arguments. Local
+servers run with the Lauren service's OS permissions, not inside a sandbox.
+Use only trusted executables or a separately isolated service. The browser lists
+local servers but cannot create or start them. All tool requests still require
+the same reviewed MCP invocation and allowlist.
 
 ## Local dashboard
 
@@ -631,11 +692,17 @@ sessions.
   certificate valid for the exact origin. Keep the existing Cloudflare
   Access socket and `--access-origin` in production. The optional loopback
   test mode uses HTTPS `localhost` and requires a matching PEM certificate.
-  From Account, enter your current password and authenticator code, then
-  choose **Add passkey**. Save it in Bitwarden or another compatible
-  authenticator and use it once more to verify it is discoverable. From the
-  owner login page, **Sign in with a passkey** does not need a username,
-  password or TOTP. The outer Cloudflare Access policy is unchanged.
+  Choose **Add passkey** in Account, then enter the current password and,
+  when enrolled, a fresh authenticator code. Save the passkey in a compatible
+  password manager such as Bitwarden, or use a platform or physical
+  authenticator. Use the passkey once more to finish enrollment. You can
+  enroll several and revoke them individually. On the sign-in page, verify
+  your username and password first, then choose the passkey instead of TOTP.
+  The optional outer proxy access policy is independent.
+
+Use **Settings → Users and Groups** for team management. The owner must
+have an enrolled factor to manage membership and group permissions.
+
 - The owner SQLite schema upgrade is forward-only for older Lauren
   binaries. Keep a private pre-upgrade owner DB snapshot before rolling out
   to an existing enrolled owner. Don't restore the owner DB as a profile import.

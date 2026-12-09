@@ -1,0 +1,129 @@
+name: Production release gate
+
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  production-gate:
+    # Draft work never builds; a non-release PR fails the source preflight.
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      RUST_VERSION: "1.100.1"
+      PLAYWRIGHT_VERSION: "1.65.1"
+      CARGO_AUDIT_VERSION: "0.23.0"
+      GITLEAKS_VERSION: "8.30.1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Require a same-repository release branch
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          TARGET_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REPO" != "$TARGET_REPO" ]]; then
+            echo "Release evidence must come from a branch in this repository."
+            exit 1
+          fi
+          [[ "$SOURCE_BRANCH" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release evidence against the checked-out tree
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          python3 tests/release_evidence.py
+          python3 scripts/verify-release-evidence.py "$SOURCE_BRANCH"
+      - name: Set up pinned Rust toolchain
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --component rustfmt
+      - name: Install checksum-verified static checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/lauren-release-tools"
+          mkdir -p "$tools"
+          curl -fSL --proto '=https' --proto-redir '=https' --max-time 90 \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${CARGO_AUDIT_VERSION}/cargo-audit-x86_64-unknown-linux-gnu-v${CARGO_AUDIT_VERSION}.tgz" -o "$tools/audit.tgz"
+          printf '%s  %s\n' b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 "$tools/audit.tgz" | sha256sum -c -
+          audit_member="$(tar -tzf "$tools/audit.tgz" | grep -E '(^|/)cargo-audit$')"
+          tar -xzf "$tools/audit.tgz" -O "$audit_member" > "$tools/cargo-audit"
+          curl -fSL --proto '=https' --proto-redir '=https' --max-time 90 \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "$tools/gitleaks.tgz"
+          printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$tools/gitleaks.tgz" | sha256sum -c -
+          leaks_member="$(tar -tzf "$tools/gitleaks.tgz" | grep -E '(^|/)gitleaks$')"
+          tar -xzf "$tools/gitleaks.tgz" -O "$leaks_member" > "$tools/gitleaks"
+          chmod 0700 "$tools/cargo-audit" "$tools/gitleaks"
+          "$tools/cargo-audit" audit --version
+          "$tools/gitleaks" version
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Static RustSec and redacted secret scan
+        run: sh scripts/release-static-checks.sh
+      - name: Formatting, strict Clippy, Rust tests and release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +"$RUST_VERSION" fmt --all --check
+          cargo +"$RUST_VERSION" clippy --release --locked --all-targets -- -D warnings
+          cargo +"$RUST_VERSION" test --release --locked
+          cargo +"$RUST_VERSION" build --release --locked
+      - name: Install pinned Chromium test runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner="$RUNNER_TEMP/lauren-browser"
+          mkdir -p "$runner"
+          npm install --prefix "$runner" --no-audit --no-fund --ignore-scripts --save-exact "playwright@$PLAYWRIGHT_VERSION"
+          "$runner/node_modules/.bin/playwright" install --with-deps chromium --only-shell
+          echo "NODE_PATH=$runner/node_modules" >> "$GITHUB_ENV"
+      - name: Linux browser, proxy, SIEM and rollback regressions
+        env:
+          CI: "true"
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$PWD/target/release/lauren"
+          node tests/portal_browser.cjs "$binary"
+          node tests/portal_account_security_browser.cjs "$binary"
+          node tests/portal_team_browser.cjs "$binary"
+          node tests/portal_audit_browser.cjs "$binary"
+          node tests/portal_onboarding_browser.cjs "$binary"
+          node tests/portal_member_history_browser.cjs "$binary"
+          node tests/portal_channel_readiness_browser.cjs "$binary"
+          node tests/portal_memory_review_browser.cjs "$binary"
+          node tests/portal_mcp_browser.cjs "$binary"
+          node tests/portal_mcp_oauth_browser.cjs "$binary"
+          node tests/durable_tasks_browser.cjs "$binary"
+          python3 tests/access_portal.py "$binary"
+          python3 tests/portal_cli.py "$binary"
+          python3 tests/a2a_local.py "$binary"
+          python3 tests/lauren_maintenance.py
+      - name: Package and check the workflow's Linux binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(target/release/lauren --version | awk '{print $2}')"
+          out="$RUNNER_TEMP/lauren-ci-package"
+          mkdir -p "$out"
+          sh scripts/package.sh target/release/lauren "$out/lauren-v${version}-linux-x86_64.tar.gz"
+          (cd "$out"; sha256sum "lauren-v${version}-linux-x86_64.tar.gz" > SHA256SUMS; sha256sum -c SHA256SUMS)
+          install_root="$(mktemp -d)"
+          trap 'rm -rf "$install_root"' EXIT
+          LAUREN_RELEASE_DIR="$out" LAUREN_INSTALL_DIR="$install_root/bin" LAUREN_HOME="$install_root/state" sh install.sh "v$version"
+          test "$("$install_root/bin/lauren" --version)" = "lauren $version"
+          cmp target/release/lauren "$install_root/bin/lauren"
+          echo "CI built the proposed merge tree. A release operator must verify this result before merging."

@@ -46,7 +46,7 @@
       <label id="team-current-row" hidden>Owner password <input name="current" type="password" maxlength="256" autocomplete="current-password"></label>
       <div id="team-enrollment" hidden>
         <p>In your authenticator, add this setup key using 6 digits, SHA-1 and a 30-second interval.</p>
-        <code id="team-seed"></code>
+        <canvas id="team-totp-qr" class="totp-qr" role="img" aria-label="Authenticator setup QR code" hidden></canvas><code id="team-seed"></code>
         <label>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
       </div>
       <button class="primary" type="submit" id="team-totp-submit">Set up authenticator</button>
@@ -121,6 +121,7 @@
       <label id="setup-model-list" hidden>Discovered models <select id="setup-model-picker"></select></label>
 
       <div id="setup-vault-fields" hidden>
+        <p id="setup-server-provider-note" class="note" hidden>This trusted server retains a private Vault unlock for provider requests. Chat will not ask for it again after a restart.</p>
         <label>Vault passphrase <input name="passphrase" type="password" minlength="12" maxlength="4096" autocomplete="off"></label>
         <label id="setup-confirm-label">Confirm passphrase <input name="confirm" type="password" maxlength="4096" autocomplete="off"></label>
       </div>
@@ -144,14 +145,14 @@
         <button type="button" data-panel="settings" aria-haspopup="dialog" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
       </div>
     </nav>
+        <div class="dock-utilities" aria-label="Workspace controls">
+          <button id="theme-toggle" type="button" class="quiet utility-bubble" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
+          <button id="owner-logout" type="button" class="quiet icon-button utility-bubble" aria-label="Sign out" title="Sign out" hidden><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5H5v14h6m1-7h8m-4-4 4 4-4 4"/></svg></button>
+        </div>
   </aside>
   <div class="workspace">
     <header class="topbar">
       <div class="topbar-leading">
-        <div class="topbar-actions" aria-label="Workspace controls">
-          <button id="theme-toggle" type="button" class="quiet" aria-pressed="false"><svg class="ui-icon theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg><svg class="ui-icon theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 15.6A8.9 8.9 0 0 1 8.4 3.3a9 9 0 1 0 12.3 12.3Z"/></svg> <span class="theme-label">Light mode</span></button>
-          <button id="owner-logout" type="button" class="quiet icon-button" aria-label="Sign out" title="Sign out" hidden><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5H5v14h6m1-7h8m-4-4 4 4-4 4"/></svg></button>
-        </div>
         <p><strong id="breadcrumb">Overview</strong></p>
         <p id="topbar-action-status" role="status" hidden></p>
       </div>
@@ -208,7 +209,7 @@
         <div class="setup-step" id="onboarding-mfa"><span>02</span><div><strong>Enroll MFA</strong><p id="onboarding-mfa-status"></p></div><button type="button" data-panel="account">Manage MFA</button></div>
         <div class="setup-step"><span>03</span><div><strong>Connect a model</strong><p id="onboarding-model-status"></p></div><button type="button" id="onboarding-configure">Choose or change model</button></div>
         <div class="setup-step"><span>04</span><div><strong>Verify a reply</strong><p id="onboarding-reply-status"></p></div><button type="button" id="onboarding-test">Open test chat</button></div>
-        <div class="setup-step" id="onboarding-invite"><span>05</span><div><strong>Invite a member (optional)</strong><p>Preview group access before creating a user.</p></div><button type="button" data-panel="account">Users and groups</button></div>
+        <div class="setup-step" id="onboarding-invite"><span>05</span><div><strong>Invite a member (optional)</strong><p>Preview group access before creating a user.</p></div><button type="button" data-panel="users-groups">Users and groups</button></div>
       </details>
     </section>
     <section data-view="chat" hidden>
@@ -256,7 +257,7 @@
               <p id="chat-history-alert" class="note" role="status" hidden>Browser storage is unavailable. New changes may not survive refresh.</p>
               <div id="chat-provider-access" class="provider-access" hidden>
                 <span id="chat-provider-message"></span>
-                <button type="button" id="chat-access-credentials" class="quiet" data-panel="vault">Open Vault settings</button>
+                <button type="button" id="chat-access-credentials" class="quiet" data-panel="model">Model settings</button>
               </div>
               <section id="chat-usage-panel" class="surface" aria-labelledby="chat-usage-heading" hidden>
                 <header><h3 id="chat-usage-heading">Usage</h3><button id="chat-usage-close" class="quiet" type="button">Close usage</button></header>
@@ -449,6 +450,7 @@
         <button type="button" data-settings-group="appearance" data-panel="appearance" aria-controls="appearance-panel">Appearance</button>
         <button type="button" data-settings-group="data" data-panel="data-control">Data Control</button>
         <button type="button" data-settings-group="account" data-panel="account">Account</button>
+        <button id="users-groups-link" type="button" data-settings-group="team" data-panel="users-groups" hidden>Users and Groups</button>
       </nav>
       <nav id="settings-configurations" class="settings-subnav" aria-label="Configurations pages" data-settings-pages="configurations" hidden>
         <button type="button" data-panel="model">Model</button>
@@ -462,6 +464,7 @@
         <button type="button" data-panel="webhook">Webhook</button>
         <button type="button" data-panel="voice">Voice</button>
         <button type="button" data-panel="advanced">Tools &amp; handoff</button>
+        <button type="button" data-panel="mcp">MCP servers</button>
       </nav>
     </div>
           <div id="settings-content">
@@ -665,7 +668,7 @@
         <details id="catalog">
           <summary>Find models on this provider</summary>
           <p class="note">Uses the saved provider and key. Does not send a chat message.</p>
-          <button type="button" class="quiet" id="catalog-open-vault" data-panel="vault" hidden>Open Vault</button>
+          <button type="button" class="quiet" id="catalog-open-vault" hidden>Reconnect saved key</button>
           <button id="load-models" type="button">Load models</button>
           <p id="catalog-status" role="status"></p>
           <label id="catalog-model-label" hidden>Available models <select id="catalog-model"></select></label>
@@ -741,11 +744,21 @@
         <label>Allowed peer profiles <input name="handoff_peers" placeholder="work, research"></label>
         <p class="note">Both profiles must opt in. Manager approvals remain required.</p>
         <div class="table-wrap"><table><caption>Saved tools and peer profiles</caption><thead><tr><th scope="col">Category</th><th scope="col">Configured entries</th></tr></thead><tbody id="tools-info"></tbody></table></div>
-        <p class="note">Edit tool grants, MCP endpoints, fallback model routes and reviewer roles in TOML with <code>lauren edit</code>.</p>
+        <p class="note">Connect MCP servers in Settings → Operations → MCP servers. Edit other tool grants and reviewer roles in TOML with <code>lauren edit</code>.</p>
       </section>
       <div class="save" id="save"><p id="change-state">No unsaved changes</p><button type="button" id="discard" hidden>Discard changes</button><button class="primary">Save profile</button></div>
     </form>
     <section id="provider-section" hidden>
+      <button type="button" id="model-reconnect" class="quiet" hidden>Reconnect saved key</button>
+      <dialog id="model-reconnect-dialog" class="action-dialog" aria-labelledby="model-reconnect-title">
+        <form id="model-reconnect-form">
+          <h3 id="model-reconnect-title">Reconnect saved key</h3>
+          <p>Enter the Vault passphrase once. This server can then use the provider across restarts. Viewing or editing secrets still requires verification.</p>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" autocomplete="off" required></label>
+          <p id="model-reconnect-status" role="status"></p>
+          <div class="button-row"><button id="model-reconnect-cancel" type="button">Cancel</button><button type="submit" class="primary">Reconnect</button></div>
+        </form>
+      </dialog>
       <button type="button" id="model-setup" class="quiet">Open model setup wizard</button>
       <details><summary>Add a custom provider</summary>
         <form id="provider">
@@ -756,6 +769,63 @@
           <button>Add provider</button>
         </form>
       </details>
+    </section>
+    <section data-view="mcp" class="surface separate-panel" hidden>
+      <div class="section-intro"><h2>Configured servers</h2><p>Test the connection to check the server handshake without running a tool.</p></div>
+      <p id="mcp-profile" class="note"></p>
+      <p id="mcp-status" role="status"></p>
+      <ul id="mcp-list" class="mcp-list"></ul>
+      <dialog id="mcp-test-dialog" class="action-dialog" aria-labelledby="mcp-test-title">
+        <form id="mcp-test-form">
+          <h3 id="mcp-test-title">Test MCP connection</h3>
+          <p id="mcp-test-summary" class="note"></p>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" minlength="12" autocomplete="off" required></label>
+          <div class="button-row"><button type="submit" class="primary">Test connection</button><button type="button" id="mcp-test-cancel" class="quiet">Cancel</button></div>
+        </form>
+      </dialog>
+      <button type="button" id="mcp-reload" class="quiet" hidden>Reload MCP settings</button>
+      <button id="mcp-add" type="button" class="primary" disabled>Add MCP server</button>
+      <form id="mcp-form" hidden autocomplete="off">
+        <h3>Add MCP server</h3>
+        <label>Server ID <input name="id" maxlength="64" required placeholder="my-server" spellcheck="false" autocapitalize="off"></label>
+        <label>MCP endpoint <input name="endpoint" type="url" maxlength="2048" placeholder="https://tools.example.com/mcp" required spellcheck="false" autocapitalize="off"></label>
+        <label>Transport <select name="transport">
+          <option value="http">Streamable HTTP (recommended)</option>
+          <option value="legacy_sse">Legacy HTTP + SSE</option>
+        </select></label>
+        <label>Allowed tools <input name="tools" maxlength="4224" placeholder="search, list_items" required spellcheck="false" autocapitalize="off"></label>
+        <p class="note">Enter the exact tool names, separated by commas. Only named tools can run.</p>
+        <label>Authentication <select name="auth">
+          <option value="none">None</option><option value="bearer">Bearer API key or token</option>
+          <option value="header">API key in a named header</option>
+          <option value="oauth">OAuth (advanced, pre-registered client)</option>
+        </select></label>
+        <label id="mcp-bearer" hidden>Bearer API key or token <input name="token" type="password" maxlength="4096" autocomplete="off" disabled></label>
+        <fieldset id="mcp-custom-headers">
+          <legend>Custom headers</legend>
+          <p class="note">Enter values here, not Vault references. Lauren stores the values in Vault and saves their references in the server configuration.</p>
+          <div id="mcp-headers"></div>
+          <button type="button" id="mcp-add-header" class="quiet">Add header</button>
+        </fieldset>
+        <fieldset id="mcp-oauth" hidden disabled>
+          <legend>OAuth public client</legend>
+          <p class="note">Register this exact callback URL with your authorization server. Use a public client that supports authorization code with PKCE, without a client secret.</p>
+          <label>Callback URL <input id="mcp-oauth-callback" type="url" readonly tabindex="0"></label>
+          <label>Public client ID <input name="client_id" maxlength="512" required spellcheck="false" autocapitalize="off"></label>
+          <label>Protected resource metadata URL <input name="resource_metadata" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://tools.example.com/.well-known/oauth-protected-resource/mcp"></label>
+          <label>Issuer URL <input name="issuer" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com"></label>
+          <label>Authorization endpoint <input name="authorization" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com/authorize"></label>
+          <label>Token endpoint <input name="token_endpoint" type="url" maxlength="2048" required spellcheck="false" autocapitalize="off" placeholder="https://auth.example.com/token"></label>
+          <label>Scopes <input name="scope" maxlength="1024" spellcheck="false" autocapitalize="off" placeholder="tools:read"></label>
+          <p class="note">Enter scopes separated by spaces if required. Automatic token refresh and dynamic client registration are not supported.</p>
+        </fieldset>
+        <fieldset id="mcp-vault" hidden>
+          <legend>Vault verification</legend>
+          <label>Vault passphrase <input name="passphrase" type="password" maxlength="4096" minlength="12" autocomplete="off" disabled></label>
+          <label id="mcp-confirm" hidden>Confirm new Vault passphrase <input name="confirm" type="password" maxlength="4096" minlength="12" autocomplete="off" disabled></label>
+        </fieldset>
+        <div class="button-row"><button id="mcp-save" type="submit" class="primary">Save MCP server</button><button type="button" id="mcp-cancel" class="quiet">Cancel</button></div>
+      </form>
     </section>
     <section data-view="voice" class="surface separate-panel" hidden>
       <div class="section-intro"><h2>Voice</h2><p>Optional voice service, separate from the chat model.</p></div>
@@ -822,7 +892,7 @@
     </section>
     <section id="vault" data-view="vault" hidden>
       <div class="vault-access surface" id="chat-access-card" hidden>
-        <div class="section-intro"><h2>Chat access</h2><p id="chat-access-note"></p></div>
+        <div class="section-intro"><h2>Server credential policy</h2><p id="chat-access-note"></p></div>
         <form id="chat-access-form">
           <label>Vault passphrase <input name="passphrase" type="password" autocomplete="off" required></label>
           <label id="task-remember-row" class="flag" hidden><input type="checkbox" name="task_remember"> Also allow Run Task on this server</label>
@@ -893,20 +963,56 @@
           <p><a href="https://github.com/arkrwn/lauren/blob/main/docs/SETUP.md#optional-owner-sign-in" target="_blank" rel="noopener noreferrer">Account setup documentation</a></p>
         </div>
         <div id="account-owner-next" hidden>
-          <p>Make sure you can sign in before adding an authenticator or a passkey. Your model and Vault settings are separate.</p>
           <p id="account-totp-host-note" hidden>Authenticator apps require a private <code>--owner-totp-key</code> on the host.</p>
           <p id="account-passkey-host-note" hidden>Passkeys require <code>--owner-passkeys</code> and a TLS certificate for this exact origin on the host.</p>
         </div>
-        <div class="button-row">
-          <button type="button" id="account-model-setup" class="primary" hidden>Continue to model setup</button>
-          <button type="button" id="account-signout">Sign out</button>
-        </div>
         <p id="account-status" role="status"></p>
       </div>
+      <section class="surface" id="account-password-card" hidden>
+        <div class="security-row"><div><h2>Password</h2><p id="account-password-state">Last password change: unavailable</p></div><div class="button-row"><button type="button" id="account-password-open">Change password</button></div></div>
+        <form id="account-password-form" class="security-editor" hidden>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <label>New password <input type="password" name="new_password" required autocomplete="new-password" minlength="15" maxlength="128"></label>
+        <label>Confirm new password <input type="password" name="repeat" required autocomplete="new-password" minlength="15" maxlength="128"></label>
+        <label id="change-password-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <button class="primary" type="submit">Change password</button>
+        <button type="button" data-close-security="password">Cancel</button>
+      </form>
+        <p id="account-password-status" role="status"></p>
+      </section>
+      <section class="surface" id="account-totp-card" hidden>
+        <div class="security-row"><div><h2>Authenticator app (TOTP)</h2><p id="account-totp-state">Loading…</p></div><div class="button-row"><button type="button" id="account-totp-open">Set up authenticator</button></div></div>
+        <form id="account-totp-form" class="security-editor" hidden>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <div id="account-totp-setup" hidden>
+          <p>Add this setup key in your authenticator. Use 6 digits, SHA-1 and a 30-second interval.</p>
+          <canvas id="account-totp-qr" class="totp-qr" role="img" aria-label="Authenticator setup QR code" hidden></canvas><code id="account-totp-seed"></code>
+        </div>
+        <label id="account-totp-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <button type="submit" id="account-totp-action">Set up authenticator</button>
+        <button type="button" data-close-security="totp">Cancel</button>
+      </form>
+        <p id="account-totp-status" role="status"></p>
+      </section>
+      <section class="surface" id="account-passkey-card" hidden>
+        <div class="security-row"><div><h2>Passkeys</h2><p id="account-passkey-state">Loading…</p></div><div class="button-row"><button type="button" id="account-passkey-open">Add passkey</button></div></div>
+        <ul id="account-passkeys-list" class="security-keys"></ul>
+        <form id="account-passkey-form" class="security-editor" hidden>
+        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
+        <label id="account-passkey-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+        <div class="button-row"><button type="submit" id="account-passkey-action">Add passkey</button><button type="submit" id="account-passkey-remove" hidden>Remove passkey</button></div>
+        <button type="button" data-close-security="passkey">Cancel</button>
+      </form>
+        <p id="account-passkey-status" role="status"></p>
+      </section>
+    </section>
+    <section data-view="users-groups" class="data-control" aria-label="Users and Groups" hidden>
+      <p class="surface" id="team-gate">Set up an authenticator or passkey in Account to manage users and groups.</p>
       <div id="team-admin" class="surface" hidden>
         <h2>Users and groups</h2>
         <p class="note">Groups share only the capabilities and profile you choose. Invited users never get owner settings or memory.</p>
-        <form id="team-group">
+        <button type="button" id="team-add-group">Add group</button>
+        <details id="team-group-editor"><summary>Edit group details</summary><form id="team-group">
           <label>Group name <input name="name" maxlength="48" required></label>
           <label>Shared profile <select name="profile" required></select></label>
           <label><input type="checkbox" name="chat"> Chat with this profile's model</label>
@@ -920,13 +1026,15 @@
           </fieldset>
           <button type="submit">Save group</button>
         </form>
-        <ul id="team-groups"></ul>
-        <form id="team-invite">
+        </details>
+        <div class="team-table-wrap"><table><caption>Groups</caption><thead><tr><th scope="col">Name</th><th scope="col">Shared profile</th><th scope="col">Permissions</th><th scope="col">Action</th></tr></thead><tbody id="team-groups"></tbody></table></div>
+        <details id="team-invite-editor"><summary>Add user</summary><form id="team-invite">
           <label>Username <input name="username" maxlength="48" required></label>
           <label>Group <select name="group" required></select></label>
           <button type="submit">Create user and password</button>
           <button type="button" id="team-preview-group">Preview group access</button>
         </form>
+        </details>
         <section id="team-access-preview" hidden aria-labelledby="team-access-title">
           <div class="button-row"><h3 id="team-access-title" tabindex="-1">Effective access</h3><button type="button" id="team-access-close">Close preview</button></div>
           <p id="team-access-summary" role="status"></p>
@@ -937,38 +1045,9 @@
           <code id="team-invite-password"></code>
           <button type="button" id="team-invite-clear">Hide password</button>
         </div>
-        <ul id="team-users"></ul>
+        <div class="team-table-wrap"><table><caption>Users</caption><thead><tr><th scope="col">Username</th><th scope="col">Group</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead><tbody id="team-users"></tbody></table></div>
         <p id="team-admin-status" role="status"></p>
       </div>
-      <form id="account-password-form" class="surface" hidden>
-        <h2>Change password</h2>
-        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
-        <label>New password <input type="password" name="new_password" required autocomplete="new-password" minlength="15" maxlength="128"></label>
-        <label>Confirm new password <input type="password" name="repeat" required autocomplete="new-password" minlength="15" maxlength="128"></label>
-        <label id="change-password-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
-        <button class="primary" type="submit">Change password</button>
-        <p id="account-password-status" role="status"></p>
-      </form>
-      <form id="account-totp-form" class="surface" hidden>
-        <div class="info-heading"><h2>Authenticator app (TOTP)</h2><button type="button" class="info-tip icon-button" aria-label="About authenticator codes" data-tip="Keep recovery access to the server. A lost authenticator cannot be reset from the sign-in page.">ⓘ</button></div>
-        <p id="account-totp-state"></p>
-        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
-        <div id="account-totp-setup" hidden>
-          <p>Add this setup key in your authenticator. Use 6 digits, SHA-1 and a 30-second interval.</p>
-          <code id="account-totp-seed"></code>
-        </div>
-        <label id="account-totp-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
-        <button type="submit" id="account-totp-action">Set up authenticator</button>
-        <p id="account-totp-status" role="status"></p>
-      </form>
-      <form id="account-passkey-form" class="surface" hidden>
-        <div class="info-heading"><h2>Passkey</h2><button type="button" class="info-tip icon-button" aria-label="About passkeys" data-tip="After setup, sign in without username, password or OTP using a passkey stored in Bitwarden or another authenticator.">ⓘ</button></div>
-        <p id="account-passkey-state"></p>
-        <label>Current password <input type="password" name="current" required autocomplete="current-password" maxlength="256"></label>
-        <label id="account-passkey-code" hidden>Authenticator code <input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
-        <div class="button-row"><button type="submit" id="account-passkey-action">Add passkey</button><button type="submit" id="account-passkey-remove" hidden>Remove passkey</button></div>
-        <p id="account-passkey-status" role="status"></p>
-      </form>
     </section>
           </div>
         </div>

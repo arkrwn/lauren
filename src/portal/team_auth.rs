@@ -262,13 +262,14 @@ impl AccountStore {
         Ok(())
     }
 
-    pub(in crate::portal) fn member_login(
+    pub(in crate::portal) fn member_browser_login(
         &self,
         input: &str,
         password: &str,
         code: &str,
         key: &TotpKey,
-    ) -> Result<Option<String>> {
+        stage: bool,
+    ) -> Result<PasswordLogin> {
         let username = normalized_username(input);
         let mut conn = self.connect()?;
         let credential = conn
@@ -281,7 +282,7 @@ impl AccountStore {
         let dummy = ([0; 16], Zeroizing::new([0; 32]));
         let password_ok = verify_password(password, credential.as_ref().unwrap_or(&dummy));
         let (Some(username), Some((salt, hash))) = (username, credential) else {
-            return Ok(None);
+            return Ok(PasswordLogin::Rejected);
         };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = epoch()?;
@@ -291,10 +292,16 @@ impl AccountStore {
             params![username,&salt[..],&hash[..]],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
         ).optional()?;
         let Some((phase, failed, required, enabled, temp, sealed, last)) = data else {
-            return Ok(None);
+            return Ok(PasswordLogin::Rejected);
         };
         if enabled == 0 || temp.is_some_and(|value| value <= now) {
-            return Ok(None);
+            return Ok(PasswordLogin::Rejected);
+        }
+        if stage && password_ok && phase == 2 && required && code.is_empty() {
+            return Ok(PasswordLogin::Factor {
+                totp: true,
+                passkey: false,
+            });
         }
         let mut mfa_ok = true;
         if password_ok && phase == 2 && required {
@@ -311,7 +318,7 @@ impl AccountStore {
         }
         let result = if password_ok && mfa_ok {
             tx.execute("UPDATE members SET failed=0 WHERE username=?1", [&username])?;
-            Some(issue(&tx, &username, phase, now)?)
+            PasswordLogin::Session(issue(&tx, &username, phase, now)?)
         } else {
             let fails = (failed + 1).min(3);
             tx.execute(
@@ -321,7 +328,7 @@ impl AccountStore {
             if fails == 3 {
                 tx.execute("DELETE FROM member_sessions WHERE username=?1", [&username])?;
             }
-            None
+            PasswordLogin::Rejected
         };
         tx.commit()?;
         Ok(result)
@@ -349,7 +356,7 @@ impl AccountStore {
         let mut conn = self.connect()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = epoch()?;
-        if !session_live(&tx, hash.as_ref(), now)? || active_totp(&tx)?.is_none() {
+        if !session_live(&tx, hash.as_ref(), now)? || !owner_factor_enrolled(&tx)? {
             return Ok(None);
         }
         let reject = || Some(json!({"error":"Check the username, group, and account state."}));
@@ -602,7 +609,10 @@ impl AccountStore {
                 let sealed = key.seal(&seed, &totp_aad(&member.username, Some(hash.as_ref())))?;
                 tx.execute("UPDATE member_sessions SET pending=?2,pending_expires=?3,pending_fails=0 WHERE digest=?1",
                     params![hash.as_ref(),sealed,now+ENROLLMENT_LIFETIME_SECS])?;
-                (json!({"secret":owner_totp::base32(&seed).as_str()}), None)
+                (
+                    crate::portal::totp_setup_response(owner_totp::base32(&seed).as_str()),
+                    None,
+                )
             }
             EnrollAction::ConfirmMfa { code } if member.phase == 1 && member.mfa_required => {
                 let code = Zeroizing::new(code);

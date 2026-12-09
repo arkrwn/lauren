@@ -1,9 +1,10 @@
 # Development and release
 
-Use GitHub `main` as the maintained source. For changes, keep a small local
-commit series and verify the exact source before pushing. Do not create or
-run GitHub Actions unless the owner explicitly requests a run. Do not publish
-a tag, GitHub release, or deploy solely because a change was merged.
+Start development on a `dev/…` branch based on GitHub `main`. Keep a
+small commit series and verify the exact source before pushing. Follow the
+[production release process](RELEASE-PROCESS.md) for nightly, release CI,
+evidence requirements, and the owner-reviewed PR to `main`. No version
+tag, artifact publication or deployment is implied by a merge.
 
 ## Local gate
 
@@ -85,3 +86,14 @@ Run `python3 tests/audit_vector_mtls.py /absolute/path/to/vector` with
 OpenSSL installed to exercise a local Vector receiver, trusted client,
 untrusted certificate, wrong server hostname, and rejected plaintext.
 These fixtures do not use a production SIEM.
+
+
+For MCP settings acceptance, run
+`node tests/portal_mcp_browser.cjs /absolute/path/to/lauren` with Playwright
+resolvable from `NODE_PATH`. It uses disposable local owner/member accounts
+and synthetic credentials; it must not contact a real MCP server. To repeat
+in Firefox, set `LAUREN_TEST_BROWSER=firefox` and optionally point
+`LAUREN_TEST_FIREFOX` at a compatible Playwright Firefox executable.
+The browser settings fixture is not OAuth interoperability evidence: run
+browser consent, token exchange, expiry, and a harmless scoped tool with a
+dedicated authorized HTTPS issuer and MCP fixture before approving release.

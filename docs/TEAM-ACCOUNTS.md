@@ -3,17 +3,20 @@
 ## First run
 
 Run `lauren setup`. Open the private claim link, choose an owner username and
-password, and enroll your authenticator. The claim is one-time. After the first
-account exists, the same site opens its normal sign-in page. Finish the model,
-Vault, profile and optional channel setup in the browser. The owner's
-authenticator is required before access to settings or workspace data.
+password. The claim is one-time and returns you to the sign-in page without
+creating a signed-in session. Sign in to set up the model, Vault, profile and
+optional channels in the browser. In **Settings → Account**, add an
+authenticator from its QR code or register a passkey. Owner workspace access
+does not require enrollment, but managing users and groups does require an
+enrolled factor. After enrollment, sign-in verifies the password before
+asking for the second factor.
 
 Do not copy credentials into support, logs, issue reports or profile backups.
 The owner password is separate from the Vault passphrase.
 
 ## Invite someone
 
-1. Open **Settings → Sign-in & security → Users and groups**.
+1. Open **Settings → Users and Groups**.
 2. Create a group, choose one saved profile and explicitly grant **Chat**,
    **Search only selected knowledge sources**, and/or individual tools.
    To share knowledge, paste exact indexed source paths, one per line (for

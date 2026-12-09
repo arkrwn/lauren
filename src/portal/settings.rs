@@ -9,7 +9,10 @@ use lauren::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 use zeroize::Zeroizing;
 
 #[derive(Serialize, Deserialize)]
@@ -317,6 +320,16 @@ fn save_vault_secret(
     confirm: &str,
     secret: &str,
 ) -> Result<()> {
+    save_vault_secrets(path, cfg, name, pass, confirm, &[(reference, secret)])
+}
+fn save_vault_secrets(
+    path: &Path,
+    cfg: &mut Config,
+    name: &str,
+    pass: &str,
+    confirm: &str,
+    secrets: &[(&str, &str)],
+) -> Result<()> {
     let storage = if let Some(existing) = cfg.vault_path(path) {
         ensure!(
             existing.is_file(),
@@ -340,7 +353,7 @@ fn save_vault_secret(
         if migrating {
             for (other, profile) in &cfg.profiles {
                 for key in store::credential_refs(profile) {
-                    if other == name && key == reference {
+                    if other == name && secrets.iter().any(|(reference, _)| key == *reference) {
                         continue;
                     }
                     // Unconfigured profiles have references but no secret to migrate.
@@ -351,7 +364,10 @@ fn save_vault_secret(
                 }
             }
         }
-        vault.set(name, reference, secret)
+        for (reference, secret) in secrets {
+            vault.set(name, reference, secret)?;
+        }
+        Ok(())
     })
 }
 pub(super) fn save_managed_telegram(
@@ -471,7 +487,262 @@ fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if !secret.is_empty() && super::provider_access::can_remember(path) {
+        super::provider_access::remember(path, &pass, true).context(
+            "Model saved, but its server access could not be enabled. Check the server credential directory."
+        )?;
+    }
     Ok(json!({"message":"Model saved. Send a message to test the connection."}))
+}
+fn mcp_settings_view(path: &Path, profile_name: &str) -> Result<Value> {
+    let (revision, cfg) = store::snapshot(path)?;
+    let profile = cfg.profiles.get(profile_name).context("Unknown profile.")?;
+    let servers = profile
+        .mcp
+        .iter()
+        .map(|(id, server)| {
+            json!({
+                    "id":id,"endpoint":server.endpoint,"tools":server.tools,
+                    "token_env":server.token_env,"header_env":server.header_env,
+            "oauth_expires_unix":server.oauth_expires_unix,
+            "transport":if server.stdio.is_some() { "stdio" } else if server.legacy_sse { "legacy_sse" } else { "http" },
+                })
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"name":profile_name,"revision":revision,"servers":servers,"vault_configured":cfg.vault.is_some()}),
+    )
+}
+
+fn save_mcp_settings(path: &Path, body: &mut Value) -> Result<Value> {
+    save_mcp_with_expiry(path, body, None)
+}
+pub(super) fn save_mcp_with_expiry(
+    path: &Path,
+    body: &mut Value,
+    expiry: Option<u64>,
+) -> Result<Value> {
+    let pass = Zeroizing::new(optional_sensitive(body, "passphrase")?);
+    let confirm = Zeroizing::new(optional_sensitive(body, "confirm")?);
+    let token = Zeroizing::new(optional_sensitive(body, "token")?);
+    let mut headers = body["headers"].take();
+    let supplied = match &mut headers {
+        Value::Array(values) if values.len() <= 8 => values.as_mut_slice(),
+        Value::Null => &mut [],
+        _ => bail!("Add at most eight custom headers."),
+    };
+    let mut secrets = Vec::new();
+    let mut header_env = BTreeMap::new();
+    if !token.is_empty() {
+        ensure!(
+            token.len() <= 8185
+                && !token.chars().any(char::is_whitespace)
+                && reqwest::header::HeaderValue::from_str(&token).is_ok(),
+            "Invalid bearer token."
+        );
+        secrets.push((mcp_credential_ref(expiry.is_some())?, token));
+    }
+    let token_env = secrets.first().map(|(reference, _)| reference.clone());
+    for header in supplied {
+        let value = Zeroizing::new(take_sensitive(header, "value")?);
+        let name = field(header, "name")?.trim().to_ascii_lowercase();
+        lauren::config::validate_mcp_header(&name)?;
+        ensure!(
+            !(name == "authorization" && token_env.is_some()),
+            "Choose a bearer token or a custom Authorization header, not both."
+        );
+        ensure!(
+            value.len() <= 8192
+                && value.trim() == value.as_str()
+                && reqwest::header::HeaderValue::from_str(&value).is_ok(),
+            "Invalid header value."
+        );
+        let reference = mcp_credential_ref(false)?;
+        ensure!(
+            header_env.insert(name, reference.clone()).is_none(),
+            "Duplicate header name."
+        );
+        secrets.push((reference, value));
+    }
+    if !secrets.is_empty() {
+        ensure!(
+            (12..=4096).contains(&pass.len()),
+            "Enter your Vault passphrase (12–4096 bytes)."
+        );
+    }
+    let profile_name = name(body)?;
+    let revision = field(body, "revision")?;
+    let id = field(body, "id")?.trim();
+    let endpoint = field(body, "endpoint")?.trim();
+    ensure!(endpoint.len() <= 2048, "MCP endpoint is too long.");
+    let url = lauren::config::endpoint(endpoint)?;
+    // HTTP loopback MCP can be configured on disk by an operator. The portal
+    // only accepts HTTPS; the owner must trust the configured service.
+    ensure!(url.scheme() == "https", "Use an HTTPS MCP server URL.");
+    let tools = body["tools"]
+        .as_array()
+        .context("Choose at least one allowed tool.")?;
+    ensure!(
+        (1..=64).contains(&tools.len()),
+        "Choose one to 64 allowed tools."
+    );
+    let tools = tools
+        .iter()
+        .map(|tool| {
+            let raw = tool.as_str().context("Invalid tool name.")?;
+            Ok(raw.trim().to_owned())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        tools.iter().collect::<BTreeSet<_>>().len() == tools.len(),
+        "Duplicate tool name."
+    );
+    if let Some(expires_unix) = expiry {
+        ensure!(
+            secrets.len() == 1 && header_env.is_empty(),
+            "OAuth requires a bearer grant."
+        );
+        let entry = &mut secrets[0].1;
+        #[derive(Serialize)]
+        struct Grant<'a> {
+            resource: &'a str,
+            expires_unix: u64,
+            access_token: &'a str,
+        }
+        let wrapped = serde_json::to_string(&Grant {
+            resource: url.as_str(),
+            expires_unix,
+            access_token: entry.as_str(),
+        })?;
+        let wrapped = Zeroizing::new(wrapped);
+        ensure!(wrapped.len() <= 8192, "OAuth grant is too large to store.");
+        *entry = wrapped;
+    }
+    let legacy_sse = match body["transport"].as_str().unwrap_or("http") {
+        "http" => false,
+        "legacy_sse" if expiry.is_none() => true,
+        _ => bail!("Choose Streamable HTTP or legacy HTTP+SSE."),
+    };
+    ensure!(
+        body.get("stdio").is_none() && body.get("program").is_none(),
+        "Local MCP requires host-operator configuration."
+    );
+    let server = lauren::config::McpServer {
+        endpoint: url.to_string(),
+        token_env,
+        tools,
+        header_env,
+        oauth_expires_unix: expiry,
+        stdio: None,
+        legacy_sse,
+    };
+    let written_revision = store::update_with_revision(path, Some(revision), |cfg| {
+        let pairs = secrets
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
+        ensure!(
+            pairs
+                .iter()
+                .map(|(key, _)| key)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == pairs.len()
+                && pairs.iter().all(|(key, _)| !cfg
+                    .profiles
+                    .values()
+                    .any(|p| store::credential_refs(p).any(|r| r == *key))),
+            "Credential reference collision."
+        );
+        let profile = cfg
+            .profiles
+            .get_mut(profile_name)
+            .context("Unknown profile.")?;
+        ensure!(
+            profile.mcp.get(id).is_none_or(|old| expiry.is_some()
+                && old.oauth_expires_unix.is_some()
+                && old.endpoint == server.endpoint
+                && old.tools == server.tools),
+            "An MCP connection with that name already exists."
+        );
+        profile.mcp.insert(id.to_owned(), server);
+        cfg.validate()?;
+        if !pairs.is_empty() {
+            save_vault_secrets(path, cfg, profile_name, &pass, &confirm, &pairs)?;
+        }
+        Ok(())
+    })?;
+    let mut view = mcp_settings_view(path, profile_name)?;
+    view["written_revision"] = json!(written_revision);
+    Ok(view)
+}
+
+pub(super) async fn test_mcp_connection(path: PathBuf, mut body: Value) -> Result<Value> {
+    let (profile, server, vault) = tokio::task::spawn_blocking(move || {
+        let pass = Zeroizing::new(optional_sensitive(&mut body, "passphrase")?);
+        let profile = name(&body)?;
+        let expected = field(&body, "revision")?;
+        let id = field(&body, "id")?;
+        let (revision, cfg) = store::snapshot(&path)?;
+        if expected != revision {
+            return Err(store::Stale.into());
+        }
+        let server = cfg
+            .profiles
+            .get(profile)
+            .and_then(|p| p.mcp.get(id))
+            .context("Unknown MCP server.")?
+            .clone();
+        let url = lauren::config::endpoint(&server.endpoint)?;
+        ensure!(
+            url.scheme() == "https",
+            "Browser connection tests require HTTPS."
+        );
+        let mut vault = None;
+        if (server.token_env.is_some() || !server.header_env.is_empty())
+            && let Some(vault_path) = cfg.vault_path(&path)
+        {
+            ensure!(
+                (12..=4096).contains(&pass.len()),
+                "Enter your Vault passphrase."
+            );
+            vault =
+                Some(Vault::read(&vault_path, pass.as_bytes()).context("Could not unlock Vault.")?);
+        }
+        Ok::<_, anyhow::Error>((profile.to_owned(), server, vault))
+    })
+    .await
+    .context("Could not read MCP credentials.")??;
+    crate::mcp::test_connection(&profile, &server, |profile, reference| {
+        if let Some(vault) = &vault {
+            return vault
+                .get(profile, reference)
+                .map(str::to_owned)
+                .context("MCP credential is missing.");
+        }
+        store::environment_secret(reference)?
+            .map(|value| value.to_string())
+            .context("MCP credential is missing.")
+    })
+    .await
+    .context("MCP connection failed.")?;
+    Ok(json!({"connected":true}))
+}
+
+fn mcp_credential_ref(oauth: bool) -> Result<String> {
+    let mut bytes = [0_u8; 16];
+    let random = ring::rand::SystemRandom::new();
+    ring::rand::SecureRandom::fill(&random, &mut bytes)
+        .map_err(|_| anyhow::anyhow!("Cannot generate a credential reference."))?;
+    Ok(format!(
+        "{}{}",
+        if oauth {
+            lauren::config::MCP_OAUTH_CREDENTIAL_PREFIX
+        } else {
+            "LAUREN_WEB_MCP_"
+        },
+        bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+    ))
 }
 fn browser_chat_scope(path: &Path) -> String {
     ring::digest::digest(&ring::digest::SHA256, path.as_os_str().as_encoded_bytes())
@@ -878,6 +1149,8 @@ pub fn dispatch(route: &str, path: &Path, mut body: Value) -> Result<Value> {
             )
         }
         "/api/setup/model" => setup_model(path, &mut body),
+        "/api/mcp/list" => mcp_settings_view(path, name(&body)?),
+        "/api/mcp/settings" => save_mcp_settings(path, &mut body),
         "/api/secret" => {
             apply_vault(path, &mut body)?;
             Ok(
@@ -939,6 +1212,78 @@ mod managed_telegram_tests {
         assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
         let saved = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
         assert_eq!(saved.get("personal", reference), Some(token));
+    }
+    #[test]
+    fn mcp_settings_keep_credentials_profile_scoped_and_out_of_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        let path = home.join("lauren.toml");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let pass = "synthetic-mcp-vault-passphrase";
+        let token = "synthetic-mcp-bearer-fixture";
+        let key = "synthetic-mcp-header-fixture";
+        let rev = store::snapshot(&path).unwrap().0;
+        let request = |revision: &str, id: &str, passphrase: &str| {
+            json!({
+                "name":"personal","revision":revision,"id":id,
+                "endpoint":"https://mcp.example.test/rpc","tools":["health"],
+                "token":token,"headers":[{"name":"X-Api-Key","value":key}],
+                "passphrase":passphrase,"confirm":pass,
+            })
+        };
+        assert!(
+            dispatch(
+                "/api/mcp/settings",
+                &path,
+                request(&rev, "example", "wrong-passphrase-fixture")
+            )
+            .is_err()
+        );
+        assert_eq!(store::snapshot(&path).unwrap().0, rev);
+        let saved = dispatch("/api/mcp/settings", &path, request(&rev, "example", pass)).unwrap();
+        assert!(dispatch("/api/mcp/settings", &path, request(&rev, "stale", pass)).is_err());
+        let listed = dispatch("/api/mcp/list", &path, json!({"name":"personal"})).unwrap();
+        assert_eq!(saved["written_revision"], listed["revision"]);
+        assert_eq!(saved["servers"], listed["servers"]);
+        for data in [saved.to_string(), std::fs::read_to_string(&path).unwrap()] {
+            assert!(!data.contains(token));
+            assert!(!data.contains(key));
+        }
+        let server = &listed["servers"][0];
+        let token_ref = server["token_env"].as_str().unwrap();
+        let key_ref = server["header_env"]["x-api-key"].as_str().unwrap();
+        assert_ne!(key_ref, token_ref);
+        let vault = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
+        assert_eq!(vault.get("personal", token_ref), Some(token));
+        assert_eq!(vault.get("personal", key_ref), Some(key));
+        assert_eq!(vault.get("other", key_ref), None);
+    }
+    #[test]
+    fn mcp_oauth_grant_is_bound_in_vault_not_exposed_in_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("private");
+        let path = home.join("lauren.toml");
+        crate::bootstrap::init_directory(&home).unwrap();
+        let pass = "synthetic-mcp-oauth-passphrase";
+        let endpoint = "https://mcp.example.test/rpc";
+        let token = "synthetic-oauth-grant";
+        let expiry = 2_000_000_000_u64;
+        let rev = store::snapshot(&path).unwrap().0;
+        let mut request = json!({"name":"personal","id":"oauth","revision":rev,"endpoint":endpoint,
+            "tools":["health"],"passphrase":pass,"confirm":pass,"token":token});
+        let saved = save_mcp_with_expiry(&path, &mut request, Some(expiry)).unwrap();
+        let server = &saved["servers"][0];
+        let reference = server["token_env"].as_str().unwrap();
+        assert!(reference.starts_with(lauren::config::MCP_OAUTH_CREDENTIAL_PREFIX));
+        assert_eq!(server["oauth_expires_unix"], expiry);
+        assert!(!saved.to_string().contains(token));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(token));
+        let vault = Vault::read(&home.join("secrets.vault"), pass.as_bytes()).unwrap();
+        let grant: Value = serde_json::from_str(vault.get("personal", reference).unwrap()).unwrap();
+        assert_eq!(
+            grant,
+            json!({"resource":endpoint,"access_token":token,"expires_unix":expiry})
+        );
     }
     #[test]
     fn credential_preview_and_edits_stay_passphrase_gated_and_profile_scoped() {

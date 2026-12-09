@@ -38,6 +38,13 @@ pub(super) struct StoredPasskey {
 }
 
 impl StoredPasskey {
+    pub(super) fn public_id(&self) -> String {
+        ring::digest::digest(&ring::digest::SHA256, self.credential_id())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
     pub(super) fn owner(&self) -> Uuid {
         self.owner
     }
@@ -67,7 +74,7 @@ enum Ceremony {
         state: PasskeyRegistration,
     },
     Activation {
-        candidate: StoredPasskey,
+        candidate: Box<StoredPasskey>,
         state: DiscoverableAuthentication,
     },
     SignIn(DiscoverableAuthentication),
@@ -245,6 +252,7 @@ impl OwnerPasskeys {
             .and_then(Value::as_object_mut)
             .context("Invalid passkey creation options.")?;
         // This browser option is not proof that the created credential is discoverable.
+        selection.remove("authenticatorAttachment");
         selection.insert("residentKey".into(), json!("required"));
         selection.insert("requireResidentKey".into(), json!(true));
         selection.insert("userVerification".into(), json!("required"));
@@ -269,7 +277,7 @@ impl OwnerPasskeys {
         self.store_options(
             binding,
             Ceremony::Activation {
-                candidate: StoredPasskey { owner, credential },
+                candidate: Box::new(StoredPasskey { owner, credential }),
                 state,
             },
             options,
@@ -287,7 +295,7 @@ impl OwnerPasskeys {
         else {
             anyhow::bail!("Passkey request is invalid or expired.");
         };
-        self.verify(state, candidate, assertion)
+        self.verify(state, *candidate, assertion)
     }
 
     pub(super) fn start_sign_in(&self, binding: Binding) -> Result<Options> {
