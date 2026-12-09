@@ -38,10 +38,7 @@ impl Drop for Managed {
 pub struct Gateway(Mutex<Option<Managed>>);
 
 async fn collect_status(mut output: impl AsyncRead + Unpin, observed: Observed) {
-    loop {
-        let Ok(size) = output.read_u32().await else {
-            break;
-        };
+    while let Ok(size) = output.read_u32().await {
         let size = size as usize;
         if size == 0 || size > MAX_SNAPSHOT_BYTES {
             break;

@@ -106,10 +106,10 @@ pub(super) async fn handle(
     let response = tokio::task::spawn_blocking(move || -> Result<_> {
         let _permit = permit;
         if admin {
-            if !accounts.store.authenticate(&session)? || !accounts.store.totp_enabled()? {
+            if !accounts.store.authenticate(&session)? {
                 return Ok(error(
                     StatusCode::FORBIDDEN,
-                    "Owner MFA and an owner session are required.",
+                    "An owner session is required.",
                 ));
             }
             let Ok(action) = serde_json::from_value::<AdminAction>(body) else {

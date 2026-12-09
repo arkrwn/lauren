@@ -110,16 +110,18 @@ const pages = {
   channels:["Settings","Channels","Messaging platforms and allowlists."],
   voice:["Settings","Voice","Connect a speech service for optional Live Mode."],
   webhook:["Settings","Webhook","Manage signed agent messages for this profile."],
+  mcp:["Settings","MCP servers","Configure tools from MCP servers for the active profile."],
   gateway:["Settings","Gateway","Start, stop, or restart messaging without leaving the dashboard."],
   advanced:["Settings","Tools & handoff","See configured tools and control which profiles may receive handoffs."],
   appearance:["Settings","Appearance","Theme, fonts, and text size."],
   "data-control":["Settings","Data Control","Manage chat history and portable backups."],
-  account:["Settings","Account","Manage sign-in and sign out."]
+  account:["Settings","Account","Manage sign-in and security."],
+  "users-groups":["Settings","Users and Groups","Manage members and profile permissions."]
 };
 const settingsGroups = {
   model:"configurations",persona:"configurations",vault:"configurations",memory:"configurations",
-  channels:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",
-  appearance:"appearance","data-control":"data",account:"account"
+  channels:"operations",gateway:"operations",webhook:"operations",voice:"operations",advanced:"operations",mcp:"operations",
+  appearance:"appearance","data-control":"data",account:"account","users-groups":"team"
 };
 const settingsDialog = $("settings-modal");
 let settingsOpener = null, lastSettingsPage = "model";
@@ -305,6 +307,9 @@ function showPanel(view) {
   if (view === "vault" && selected) loadCredentials("");
   if (view === "gateway" && selected) gatewayAction("status");
   if (view === "webhook" && selected) void webhookAction("status");
+  if (view === "mcp" && selected) {
+    if (previousPanel !== "mcp" || mcpSnapshot?.name !== selected) void loadMcpSettings();
+  } else if (previousPanel === "mcp") clearMcpSettings();
   if (view === "overview" && selected) refreshOverview();
   if (view === "data-control" && selected) {
     $("chat-private-history").checked = !botChat(selected).keep;
@@ -318,6 +323,7 @@ function showPanel(view) {
     $("account-owner-next").hidden = !ownerAccounts;
     if (ownerAccounts) refreshAccountSecurity();
   } else clearAccountSecrets();
+  if (view === "users-groups") void loadTeamSettings();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "chat" && selected) {
     renderBotInspector();
@@ -330,6 +336,334 @@ function showPanel(view) {
     }
   }
 }
+const mcpForm = $("mcp-form");
+const mcpFields = mcpForm.elements;
+const mcpHeaders = $("mcp-headers"), mcpOauth = $("mcp-oauth");
+const mcpOauthDraft = "lauren.mcp.oauth.draft.v1";
+const mcpOauthCallback = location.origin + "/oauth/mcp/callback";
+const mcpOauthUrls = ["resource_metadata","issuer","authorization","token_endpoint"];
+$("mcp-oauth-callback").value = mcpOauthCallback;
+const mcpTestDialog = $("mcp-test-dialog");
+const mcpTestForm = $("mcp-test-form");
+let mcpEpoch = 0, mcpSnapshot = null, mcpBusy = false, mcpTesting = false, mcpTestTarget = null;
+
+function mcpStatus(message, isError = false) {
+  const node = $("mcp-status");
+  node.textContent = message;
+  node.classList.toggle("error", isError);
+}
+function closeMcpForm() {
+  mcpForm.reset();
+  $("mcp-oauth-callback").value = mcpOauthCallback;
+  mcpHeaders.replaceChildren();
+  mcpForm.hidden = true;
+  syncMcpCredentialFields();
+}
+function clearMcpSettings() {
+  mcpEpoch++;
+  mcpSnapshot = null;
+  closeMcpForm();
+  closeMcpTest();
+  $("mcp-add").disabled = true;
+  $("mcp-reload").hidden = true;
+  $("mcp-list").replaceChildren();
+  mcpStatus("");
+}
+function syncMcpCredentialFields() {
+  const oauth = mcpFields.auth.value === "oauth";
+  const bearer = mcpFields.auth.value === "bearer";
+  mcpOauth.hidden = mcpOauth.disabled = !oauth;
+  $("mcp-custom-headers").hidden = oauth;
+  $("mcp-custom-headers").disabled = oauth;
+  $("mcp-save").textContent = oauth ? "Continue to authorize" : "Save MCP server";
+  $("mcp-bearer").hidden = !bearer;
+  mcpFields.token.disabled = !bearer;
+  mcpFields.token.required = bearer;
+  if (!bearer) mcpFields.token.value = "";
+  const needsVault = !oauth && (bearer || mcpHeaders.children.length > 0);
+  $("mcp-vault").hidden = !needsVault;
+  mcpFields.passphrase.disabled = !needsVault;
+  mcpFields.passphrase.required = needsVault;
+  const vaultConfigured = mcpSnapshot?.vault_configured ?? activeVault;
+  $("mcp-confirm").hidden = !needsVault || vaultConfigured;
+  mcpFields.confirm.disabled = !needsVault || vaultConfigured;
+  mcpFields.confirm.required = needsVault && !vaultConfigured;
+  if (!needsVault) mcpFields.passphrase.value = "";
+  if (!needsVault || vaultConfigured) mcpFields.confirm.value = "";
+  $("mcp-add-header").disabled = mcpHeaders.children.length >= 8;
+}
+function addMcpHeader(moveFocus = true) {
+  if (mcpFields.auth.value === "oauth" || mcpHeaders.children.length >= 8) return;
+  const row = document.createElement("div");
+  row.className = "mcp-header-row";
+  function field(label, type, placeholder, maximum, key) {
+    const wrapper = document.createElement("label"), input = document.createElement("input");
+    wrapper.append(label, input);
+    input.type = type;
+    input.placeholder = placeholder;
+    input.maxLength = maximum;
+    input.required = true;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.dataset.mcpHeader = key;
+    row.append(wrapper);
+    return input;
+  }
+  const name = field("Header name", "text", "X-API-Key", 64, "name");
+  name.setAttribute("autocapitalize","off");
+  const value = field("Header value", "password", "", 4096, "value");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "quiet";
+  remove.textContent = "Remove header";
+  remove.onclick = () => {
+    value.value = "";
+    row.remove();
+    if (mcpFields.auth.value === "header" && !mcpHeaders.children.length) mcpFields.auth.value = "none";
+    syncMcpCredentialFields();
+    $("mcp-add-header").focus();
+  };
+  row.append(remove);
+  mcpHeaders.append(row);
+  syncMcpCredentialFields();
+  if (moveFocus) name.focus();
+}
+function closeMcpTest() {
+  const target = mcpTestTarget;
+  mcpTestTarget = null;
+  mcpTestForm.reset();
+  if (mcpTestDialog.open) {
+    mcpTestDialog.close();
+    target?.button.focus();
+  }
+}
+$("mcp-test-cancel").onclick = closeMcpTest;
+mcpTestDialog.addEventListener("cancel", event=>{
+  event.preventDefault();
+  event.stopPropagation();
+  closeMcpTest();
+});
+mcpTestForm.onsubmit = event=>{
+  event.preventDefault();
+  const target = mcpTestTarget, passphrase = mcpTestForm.elements.passphrase.value;
+  closeMcpTest();
+  if (target) void runMcpTest(target,passphrase);
+};
+async function runMcpTest({name,revision:rev,id,epoch,button}, passphrase = "") {
+  if (mcpBusy || mcpTesting || mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+  mcpTesting = true;
+  button.disabled = true;
+  mcpStatus("Testing MCP connection…");
+  try {
+    const result = await api("mcp/test",{name,revision:rev,id,passphrase},AbortSignal.timeout(35000));
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+    if (result.connected !== true) throw Error("Connection not verified.");
+    mcpStatus("MCP handshake succeeded. No tools were run.");
+  } catch (error) {
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+    if (error.status === 409) {
+      $("mcp-reload").hidden = false;
+      mcpStatus("The saved settings changed. Reload before testing again.", true);
+    } else {
+      mcpStatus("MCP handshake failed. Check the endpoint, authentication, and Vault passphrase if required.", true);
+    }
+  } finally {
+    mcpTesting = false;
+    button.disabled = false;
+  }
+}
+function renderMcpSettings(result) {
+  mcpSnapshot = result;
+  const list = $("mcp-list");
+  list.replaceChildren();
+  for (const server of result.servers) {
+    const item = document.createElement("li"), name = document.createElement("strong");
+    const detail = document.createElement("p"), tools = document.createElement("p");
+    name.textContent = server.id;
+    detail.textContent = server.transport === "stdio" ? "Local stdio · Configured by the host operator"
+      : server.endpoint + (server.transport === "legacy_sse" ? " · Legacy HTTP + SSE" : " · Streamable HTTP");
+    tools.textContent = "Allowed tools: " + server.tools.join(", ");
+    item.append(name, detail, tools);
+    const refs = Object.entries(server.header_env || {}).map(([header,ref])=>header + ": " + ref);
+    if (server.token_env) refs.unshift("Bearer: " + server.token_env);
+    if (refs.length) {
+      const credentials = document.createElement("p");
+      credentials.textContent = "Credential references: " + refs.join(", ");
+      item.append(credentials);
+    }
+    const test = document.createElement("button");
+    test.type = "button";
+    test.className = "quiet";
+    test.textContent = "Test connection";
+    test.setAttribute("aria-label","Test connection: " + server.id);
+    test.onclick = () => {
+      if (mcpBusy || mcpTesting || !mcpSnapshot || mcpSnapshot !== result) return;
+      const target = {name:result.name,revision:result.revision,id:server.id,epoch:mcpEpoch,button:test};
+      if (!(result.vault_configured && refs.length)) {
+        void runMcpTest(target);
+        return;
+      }
+      mcpTestTarget = target;
+      mcpTestForm.reset();
+      $("mcp-test-summary").textContent = "Unlock credentials for " + server.id + ". This does not run any tools.";
+      mcpTestDialog.showModal();
+      mcpTestForm.elements.passphrase.focus();
+    };
+    if (server.transport !== "stdio") item.append(test);
+    list.append(item);
+  }
+  $("mcp-add").disabled = result.servers.length >= 8;
+  if (!result.servers.length) mcpStatus("No MCP servers configured for this profile.");
+}
+async function loadMcpSettings() {
+  clearMcpSettings();
+  const name = selected, epoch = mcpEpoch;
+  $("mcp-profile").textContent = "Profile: " + name;
+  mcpStatus("Loading MCP server settings…");
+  try {
+    const result = await api("mcp/list", {name}, AbortSignal.timeout(10000));
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp" || result.name !== name) return;
+    mcpStatus("");
+    renderMcpSettings(result);
+  } catch {
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+    mcpStatus("Could not load MCP settings.", true);
+    $("mcp-reload").hidden = false;
+  }
+}
+$("mcp-reload").onclick = loadMcpSettings;
+$("mcp-add").onclick = () => {
+  closeMcpForm();
+  mcpForm.hidden = false;
+  mcpStatus("");
+  mcpFields.id.focus();
+};
+$("mcp-cancel").onclick = () => {
+  closeMcpForm();
+  mcpStatus("");
+  $("mcp-add").focus();
+};
+$("mcp-add-header").onclick = () => addMcpHeader();
+mcpFields.auth.onchange = () => {
+  if (mcpFields.auth.value === "oauth") {
+    for (const input of mcpHeaders.querySelectorAll('[data-mcp-header="value"]')) input.value = "";
+    mcpHeaders.replaceChildren();
+  }
+  if (mcpFields.auth.value === "header" && !mcpHeaders.children.length) addMcpHeader(false);
+  syncMcpCredentialFields();
+};
+mcpForm.onsubmit = async event => {
+  event.preventDefault();
+  if (mcpBusy || !mcpSnapshot || mcpSnapshot.name !== selected) return;
+  const {name,revision:rev} = mcpSnapshot, epoch = mcpEpoch;
+  const id = mcpFields.id.value.trim(), endpoint = mcpFields.endpoint.value.trim();
+  const tools = [...new Set(mcpFields.tools.value.split(",").map(tool=>tool.trim()).filter(Boolean))];
+  const validId = /^[A-Za-z0-9_.-]{1,64}$/;
+  const oauth = mcpFields.auth.value === "oauth";
+  const headers = oauth ? [] : Array.from(mcpHeaders.children, row => ({
+    name:row.querySelector('[data-mcp-header="name"]').value.trim(),
+    value:row.querySelector('[data-mcp-header="value"]').value
+  }));
+  const token = mcpFields.auth.value === "bearer" ? mcpFields.token.value.trim() : "";
+  const passphrase = oauth ? "" : mcpFields.passphrase.value, confirm = oauth ? "" : mcpFields.confirm.value;
+  if (!validId.test(id) || !tools.length || tools.length > 64 || tools.some(tool=>!validId.test(tool))) {
+    mcpStatus("Enter a server ID and 1–64 tool names using letters, numbers, dots, dashes, or underscores.", true);
+    return;
+  }
+  if (mcpSnapshot.servers.some(server=>server.id === id)) {
+    mcpStatus("This server ID is already configured. Choose another ID.", true);
+    return;
+  }
+  let url;
+  try { url = new URL(endpoint); } catch { /* checked below */ }
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    mcpStatus("Enter an HTTPS MCP endpoint without credentials, query parameters, or fragments.", true);
+    return;
+  }
+  if (new Set(headers.map(header=>header.name.toLowerCase())).size !== headers.length) {
+    mcpStatus("Each custom header name must be unique.", true);
+    return;
+  }
+  const vaultConfigured = mcpSnapshot.vault_configured ?? activeVault;
+  if ((token || headers.length) && (new TextEncoder().encode(passphrase).length < 12 || (!vaultConfigured && passphrase !== confirm))) {
+    mcpStatus("Use a Vault passphrase of at least 12 bytes and confirm it if creating Vault.", true);
+    return;
+  }
+  let oauthFields;
+  if (oauth) {
+    oauthFields = Object.fromEntries([...mcpOauthUrls,"client_id","scope"].map(field=>[field,mcpFields[field].value.trim()]));
+    function safeMetadataUrl(raw) {
+      try {
+        const parsed = new URL(raw);
+        return parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+      } catch { return false; }
+    }
+    if (!oauthFields.client_id || !mcpOauthUrls.every(field=>safeMetadataUrl(oauthFields[field]))) {
+      mcpStatus("Enter a public client ID and valid HTTPS OAuth URLs without credentials, query parameters, or fragments.", true);
+      return;
+    }
+    if (location.protocol !== "https:") {
+      mcpStatus("Open Lauren over HTTPS before starting OAuth.", true);
+      return;
+    }
+  }
+  const controls = Array.from(mcpForm.querySelectorAll("button,input,select"), el=>[el,el.disabled]);
+  mcpBusy = true;
+  $("mcp-add").disabled = true;
+  controls.forEach(([el])=>el.disabled = true);
+  // Clear secrets from the DOM immediately, not only after a successful save.
+  mcpFields.token.value = mcpFields.passphrase.value = mcpFields.confirm.value = "";
+  for (const input of mcpHeaders.querySelectorAll('[data-mcp-header="value"]')) input.value = "";
+  mcpStatus(oauth ? "Starting OAuth…" : "Saving MCP server settings…");
+  try {
+    if (oauth) {
+      if (mcpFields.transport.value !== "http") {
+        mcpStatus("OAuth is available only with Streamable HTTP.",true);
+        return;
+      }
+      const result = await api("mcp/oauth/begin",{name,revision:rev,id,endpoint,tools,...oauthFields},AbortSignal.timeout(20000));
+      if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+      const authorize = new URL(result.authorize_url), expected = new URL(oauthFields.authorization);
+      const state = result.state;
+      if (authorize.protocol !== "https:" || authorize.origin !== expected.origin || authorize.pathname !== expected.pathname
+          || authorize.username || authorize.password || authorize.hash || typeof state !== "string" || !state || state.length > 512
+          || authorize.searchParams.getAll("state").length !== 1 || authorize.searchParams.get("state") !== state
+          || authorize.searchParams.getAll("redirect_uri").length !== 1
+          || authorize.searchParams.get("redirect_uri") !== mcpOauthCallback
+          || authorize.searchParams.get("response_type") !== "code"
+          || authorize.searchParams.get("code_challenge_method") !== "S256"
+          || result.callback_url !== mcpOauthCallback) {
+        throw Error("Unexpected OAuth response.");
+      }
+      sessionStorage.setItem(mcpOauthDraft,JSON.stringify({name,revision:rev,id,endpoint,tools,state,vault_configured:result.vault_configured === true}));
+      location.assign(authorize.href);
+      return;
+    }
+    const result = await api("mcp/settings",{name,revision:rev,id,endpoint,tools,token,headers,passphrase,confirm,transport:mcpFields.transport.value},AbortSignal.timeout(20000));
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp" || result.name !== name) return;
+    if (revision === rev && result.revision === result.written_revision) revision = result.revision;
+    if (typeof result.vault_configured === "boolean") activeVault = result.vault_configured;
+    closeMcpForm();
+    renderMcpSettings(result);
+    mcpStatus("Settings saved. Test the connection here, and restart a running gateway to load the new server.");
+    if (!$("mcp-add").disabled) $("mcp-add").focus();
+  } catch (error) {
+    if (mcpEpoch !== epoch || selected !== name || panel !== "mcp") return;
+    if (error.status === 409) {
+      closeMcpForm();
+      $("mcp-reload").hidden = false;
+      mcpSnapshot = null;
+      mcpStatus("The saved settings changed. Reload MCP settings before trying again.", true);
+    } else if (oauth) mcpStatus("Could not start OAuth. Check the URL settings, public client ID, callback registration, and that this tab allows session storage.", true);
+    else mcpStatus("Could not save. Check the server ID, endpoint, headers, and Vault passphrase, then re-enter credentials and try again.", true);
+  } finally {
+    mcpBusy = false;
+    if (mcpEpoch === epoch) controls.forEach(([el,disabled])=>el.disabled = disabled);
+    syncMcpCredentialFields();
+    $("mcp-add").disabled = !mcpSnapshot || mcpSnapshot.servers.length >= 8;
+  }
+};
+
 function updateProviderNote() {
   const provider = providers[profile.elements.provider.value];
   $("provider-url").textContent = provider ? provider.protocol + " · " + provider.base_url : "";
@@ -363,12 +697,12 @@ async function list(preferred) {
   try { recent = sessionStorage.getItem("laurenActiveV1:" + historyScope); } catch {}
   await openProfile(preferred || result.profiles.find(bot=>bot.name===recent)?.name || result.profiles[0].name);
   const offerFirstModel = Boolean(result.offer_setup && selected === "personal");
-  $("account-model-setup").hidden = !offerFirstModel;
+  $("users-groups-link").hidden = !teamEnabled || !ownerAccounts;
   if (offerFirstModel) {
     $("get-started").hidden = false;
     $("overview-setup").hidden = false;
   }
-  if (!preferred && result.offer_setup && panel==="overview") {
+  if (!ownerAccounts && !preferred && result.offer_setup && panel==="overview") {
     try {
       if (sessionStorage.getItem("laurenSetupSeen:"+historyScope)!=="yes") {
         sessionStorage.setItem("laurenSetupSeen:"+historyScope,"yes");
@@ -531,7 +865,7 @@ async function openProfile(name) {
   renderOnboarding();
   $("get-started").hidden = !needsSetup;
   $("overview-insight").textContent = needsSetup ? "Connect a model to start using this profile."
-    : providerUnlockMode === "manual" ? "Enable model access in Settings → Vault."
+    : providerUnlockMode === "manual" ? "Finish connecting this provider in Settings → Model."
     : "Your model and recent activity at a glance.";
   dirty = false;
   updateDirty();
@@ -864,10 +1198,10 @@ function renderOnboarding() {
   $("onboarding-mfa-status").textContent = onboardingOwnerMfa ? "Authenticator enrolled." : "Add an authenticator in Sign-in settings.";
   $("onboarding-model-status").textContent = missing ? (model ? "Save the provider credential before chatting." : "Pick a provider and model.") : "Saved: " + model;
   $("onboarding-reply-status").textContent = checked ? "A reply completed in this tab with these settings."
-    : missing ? "Configure a model first." : locked ? "Enable model access in Vault." : "Opens a draft. Nothing is sent until you press Send.";
+    : missing ? "Configure a model first." : locked ? "Finish connecting a provider." : "Opens a draft. Nothing is sent until you press Send.";
   $("onboarding-invite").hidden = !teamEnabled || !onboardingOwnerMfa;
   test.disabled = missing;
-  test.textContent = locked ? "Open Vault for Chat" : "Open test chat";
+  test.textContent = locked ? "Open model settings" : "Open test chat";
 }
 function markOnboardingReply(name, rev) {
   if (!chats.has(name)) return;
@@ -876,7 +1210,7 @@ function markOnboardingReply(name, rev) {
 }
 $("onboarding-configure").onclick = openSetupWizard;
 $("onboarding-test").onclick = () => {
-  if (providerUnlockMode === "manual") { navigate("vault"); return; }
+  if (providerUnlockMode === "manual") { navigate("model"); return; }
   const form = $("chat-form");
   navigate("chat");
   const thread = currentThread(selected);
@@ -906,6 +1240,7 @@ function setupStage(onModel) {
 }
 function setupCredentialFields() {
   const savingKey = setupFields.secret.value.length > 0;
+  $("setup-server-provider-note").hidden = !providerCanRemember;
   $("setup-vault-fields").hidden = !savingKey;
   $("setup-confirm-label").hidden = activeVault;
   setupFields.passphrase.required = savingKey;
@@ -969,10 +1304,6 @@ $("setup-account").onclick = () => {
   if (setupBusy) return;
   wizard.close();
   navigate("account", true, false, $("get-started"));
-};
-$("account-model-setup").onclick = () => {
-  navigate("overview");
-  openSetupWizard();
 };
 $("setup-back").onclick = () => setupStage(false);
 $("setup-close").onclick = () => wizard.close();
@@ -1076,6 +1407,7 @@ function addRow(table,cells) {
 }
 function renderProviderAccess() {
   $("chat-access-card").hidden = !activeVault;
+  $("model-reconnect").hidden = !(providerCanRemember && providerUnlockMode === "manual");
   $("chat-access-end").hidden = !chatSessionActive;
   $("chat-access-note").textContent = chatSessionActive
     ? "Temporary server access is active."
@@ -1088,6 +1420,32 @@ function renderProviderAccess() {
   $("task-remember-note").hidden = !providerCanRemember;
   $("task-access-forget").hidden = !providerCanRemember || !tasksRemembered;
 }
+const modelReconnectDialog=$("model-reconnect-dialog"), modelReconnectForm=$("model-reconnect-form");
+function openModelReconnect() {
+  if (!providerCanRemember) {
+    $("catalog-status").textContent="Ask the server operator to configure persistent provider credentials.";
+    return;
+  }
+  modelReconnectForm.reset();
+  $("model-reconnect-status").textContent="";
+  if(!modelReconnectDialog.open) modelReconnectDialog.showModal();
+}
+$("model-reconnect").onclick=openModelReconnect;
+$("catalog-open-vault").onclick=openModelReconnect;
+$("model-reconnect-cancel").onclick=()=>modelReconnectDialog.close();
+modelReconnectDialog.addEventListener("close",()=>modelReconnectForm.reset());
+action(modelReconnectForm,async ()=>{
+  const name=selected, rev=revision, input=modelReconnectForm.elements.passphrase;
+  const passphrase=input.value;
+  input.value="";
+  try {
+    await api("credentials",{name,revision:rev,passphrase,chat_unlock:"remember"});
+    if (selected!==name) { modelReconnectDialog.close(); return; }
+    await openProfile(name);
+    modelReconnectDialog.close();
+    refreshChatUnlock();
+  } catch(error) { $("model-reconnect-status").textContent=error.message; }
+});
 async function loadCredentials(passphrase, report = $("credential-status"), chatUnlock, taskUnlock, chatSession = false) {
   const name = selected, current = revision;
   $("credential-rows").replaceChildren();
@@ -1789,7 +2147,7 @@ function refreshChatUnlock() {
   const blocked = !missing && (providerUnlockMode === "manual" || issue === "locked");
   $("chat-provider-access").hidden = !missing && !blocked;
   $("chat-provider-message").textContent = missing ? "The selected model needs a saved credential."
-    : "Sending messages needs the saved provider key. You can still browse models.";
+    : "Reconnect this provider once in Model settings. Model browsing is still available.";
   renderBotInspectorChatActivity();
 }
 $("chat-options").addEventListener("keydown",event => {
@@ -2456,7 +2814,7 @@ $("chat-form").onsubmit = async event => {
   if (providerKeyMissing || providerUnlockMode === "manual") {
     thread.draft = form.elements.prompt.value;
     thread.error = providerKeyMissing ? "Draft kept. Save a key for the selected model."
-      : "Draft kept. Enable model access in Settings → Vault.";
+      : "Draft kept. Finish connecting this provider in Settings → Model.";
     $("chat-status").textContent = thread.error;
     refreshChatUnlock();
     saveHistory(name);
@@ -2527,7 +2885,7 @@ $("chat-form").onsubmit = async event => {
     thread.accessFailed = missing || locked;
     thread.error = thread.abort.signal.aborted ? "Reply stopped. Your draft was kept."
       : missing ? "Draft kept. Save a key for the selected model."
-      : locked ? "Draft kept. Check model access in Settings → Vault."
+      : locked ? "Draft kept. Check the provider connection in Settings → Model."
       : "No complete reply. Your draft was kept. " + error.message;
     if (!thread.draft) thread.draft = prompt;
     if (name === selected && currentThread(name) === thread && !form.elements.prompt.value) form.elements.prompt.value = thread.draft;
@@ -3669,8 +4027,25 @@ gatewayUnlock.addEventListener("cancel",event => {
   if (!gatewayBusy) $("gateway-unlock-cancel").click();
 });
 const ownerForm = $("owner-form");
-let registrationOpen = false, registeringOwner = false, ownerTotpAvailable = false, ownerPasskeyAvailable = false;
+let registrationOpen=false, registeringOwner=false, ownerSecondFactor=null, ownerSecondFactorTimer=null;
+function clearOwnerSecondFactor(){ownerSecondFactor=null;clearTimeout(ownerSecondFactorTimer);}
+function showOwnerSecondFactor(primary,methods){
+  clearOwnerSecondFactor();ownerSecondFactor={primary,methods};
+  ownerSecondFactorTimer=setTimeout(()=>{ownerMode(false,true);$("owner-status").textContent="Sign-in attempt expired. Enter your password again.";},120000);
+  for(const field of [ownerForm.elements.username,ownerForm.elements.password]){field.closest("label").hidden=true;field.disabled=true;}
+  $("owner-heading").textContent="Verify your sign-in";
+  $("owner-entry-info").textContent="Password verified. Use your authenticator or registered passkey.";
+  $("owner-code-row").hidden=!methods.totp;ownerForm.elements.code.required=Boolean(methods.totp);
+  $("owner-submit").hidden=!methods.totp;$("owner-submit").textContent="Verify code";
+  $("owner-passkey-signin").hidden=!methods.passkey || !passkeySupported();
+  $("owner-mode").hidden=false;$("owner-mode").textContent="Back to sign in";
+  history.replaceState(null,"","/login#mfa");
+  if(methods.totp) ownerForm.elements.code.focus();
+  else if(methods.passkey && passkeySupported()) $("owner-passkey-signin").focus();
+  else $("owner-status").textContent="Use a browser that supports your registered passkey.";
+}
 function clearBrowserSession() {
+  clearMcpSettings();
   correctionUndo = null;
   for (const state of chats.values()) for (const thread of state.threads) delete thread.memoryProof;
   document.querySelectorAll(".memory-proof").forEach(node=>node.remove());
@@ -3685,6 +4060,7 @@ function clearBrowserSession() {
   window.laurenVoice?.stop();
   try {
     sessionStorage.removeItem("laurenPortal");
+    sessionStorage.removeItem(mcpOauthDraft);
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith("laurenHistoryV1:") || key.startsWith("laurenActiveV1:") || key.startsWith("laurenFirstReply:"))
         sessionStorage.removeItem(key);
@@ -3696,6 +4072,8 @@ function goToOwnerLogin() {
   location.replace("/login");
 }
 function ownerMode(register, replaceUrl = false) {
+  clearOwnerSecondFactor();ownerForm.elements.code.required=false;$("owner-submit").hidden=false;
+  for(const field of [ownerForm.elements.username,ownerForm.elements.password]){field.closest("label").hidden=false;field.disabled=false;}
   registeringOwner = Boolean(register && registrationOpen);
   $("owner-heading").textContent = registeringOwner ? "Register owner" : "Sign in";
   $("owner-submit").textContent = registeringOwner ? "Register owner" : "Sign in";
@@ -3710,8 +4088,8 @@ function ownerMode(register, replaceUrl = false) {
     field.required = registeringOwner;
     field.disabled = !registeringOwner;
   }
-  $("owner-code-row").hidden = registeringOwner || !ownerTotpAvailable;
-  $("owner-passkey-signin").hidden = registeringOwner || !ownerPasskeyAvailable || !passkeySupported();
+  $("owner-code-row").hidden=true;
+  $("owner-passkey-signin").hidden=true;
   ownerForm.elements.code.value = "";
   ownerForm.elements.password.minLength = registeringOwner ? 15 : 1;
   ownerForm.elements.password.autocomplete = registeringOwner ? "new-password" : "current-password";
@@ -3722,11 +4100,9 @@ function ownerMode(register, replaceUrl = false) {
 async function ownerEntry() {
   const info = await api("account/status");
   teamEnabled=Boolean(info.team);
-  onboardingOwnerMfa=Boolean(info.totp_enabled);
-  ownerTotpAvailable = Boolean(info.totp_available);
-  ownerPasskeyAvailable = Boolean(info.passkey_available);
+  onboardingOwnerMfa=Boolean(info.totp_enabled || info.passkey_enabled);
   if (info.authenticated) {
-    if (info.member || info.owner_totp_required) {
+    if (info.member) {
       showTeamEntry(info);
       return;
     }
@@ -3745,7 +4121,7 @@ async function ownerEntry() {
   $("owner-heading").focus();
 }
 $("owner-mode").onclick = () => {
-  ownerMode(!registeringOwner,true);
+  ownerMode(ownerSecondFactor ? false : !registeringOwner,true);
   $("owner-status").textContent = "";
   $("owner-heading").focus();
 };
@@ -3759,18 +4135,27 @@ action(ownerForm, async () => {
     fields.repeat.focus();
     return;
   }
-  const data = {username:fields.username.value,password:fields.password.value};
-  if (registeringOwner) data.setup_code = fields.setup_code.value;
-  else if (ownerTotpAvailable) data.code=fields.code.value;
+  const pending=ownerSecondFactor;
+  const data=pending?{...pending.primary,code:fields.code.value}:{username:fields.username.value,password:fields.password.value};
+  if(registeringOwner)data.setup_code=fields.setup_code.value;
   fields.password.value = fields.setup_code.value = fields.code.value = fields.repeat.value = "";
   $("owner-status").textContent = "";
   try {
     const result = await api("account/"+endpoint,data);
-    if (!result.authenticated) throw Error("Could not sign in.");
-    setupClaim="";
-    location.replace(isRegistration ? "/#account" : "/");
+    if(isRegistration){if(!result.registered)throw Error("Owner registration did not complete.");setupClaim="";location.replace("/login");return;}
+    if(!pending && result.mfa_required){showOwnerSecondFactor(data,result.methods);return;}
+    if(!result.authenticated)throw Error("Could not sign in.");
+    clearOwnerSecondFactor();setupClaim="";location.replace("/");
   } catch(error) { $("owner-status").textContent = error.message; }
 });
+function renderTotpQr(id,qr){
+  const c=$(id),ctx=c.getContext("2d");ctx.clearRect(0,0,c.width,c.height);c.hidden=true;
+  if(!Array.isArray(qr)||qr.length<21||qr.length>177||!qr.every(row=>typeof row==="string"&&row.length===qr.length&&/^[01]+$/.test(row)))return;
+  const unit=4,quiet=4;c.width=c.height=(qr.length+quiet*2)*unit;
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle="#000";
+  qr.forEach((row,y)=>{for(let x=0;x<row.length;x++)if(row[x]==="1")ctx.fillRect((x+quiet)*unit,(y+quiet)*unit,unit,unit);});
+  c.hidden=false;
+}
 const teamHeading=$("team-heading"), teamStatus=$("team-entry-status");
 const teamChange=$("team-change"), teamTotp=$("team-totp");
 let teamOwner=false, teamSeedActive=false, teamEnabled=false;
@@ -3814,7 +4199,7 @@ action(teamTotp,async()=>{
   try {
     if (!teamSeedActive) {
       const response=teamOwner?await api("account/totp/begin",{current}):await api("team/enroll",{op:"begin_mfa"});
-      $("team-seed").textContent=response.secret;
+      $("team-seed").textContent=response.secret; renderTotpQr("team-totp-qr",response.qr);
       $("team-enrollment").hidden=false;
       $("team-totp-submit").textContent="Verify and continue";
       fields.code.required=true;
@@ -3824,7 +4209,7 @@ action(teamTotp,async()=>{
       fields.code.value="";
       if(teamOwner) await api("account/totp/confirm",{current,code});
       else await api("team/enroll",{op:"confirm_mfa",code});
-      $("team-seed").textContent="";
+      $("team-seed").textContent=""; renderTotpQr("team-totp-qr",null);
       teamTotp.reset();
       history.replaceState(null,"",teamOwner?"/#account":"/");
       location.reload();
@@ -4041,7 +4426,7 @@ async function previewAccess(payload, opener) {
   $("team-access-details").replaceChildren();
   try {
     const item=await api("team/admin",{op:"preview",...payload});
-    if(epoch!==accessPreviewEpoch || panel!=="account") return;
+    if(epoch!==accessPreviewEpoch || panel!=="users-groups") return;
     const label={proposed:"Available after password and MFA setup",active:"Active member policy",disabled:"Blocked: account disabled",
       expired:"Blocked: temporary password expired",password_pending:"Blocked until temporary password is changed and enrollment is complete",
       mfa_pending:"Blocked until MFA is enrolled"}[item.state];
@@ -4066,7 +4451,7 @@ async function previewAccess(payload, opener) {
     ];
     $("team-access-details").replaceChildren(...choices);
   } catch (error) {
-    if(epoch===accessPreviewEpoch && panel==="account") $("team-access-summary").textContent=error.message;
+    if(epoch===accessPreviewEpoch && panel==="users-groups") $("team-access-summary").textContent=error.message;
   }
 }
 $("team-preview-group").onclick=event=>{
@@ -4075,32 +4460,64 @@ $("team-preview-group").onclick=event=>{
 };
 $("team-invite").elements.group.addEventListener("change",()=>closeAccessPreview());
 function applyAdminPassword(result) {
-  if(result.temporary_password && panel==="account") {
+  if(result.temporary_password && panel==="users-groups") {
     $("team-invite-password").textContent=result.username+": "+result.temporary_password;
     $("team-invitation").hidden=false;
   }
 }
+async function loadTeamSettings() {
+  $("team-admin").hidden = true;
+  $("team-gate").hidden = true;
+  try {
+    const info = await api("account/status");
+    if (panel !== "users-groups") return;
+    if (info.team && info.authenticated && !info.member && (info.totp_enabled || info.passkey_enabled)) await refreshTeamAdmin();
+    else $("team-gate").hidden = false;
+  } catch {
+    if (panel === "users-groups") $("team-gate").hidden = false;
+  }
+}
+function teamRow(values) {
+  const row = document.createElement("tr");
+  values.forEach((value,index)=>{
+    const cell=document.createElement(index===0?"th":"td");
+    if(index===0)cell.scope="row";
+    cell.textContent=value; row.append(cell);
+  });
+  return row;
+}
+$("team-add-group").onclick=()=>{
+  const form=$("team-group");
+  form.reset(); form.elements.namedItem("name").readOnly=false;
+  $("team-group-editor").open=true;
+  form.elements.namedItem("name").focus();
+};
 async function refreshTeamAdmin() {
   const generation=++adminGeneration;
   const result=await api("team/admin",{op:"list"});
-  if(generation!==adminGeneration || panel!=="account") return;
+  if(generation!==adminGeneration || panel!=="users-groups") return;
   $("team-admin").hidden=false;
   const gf=$("team-group").elements;
   adminOptions(gf.profile,botProfiles.map(p=>p.name));
   adminOptions($("team-invite").elements.group,result.groups.map(g=>g.name));
   $("team-groups").replaceChildren(...result.groups.map(g=>{
-    const row=document.createElement("li"), edit=document.createElement("button");
+    const row=teamRow([g.name,g.profile,[g.chat?"Chat":"",g.knowledge?"Knowledge":"",...(g.tools??[])].filter(Boolean).join(", ") || "None"]), edit=document.createElement("button");
     edit.type="button"; edit.textContent="Edit "+g.name;
     edit.onclick=()=>{
+      $("team-group-editor").open=true;
+      gf.namedItem("name").focus();
+      gf.namedItem("name").readOnly=true;
       gf.namedItem("name").value=g.name;gf.profile.value=g.profile;gf.chat.checked=g.chat;gf.knowledge.checked=g.knowledge;
       gf.sources.value=(g.sources ?? []).join("\n");
       for (const name of Object.keys(teamToolLabels)) gf[name].checked=g.tools?.includes(name) ?? false;
     };
-    row.append(document.createTextNode(g.name+" · "+g.profile+" "),edit); return row;
+    row.insertCell().append(edit); return row;
   }));
   $("team-users").replaceChildren(...result.members.map(m=>{
-    const row=document.createElement("li");row.className="team-user-row";
-    row.append(document.createTextNode(m.username+" · "+m.group+" · "+(m.enabled?"Enabled":"Disabled")+" · "+["Temporary password","MFA setup","Active"][m.phase]));
+    const tr=teamRow([m.username,m.group,(m.enabled?"Enabled":"Disabled")+" · "+["Temporary password","MFA setup","Active"][m.phase]]);
+    const row=document.createElement("details"), summary=document.createElement("summary");
+    summary.textContent="Edit"; summary.setAttribute("aria-label","Edit "+m.username);
+    row.append(summary); tr.insertCell().append(row);
     const select=document.createElement("select");select.setAttribute("aria-label","Group for "+m.username);
     adminOptions(select,result.groups.map(g=>g.name));select.value=m.group;
     row.append(select);
@@ -4133,7 +4550,7 @@ async function refreshTeamAdmin() {
       };
       row.append(button);
     }
-    return row;
+    return tr;
   }));
 }
 async function runTeamAdmin(payload) {
@@ -4142,7 +4559,7 @@ async function runTeamAdmin(payload) {
   $("team-admin-status").textContent="";
   try {
     const result=await api("team/admin",payload);
-    if(panel!=="account") return;
+    if(panel!=="users-groups") return;
     applyAdminPassword(result);
     await refreshTeamAdmin();
     $("team-admin-status").textContent="Saved.";
@@ -4159,6 +4576,41 @@ action($("team-invite"),async()=>{
   await runTeamAdmin({op:"invite",username:f.username.value,group:f.group.value});
 });
 const accountPasswordForm = $("account-password-form"), accountTotpForm = $("account-totp-form"), accountPasskeyForm = $("account-passkey-form");
+let passkeyRevoking = "";
+const securityForms = {password:accountPasswordForm,totp:accountTotpForm,passkey:accountPasskeyForm};
+function closeSecurityEditor(kind) {
+  const form = securityForms[kind];
+  form.reset(); form.hidden = true;
+  if(kind==="totp") {
+    accountTotpSetup=false;
+    $("account-totp-seed").textContent="";
+    renderTotpQr("account-totp-qr",null);
+    $("account-totp-setup").hidden=true;
+    renderAccountTotp();
+  }
+  if(kind==="passkey") passkeyAbort?.abort();
+}
+function openSecurityEditor(kind, revoke="") {
+  for (const id of Object.keys(securityForms)) closeSecurityEditor(id);
+  accountSecurityEpoch++;
+  if(kind==="passkey") {
+    passkeyRevoking=revoke;
+    $("account-passkey-action").hidden=revoke;
+    $("account-passkey-remove").hidden=!revoke;
+  }
+  $("account-"+kind+"-status").textContent="";
+  securityForms[kind].hidden=false;
+  securityForms[kind].elements.current.focus();
+}
+for (const kind of Object.keys(securityForms)) {
+  $("account-"+kind+"-open").onclick=()=>openSecurityEditor(kind);
+  document.querySelector('[data-close-security="'+kind+'"]').onclick=()=>{
+    accountSecurityEpoch++;
+    closeSecurityEditor(kind);
+    $("account-"+kind+"-open").focus();
+  };
+}
+
 let passkeyAbort = null;
 let accountTotpActive = false, accountTotpSetup = false, accountSecurityEpoch = 0;
 function clearAccountSecrets() {
@@ -4166,16 +4618,11 @@ function clearAccountSecrets() {
   closeAccessPreview();
   hideInvitePassword();
   accountSecurityEpoch++;
-  accountPasswordForm.reset();
-  accountTotpForm.reset();
-  accountPasskeyForm.reset();
-  passkeyAbort?.abort();
-  $("account-totp-seed").textContent = "";
-  $("account-totp-setup").hidden = true;
-  accountTotpSetup = false;
+  for(const kind of Object.keys(securityForms)) closeSecurityEditor(kind);
 }
 function renderAccountTotp() {
   $("account-totp-state").textContent = accountTotpActive ? "Authenticator is on." : "Authenticator is off.";
+  $("account-totp-open").textContent = accountTotpActive ? "Revoke" : "Set up";
   $("account-totp-action").textContent = accountTotpActive ? "Remove authenticator" : accountTotpSetup ? "Verify and enable" : "Set up authenticator";
   const asksCode = accountTotpActive || accountTotpSetup;
   $("account-totp-code").hidden = !asksCode;
@@ -4187,21 +4634,31 @@ async function refreshAccountSecurity() {
     const info = await api("account/status");
     if (epoch !== accountSecurityEpoch || panel !== "account") return;
     if (!info.authenticated) { goToOwnerLogin(); return; }
-    $("account-password-form").hidden = false;
-    if (info.team && info.totp_enabled) refreshTeamAdmin().catch(e=>{$("team-admin-status").textContent=e.message;});
+    $("account-password-card").hidden = false;
+    $("account-password-state").textContent = "Last password change: " + (info.password_changed_at ? new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"}).format(info.password_changed_at*1000) : "Not recorded");
     $("account-totp-host-note").hidden = Boolean(info.totp_available);
     $("account-passkey-host-note").hidden = Boolean(info.passkey_available);
-    $("account-totp-form").hidden = !info.totp_available;
+    $("account-totp-card").hidden = !info.totp_available;
     accountTotpActive = Boolean(info.totp_enabled);
-    onboardingOwnerMfa = accountTotpActive;
+    onboardingOwnerMfa = accountTotpActive || Boolean(info.passkey_enabled);
     renderOnboarding();
-    accountPasskeyForm.hidden = !info.passkey_available;
+    $("account-passkey-card").hidden = !info.passkey_available;
     $("account-passkey-code").hidden = !accountTotpActive;
     accountPasskeyForm.elements.code.required = accountTotpActive;
-    $("account-passkey-remove").hidden = !info.passkey_enabled;
+    const keys=info.passkeys ?? [];
+    $("account-passkeys-list").replaceChildren(...keys.map((id,i)=>{
+      const item=document.createElement("li"), label=document.createElement("span"), button=document.createElement("button");
+      label.textContent="Passkey "+(i+1)+" · "+id.slice(0,8);
+      button.type="button"; button.textContent="Revoke";
+      button.setAttribute("aria-label","Revoke passkey "+(i+1));
+      button.onclick=()=>openSecurityEditor("passkey",id);
+      item.append(label,button); return item;
+    }));
+    $("account-passkey-open").disabled = !passkeySupported() || keys.length >= 16;
+
     $("account-passkey-action").disabled = !passkeySupported();
-    $("account-passkey-action").textContent = info.passkey_enabled ? "Replace passkey" : "Add passkey";
-    $("account-passkey-state").textContent = info.passkey_enabled ? "Passkey is on." : "No passkey enrolled.";
+
+    $("account-passkey-state").textContent = keys.length ? keys.length + (keys.length === 1 ? " passkey on" : " passkeys on") : "No passkeys enrolled.";
     if (info.passkey_available && !passkeySupported()) $("account-passkey-status").textContent = "This browser does not provide passkeys.";
     $("change-password-code").hidden = !accountTotpActive;
     accountPasswordForm.elements.code.required = accountTotpActive;
@@ -4218,7 +4675,7 @@ action(accountPasswordForm, async () => {
   if (!matched) { status.textContent = "New passwords do not match."; return; }
   try {
     await api("account/password",attempt);
-    if (panel === "account") status.textContent = "Password changed. Other sessions were signed out.";
+    if (panel === "account") {closeSecurityEditor("password"); status.textContent = "Password changed. Other sessions were signed out."; await refreshAccountSecurity();}
   } catch(error) { if (panel === "account") status.textContent = error.message; }
 });
 action(accountTotpForm, async () => {
@@ -4232,11 +4689,11 @@ action(accountTotpForm, async () => {
     const result=await api("account/totp/"+operation,attempt);
     if (epoch !== accountSecurityEpoch || panel !== "account") return;
     if (operation === "begin") {
-      $("account-totp-seed").textContent=result.secret;
+      $("account-totp-seed").textContent=result.secret; renderTotpQr("account-totp-qr",result.qr);
       $("account-totp-setup").hidden=false;
       accountTotpSetup=true;
       renderAccountTotp();
-      status.textContent="Add the setup key, then enter the displayed code.";
+      status.textContent="Scan the QR code or enter the setup key, then enter the six-digit code from your authenticator.";
     } else {
       clearAccountSecrets();
       status.textContent=operation === "confirm" ? "Authenticator enabled. Other sessions were signed out." : "Authenticator removed. Other sessions were signed out.";
@@ -4260,25 +4717,29 @@ $("owner-passkey-signin").onclick = async event => {
   button.disabled=true;
   status.textContent="Choose your passkey when the browser asks.";
   try {
-    const options=await api("account/passkey/login/begin");
+    const pending=ownerSecondFactor;
+    if(!pending?.methods?.passkey)throw Error("Enter your username and password first.");
+    const options=await api("account/passkey/login/begin",pending.primary);
     const credential=await readPasskey(options.publicKey,false,AbortSignal.timeout(120000));
     const result=await api("account/passkey/login/finish",{attempt:options.attempt,credential});
     if (!result.authenticated) throw Error("Could not sign in with that passkey.");
+    clearOwnerSecondFactor();
     location.replace("/");
   } catch(error) {
-    status.textContent=error.name==="NotAllowedError" ? "Passkey cancelled or unavailable. You can try again or use your password." : error.message;
+    status.textContent=error.name==="NotAllowedError" ? "Passkey cancelled or unavailable. Try again or use your authenticator app if enabled." : error.message;
   } finally { button.disabled=false; }
 };
 action(accountPasskeyForm,async event=>{
-  const removing=event.submitter?.id==="account-passkey-remove";
+  const removing=passkeyRevoking;
   const fields=accountPasskeyForm.elements, status=$("account-passkey-status"), epoch=accountSecurityEpoch;
   if (removing && !confirm("Remove the enrolled passkey? You can still use your password.")) return;
   const attempt={current:fields.current.value,code:fields.code.value};
   accountPasskeyForm.reset();
   try {
     if (removing) {
-      await api("account/passkey/remove",attempt);
+      await api("account/passkey/remove",{...attempt,key_id:removing});
       if (epoch===accountSecurityEpoch && panel==="account") {
+        closeSecurityEditor("passkey");
         status.textContent="Passkey removed. Other sessions were signed out.";
         await refreshAccountSecurity();
       }
@@ -4292,10 +4753,11 @@ action(accountPasskeyForm,async event=>{
     const credential=await readPasskey(start.publicKey,true,signal);
     const activation=await api("account/passkey/register/finish",{attempt:start.attempt,enrollment:start.enrollment,credential},signal);
     if (epoch!==accountSecurityEpoch || panel!=="account") return;
-    status.textContent="Choose the same passkey once more to confirm passwordless sign-in.";
+    status.textContent="Choose the same passkey once more to verify it.";
     const assertion=await readPasskey(activation.publicKey,false,signal);
     await api("account/passkey/activate",{attempt:activation.attempt,enrollment:activation.enrollment,credential:assertion},signal);
     if (epoch===accountSecurityEpoch && panel==="account") {
+      closeSecurityEditor("passkey");
       status.textContent="Passkey enrolled. Other sessions were signed out.";
       await refreshAccountSecurity();
     }
@@ -4315,7 +4777,7 @@ async function signOut() {
   }
 }
 $("owner-logout").onclick = signOut;
-$("account-signout").onclick = signOut;
+
 for (const copy of document.querySelectorAll("[data-setting-help],#settings-content [data-view] .section-intro>p:not([id])")) {
   if (copy.closest('[data-view="chat"],[data-view="overview"],[data-view="tasks"]') || !copy.textContent.trim()) continue;
   const button = document.createElement("button");

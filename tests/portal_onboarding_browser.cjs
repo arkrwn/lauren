@@ -31,6 +31,13 @@ const fixture=http.createServer((req,res)=>{
   });
 });
 const step=()=>Math.floor(Date.now()/30_000);
+// Use the previous slot for enrollment so the next sign-in can use a fresh
+// code without waiting a whole slot. Do not enter that code across a rollover.
+async function previousStep() {
+  const untilRollover=30_000-(Date.now()%30_000);
+  if(untilRollover<6000) await new Promise(resolve=>setTimeout(resolve,untilRollover+120));
+  return step()-1;
+}
 function otp(seed,time) {
   let bits=0,acc=0;
   const bytes=[],alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -46,12 +53,23 @@ async function start() {
 }
 async function stop() { if(child?.exitCode===null) {child.kill();await once(child,"exit");} }
 const fresh=()=>randomBytes(22).toString("base64url");
+const loginResponse=r=>new URL(r.url()).pathname==="/api/account/login";
+const loginForm=page=>page.locator("#owner-form");
 async function signIn(page,username,password,code="") {
-  const form=page.locator("#owner-form");
+  const form=loginForm(page);
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password",{exact:true}).fill(password);
-  if(code) await form.locator("input[name=code]").fill(code);
-  const [reply]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/login"),form.getByRole("button",{name:"Sign in",exact:true}).click()]);
+  const [reply]=await Promise.all([page.waitForResponse(loginResponse),form.getByRole("button",{name:"Sign in",exact:true}).click()]);
+  if(!code || reply.status()!==200) return reply.status();
+  assert.equal((await reply.json()).mfa_required,true);
+  assert.equal(await reply.headerValue("set-cookie"),null);
+  return verifyCode(page,code);
+}
+async function verifyCode(page,code) {
+  const form=loginForm(page);
+  await page.getByRole("heading",{name:"Verify your sign-in"}).waitFor();
+  await form.locator("input[name=code]").fill(code);
+  const [reply]=await Promise.all([page.waitForResponse(loginResponse),form.getByRole("button",{name:"Verify code",exact:true}).click()]);
   return reply.status();
 }
 async function call(page,route,body={}) {
@@ -75,22 +93,33 @@ async function run() {
   await ownerForm.getByLabel("Username").fill("owner.fixture");
   await ownerForm.getByLabel("Password",{exact:true}).fill(ownerPassword);
   await ownerForm.getByLabel("Confirm password").fill(ownerPassword);
-  await ownerForm.getByRole("button",{name:"Register owner"}).click();
-  await owner.getByRole("heading",{name:"Protect your account"}).waitFor();
+  const [registered]=await Promise.all([
+    owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/register"),
+    ownerForm.getByRole("button",{name:"Register owner"}).click()
+  ]);
+  assert.equal(registered.status(),200);
+  assert.equal(await registered.headerValue("set-cookie"),null);
+  await owner.waitForURL("**/login");
   assert.equal((await call(owner,"profiles")).status,401);
+  assert.equal(await signIn(owner,"owner.fixture",ownerPassword),200);
+  await owner.locator("body[data-account-ready=true]").waitFor();
+  assert.equal((await call(owner,"profiles")).status,200);
   assert.equal((await call(owner,"team/admin",{op:"list"})).status,403);
-  await owner.locator("#team-totp").getByLabel("Owner password").fill(ownerPassword);
-  await owner.locator("#team-totp-submit").click();
-  const seedField=owner.locator("#team-seed");
+  await owner.goto(origin+"/#account");
+  const mfa=owner.locator("#account-totp-form");
+  await owner.locator("#account-totp-open").click();
+  await mfa.getByLabel("Current password").fill(ownerPassword);
+  await mfa.getByRole("button",{name:"Set up authenticator"}).click();
+  const seedField=owner.locator("#account-totp-seed");
   await seedField.waitFor();
   const ownerSeed=await seedField.textContent();
   assert.match(ownerSeed,/^[A-Z2-7]{32}$/);
-  await owner.locator("#team-totp").getByLabel("Authenticator code").fill(otp(ownerSeed,step()));
-  const [confirmed]=await Promise.all([
-    owner.waitForResponse(r=>new URL(r.url()).pathname==="/api/account/totp/confirm"),
-    owner.locator("#team-totp-submit").click()
-  ]);
-  assert.equal(confirmed.status(),200);
+  await owner.locator("#account-totp-qr").waitFor();
+  const claimedCounter=await previousStep();
+  await mfa.getByLabel("Current password").fill(ownerPassword);
+  await mfa.getByLabel("Authenticator code",{exact:true}).fill(otp(ownerSeed,claimedCounter));
+  await mfa.getByRole("button",{name:"Verify and enable"}).click();
+  await owner.getByText("Authenticator enabled.",{exact:false}).waitFor();
   await owner.locator("body[data-account-ready=true]").waitFor({timeout:7000}).catch(async e=>{
     throw Error(JSON.stringify({entry:await owner.locator("#owner-status").textContent(),team:await owner.locator("#team-entry-status").textContent(),errors}),{cause:e});
   });
@@ -124,7 +153,8 @@ async function run() {
   const checklistStatus=checklist.locator("#onboarding-reply-status");
   await checklistStatus.filter({hasText:"A reply completed in this tab with these settings."}).waitFor({state:"attached"});
   assert.equal(modelCalls,1,"reload and overview do not send model requests");
-  await owner.goto(origin+"/#account");
+  await owner.goto(origin+"/#users-groups");
+  await owner.locator("#team-add-group").click();
   const group=owner.locator("#team-group");
   await group.getByLabel("Group name").fill("chat");
   await group.getByLabel("Shared profile").selectOption("personal");
@@ -137,6 +167,7 @@ async function run() {
     group.getByRole("button",{name:"Save group"}).click(),
   ]);
   assert.equal(saved.status(),200);
+  if(!await owner.locator("#team-invite-editor").evaluate(el=>el.open)) await owner.locator("#team-invite-editor summary").click();
   const invite=owner.locator("#team-invite");
   await invite.locator('select[name="group"]').selectOption("chat");
   const preview=owner.locator("#team-access-preview");
@@ -152,7 +183,8 @@ async function run() {
   assert.match(temp,/^[A-Za-z0-9_-]{32}$/);
   await owner.locator("#team-invite-clear").click();
   assert.equal(await passwordBox.textContent(),"");
-  const row=owner.locator("#team-users li").filter({hasText:"invite.fixture"});
+  const row=owner.locator("#team-users tr").filter({hasText:"invite.fixture"});
+  await row.locator("summary").click();
   await row.getByRole("button",{name:"Preview access for invite.fixture"}).click();
   await preview.getByText("Blocked until temporary password is changed and enrollment is complete",{exact:false}).waitFor();
   await preview.getByText("Format JSON: Blocked by group",{exact:true}).waitFor();
@@ -184,6 +216,7 @@ async function run() {
   owner.once("dialog",dialog=>dialog.accept());
   await row.getByRole("button",{name:"Save tool restrictions"}).click();
   await owner.locator("#team-admin-status").getByText("Saved.",{exact:true}).waitFor();
+  if(!await row.locator("details").evaluate(el=>el.open)) await row.locator("summary").click();
   await row.getByRole("button",{name:"Preview access for invite.fixture"}).click();
   await preview.getByText("Text statistics: Blocked for this user",{exact:true}).waitFor();
   assert.equal((await call(member,"team/workspace",{op:"tool",tool:"text_stats",input:"test"})).status,403);

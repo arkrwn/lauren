@@ -104,9 +104,15 @@ the **existing** on-host Wazuh agent configuration. Grant only spool-read
 access. Use your enrolled agent's existing authenticated Wazuh connection
 on a private route, not a new public syslog listener. Use
 [the example rules](../examples/siem/wazuh-lauren-rules.xml) on the manager
-after checking the IDs do not collide, then validate with
-`wazuh-logtest` using a sanitized fixture. Tune alerts and retention for
-your deployment; test rotation and duplicate ingestion before rollout.
+after checking the IDs do not collide. Validate the manager configuration
+with `/var/ossec/bin/wazuh-analysisd -t`; Wazuh reserves `action` as a
+static field, so the rules match the raw JSON action key within the decoded
+Lauren event rather than using `<field name="action">`. On a private staging
+collector, generate a sanitized test event through Lauren and confirm it
+reaches the running manager's `alerts.json` with the expected rule ID.
+`wazuh-logtest` is useful for debugging but does not verify file ingestion or
+agent transport. Tune retention and test rotation and duplicate ingestion
+before rollout.
 See [Wazuh localfile configuration](https://documentation.wazuh.com/current/user-manual/reference/ossec-conf/localfile.html).
 
 ## Option B: Vector with mutual TLS

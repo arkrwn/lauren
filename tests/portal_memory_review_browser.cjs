@@ -1,5 +1,5 @@
 "use strict";
-// Disposable enrolled owner, native browser UI, no real provider or credentials.
+// Disposable owner account, native browser UI, no real provider or credentials.
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const os=require("node:os");
@@ -8,7 +8,7 @@ const http=require("node:http");
 const {spawn,spawnSync}=require("node:child_process");
 const {once}=require("node:events");
 const {createInterface}=require("node:readline");
-const {createHmac,randomBytes}=require("node:crypto");
+const {randomBytes}=require("node:crypto");
 const {chromium}=require("playwright");
 
 const bin=path.resolve(process.argv[2]);
@@ -24,17 +24,6 @@ const provider=http.createServer((req,res)=>{
   });
 });
 let child,browser;
-function otp(secret) {
-  const values=[], alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  let acc=0,bits=0;
-  for(const c of secret) {
-    const n=alphabet.indexOf(c);assert(n>=0);acc=(acc<<5)|n;bits+=5;
-    if(bits>=8){bits-=8;values.push((acc>>bits)&255);}
-  }
-  const msg=Buffer.alloc(8);msg.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
-  const mac=createHmac("sha1",Buffer.from(values)).update(msg).digest();
-  return String((mac.readUInt32BE(mac.at(-1)&15)&0x7fffffff)%1_000_000).padStart(6,"0");
-}
 async function run() {
   provider.listen(0,"127.0.0.1");await once(provider,"listening");
   assert.equal(spawnSync(bin,["bootstrap"],{env}).status,0);
@@ -56,11 +45,10 @@ async function run() {
   await login.getByLabel("Password",{exact:true}).fill(password);
   await login.getByLabel("Confirm password").fill(password);
   await login.getByRole("button",{name:"Register owner"}).click();
-  await page.locator("#team-totp").getByLabel("Owner password").fill(password);
-  await page.locator("#team-totp-submit").click();
-  const seed=page.locator("#team-seed");await seed.waitFor();
-  await page.locator("#team-totp").getByLabel("Authenticator code").fill(otp(await seed.textContent()));
-  await page.locator("#team-totp-submit").click();
+  await page.waitForURL("**/login");
+  await login.getByLabel("Username").fill("memory-fixture");
+  await login.getByLabel("Password",{exact:true}).fill(password);
+  await login.getByRole("button",{name:"Sign in",exact:true}).click();
   await page.locator("body[data-account-ready=true]").waitFor();
   if(await page.locator("#quick-setup").isVisible()) await page.keyboard.press("Escape");
   // Navigate to the owner studio and then use only browser controls.
@@ -111,7 +99,7 @@ async function run() {
   await workspace.getByText(/^Reference draft/).waitFor();
   assert.equal(requests.length,1,"correct, undo, evaluate, review and rollback use zero additional inference");
   assert.deepEqual(errors,[]);
-  console.log("PASS: enrolled owner sees recall provenance; correction undo, negative fixture gating and draft rollback work without inference.");
+  console.log("PASS: signed-in owner sees recall provenance; correction undo, negative fixture gating and draft rollback work without inference.");
 }
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
   await browser?.close();

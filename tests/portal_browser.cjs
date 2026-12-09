@@ -121,7 +121,7 @@ async function waitText(locator, value) {
 const settingsRoutes = {
   Model:"configurations", Persona:"configurations", Vault:"configurations", "Memory & knowledge":"configurations",
   Channels:"operations", Gateway:"operations", Webhook:"operations", Voice:"operations",
-  "Tools & handoff":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
+  "Tools & handoff":"operations", "MCP servers":"operations", Appearance:"appearance", "Data Control":"data", Account:"account"
 };
 const settingsModal = page => page.getByRole("dialog",{name:"Settings",exact:true});
 async function dismissSettings(page) {
@@ -237,8 +237,14 @@ async function main() {
   const modeButton = page.getByRole("button",{name:"Switch to dark mode",exact:true});
   const modeBox = await modeButton.boundingBox();
   const logoutBox = await page.locator("#owner-logout").boundingBox();
-  assert(modeBox.x < 48 && modeBox.y+modeBox.height < 66 && logoutBox.y === modeBox.y && logoutBox.x > modeBox.x,
-    "theme and sign-out actions share the top bar");
+  const utilityDock=page.locator(".dock-utilities");
+  const utilityBox=await utilityDock.boundingBox();
+  assert(utilityBox&&modeBox&&logoutBox);
+  assert(modeBox.x<48 && Math.abs(modeBox.x-logoutBox.x)<1 && modeBox.y+modeBox.height<=logoutBox.y,
+    "theme and sign-out stack vertically in the left utility dock");
+  assert(utilityBox.y>page.viewportSize().height*0.75 &&
+    await utilityDock.locator("#theme-toggle, #owner-logout").count()===2,
+    "the two actions live in the separate bottom utility dock");
   if (process.env.LAUREN_TEST_SCREENSHOTS)
     await page.screenshot({path:path.join(process.env.LAUREN_TEST_SCREENSHOTS,"overview-light.png"),animations:"disabled"});
   await modeButton.click();
@@ -296,7 +302,7 @@ async function main() {
   await modal.locator("#settings-page-title").filter({hasText:"Channels"}).waitFor();
   assert.equal(await operations.evaluate(el=>el===document.activeElement),true,"keyboard focus stays on the chosen category");
   const operationPages = page.getByRole("navigation",{name:"Operations pages"});
-  assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff"]);
+  assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff","MCP servers"]);
   await settingsPage(page,"Webhook");
   assert.equal(new URL(page.url()).hash,"#webhook");
   await page.reload();
@@ -314,8 +320,9 @@ async function main() {
   await profileTrigger.click();
   await page.getByRole("button",{name:"Account settings",exact:true}).click();
   await modal.locator("#settings-page-title").filter({hasText:"Account"}).waitFor();
-  await modal.getByRole("button",{name:"Sign out",exact:true}).waitFor();
+  assert.equal(await modal.getByRole("button",{name:"Sign out",exact:true}).count(),0);
   await dismissSettings(page);
+  await page.locator(".dock-utilities #owner-logout").waitFor();
   assert.equal(await profileTrigger.evaluate(el=>el === document.activeElement),true,"Account close restores focus to the profile picker");
   await settingsPage(page,"Model");
   if (process.env.LAUREN_TEST_SCREENSHOTS) {
@@ -501,7 +508,12 @@ async function main() {
   assert.equal(await promptInput.inputValue(),"browser test message");
   assert.equal(chatCalls,0,"invalid automatic unlock fails before contacting the provider");
   assert.equal(await page.locator('[data-view="chat"] input[type="password"]').count(),0);
-  await page.getByRole("button",{name:"Open Vault settings",exact:true}).click();
+  await page.getByRole("button",{name:"Model settings",exact:true}).click();
+  await modal.locator("#settings-page-title").filter({hasText:/^Model$/}).waitFor();
+  assert.equal(await page.locator('[data-view="chat"] input[type="password"]').count(),0);
+  // This fixture explicitly starts with a host-supplied unlock file, so
+  // exercise the separate owner-managed temporary Vault policy as well.
+  await settingsPage(page,"Vault");
   const unlock = page.locator("#chat-access-form");
   await unlock.getByLabel("Vault passphrase").fill("incorrect-fixture");
   await unlock.getByRole("button",{name:"Allow Chat access"}).click();
@@ -833,8 +845,12 @@ async function main() {
   const rootText = () => page.locator("html").evaluate(el=>[getComputedStyle(el).fontFamily,getComputedStyle(el).fontSize]);
   assert.match((await rootText())[0],/Georgia/);
   assert.equal((await rootText())[1],"22px");
-  const categoryBoxes = await page.locator(".settings-tabs button").evaluateAll(xs=>xs.map(x=>Math.round(x.getBoundingClientRect().width)));
-  assert(categoryBoxes.every(width=>width>30&&width<360),"Settings tabs fit at 360px");
+  const tabs=page.locator(".settings-tabs button:visible");
+  assert.equal(await tabs.count(),5,"standalone profile does not show the team administration tab");
+  const categoryBoxes=await tabs.evaluateAll(xs=>xs.map(x=>({
+    width:Math.round(x.getBoundingClientRect().width),fits:x.scrollWidth<=x.clientWidth
+  })));
+  assert(categoryBoxes.every(({width,fits})=>width>30&&width<360&&fits),"Visible Settings tabs fit at 360px");
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),"X-Large appearance overflows");
   await page.reload();
   await appearanceForm.getByRole("button",{name:"Save appearance"}).waitFor();
@@ -846,7 +862,7 @@ async function main() {
   }
   await appearanceForm.getByRole("button",{name:"Reset appearance"}).click();
   assert.equal((await rootText())[1],"15px");
-  for (const name of ["Overview","Chat","Tasks","Memory & knowledge","Model","Persona","Vault","Channels","Gateway","Webhook","Voice","Tools & handoff","Appearance"]) {
+  for (const name of ["Overview","Chat","Tasks","Memory & knowledge","Model","Persona","Vault","Channels","Gateway","Webhook","Voice","Tools & handoff","MCP servers","Appearance"]) {
     await mobileNav(name);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),name+" overflows at 360px");
     assert(await page.locator("#theme-toggle").isVisible());
@@ -969,9 +985,9 @@ async function main() {
   fs.writeFileSync(passwordFile,"temporarily-invalid-fixture-unlock");
   await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("Keep this draft on locked provider");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
-  await waitText(page.locator("#chat-status"),"Draft kept. Check model access in Settings → Vault.");
+  await waitText(page.locator("#chat-status"),"Draft kept. Check the provider connection in Settings → Model.");
   fs.writeFileSync(passwordFile,fakePassphrase);
-  assert(await page.getByRole("button",{name:"Open Vault settings",exact:true}).isVisible(),"the only recovery route is Vault settings");
+  assert(await page.getByRole("button",{name:"Model settings",exact:true}).isVisible(),"recovery is in Model settings, not a Chat passphrase");
   assert.equal(await page.locator("#chat-form").getByLabel("Message",{exact:true}).inputValue(),"Keep this draft on locked provider");
   assert.equal(chatCalls,beforeEdit+2,"a vault rejection must not contact the provider");
   assert.equal(await page.evaluate(() => [sessionStorage,localStorage].some(storage=>JSON.stringify(storage).includes("fixture-browser-passphrase"))),false);
