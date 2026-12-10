@@ -103,6 +103,8 @@ const pages = {
   overview:["Workspace","Overview","Model, Vault, and channel status."],
   chat:["Workspace","Chat","Open a conversation."],
   tasks:["Workspace","Tasks","Work in progress and scheduled runs."],
+  notes:["Workspace","Notes","Private Markdown notes."],
+  files:["Workspace","Files","Browse files made available to this profile."],
   memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
   model:["Settings","Model","Provider, model, and fallbacks."],
   persona:["Settings","Persona","Control the identity and behavior files for this profile."],
@@ -255,7 +257,10 @@ function showPanel(view) {
     preparedEpoch++;
     clearTimeout(taskTimer);
     taskEpoch++;
+    taskWorkspace?.clear();
   }
+  if (view !== "notes") ownerNotes?.clear();
+  if (view !== "files") ownerFiles?.clear();
   if (view !== "gateway") closeGatewayUnlock();
   if (view !== "vault") {
     $("secret").reset();
@@ -325,6 +330,8 @@ function showPanel(view) {
   } else clearAccountSecrets();
   if (view === "users-groups") void loadTeamSettings();
   if (view === "tasks" && selected) showTaskView(taskView);
+  if (view === "notes" && selected && ownerAccounts) ownerNotes?.open(selected);
+  if (view === "files" && selected && ownerAccounts) ownerFiles?.open(selected);
   if (view === "chat" && selected) {
     renderBotInspector();
     refreshInspectorWhatsApp();
@@ -2912,6 +2919,17 @@ function chatView(showActivity) {
 }
 $("conversation-tab").onclick = () => chatView(false);
 $("activity-tab").onclick = () => chatView(true);
+const taskWorkspace=window.laurenTaskWorkspace?.mount($("task-workspace"),{cancel:async({profile,id,run_ref,series})=>{
+  if(profile!==selected || panel!=="tasks" || taskView!=="runs" || !run_ref) throw Error("Task context changed.");
+  await api("chat/jobs/cancel",{name:profile,run_ref,...(series?{series:true}:{})});
+  if(profile===selected && panel==="tasks" && taskView==="runs") await refreshTasks();
+}});
+const notesRequest=body=>api("workspace/notes",body);
+const ownerNotes=window.laurenWorkspaceNotes?.mount($("owner-notes"),notesRequest);
+const memberNotes=window.laurenWorkspaceNotes?.mount($("member-notes"),notesRequest);
+const filesRequest=body=>api("workspace/files",body);
+const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest);
+const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest);
 async function refreshTasks() {
   clearTimeout(taskTimer);
   const epoch = ++taskEpoch, name = selected, list = $("job-list"), status = $("job-status");
@@ -2930,7 +2948,9 @@ async function refreshTasks() {
     list.replaceChildren();
     const rank = job => job.state === "running" ? 0 : job.state === "scheduled" ? 1 : 2;
     jobs.sort((a,b)=>rank(a)-rank(b) || (rank(a) === 1 ? a.run_at-b.run_at : b.id-a.id));
-    for (const job of jobs) {
+    list.hidden=Boolean(taskWorkspace);
+    taskWorkspace?.update({profile:name,jobs});
+    for (const job of taskWorkspace ? [] : jobs) {
       const state = job.state === "needs_review" ? "Needs review" : job.state;
       const reference = job.durable ? "Run " + job.run_ref.slice(0,10) : "#" + job.id;
       const phase = {pending:"Pending",claimed:"Dispatch claimed",completed:"Result saved",failed:"No result saved",stopped:"Stopped",interrupted:"Interrupted after claim",missed:"Missed before claim",configuration_changed:"Configuration changed",capacity:"Capacity reached",uncertain:"Outcome uncertain"}[job.checkpoint];
@@ -2987,10 +3007,10 @@ async function refreshTasks() {
         lastTaskLaunch = null;
       }
     }
-    if (!jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
+    if (!taskWorkspace && !jobs.length) appendRecord(list,"No jobs yet","Start a worker or consultation above.");
     if (jobs.some(j=>["scheduled","running"].includes(j.state))) taskTimer = setTimeout(refreshTasks,1100);
   } catch(error) {
-    if (isCurrent()) $("job-status").textContent = error.message;
+    if (isCurrent()) {if(error.status===401 || error.status===403) taskWorkspace?.clear(); $("job-status").textContent = error.message;}
   }
 }
 async function refreshPrepared() {
@@ -3090,7 +3110,7 @@ function showTaskView(tab, updateUrl = false) {
   $("task-drafts").hidden = !drafts;
   $("task-runs-tab").setAttribute("aria-pressed",String(!drafts));
   $("task-drafts-tab").setAttribute("aria-pressed",String(drafts));
-  if (drafts) { clearTimeout(taskTimer); taskEpoch++; refreshPrepared(); }
+  if (drafts) { clearTimeout(taskTimer); taskEpoch++; taskWorkspace?.clear(); refreshPrepared(); }
   else { preparedEpoch++; refreshTasks(); }
 }
 $("task-runs-tab").onclick = () => showTaskView("runs",true);
@@ -3532,6 +3552,13 @@ async function studioRead(title) {
     studioForm.elements.content.focus();
     $("studio-doc-status").replaceChildren(
       "Editing " + title + ". ",
+      studioButton("Copy into Notes", async () => {
+        if(!ownerAccounts || !confirm("Copy this saved Knowledge document to your private Notes?"))return;
+        try{
+          await api("workspace/notes",{op:"copy_knowledge",name,title,revision:result.revision});
+          if(name===selected && epoch===studioDocEpoch) navigate("notes");
+        }catch(error){if(name===selected && epoch===studioDocEpoch) $("studio-doc-status").textContent=error.message;}
+      }),
       studioButton("Delete document", () => {
         if (confirm("Delete this document and its indexed excerpts?")) {
           void studioSave({action:"delete",title,expected:result.revision});
@@ -4046,6 +4073,11 @@ function showOwnerSecondFactor(primary,methods){
 }
 function clearBrowserSession() {
   clearMcpSettings();
+  taskWorkspace?.clear();
+  ownerNotes?.clear();
+  memberNotes?.clear();
+  ownerFiles?.clear();
+  memberFiles?.clear();
   correctionUndo = null;
   for (const state of chats.values()) for (const thread of state.threads) delete thread.memoryProof;
   document.querySelectorAll(".memory-proof").forEach(node=>node.remove());
@@ -4111,6 +4143,8 @@ async function ownerEntry() {
     document.body.dataset.accountReady = "true";
     if (panel === "account") $("settings-title").focus({preventScroll:true});
     $("owner-logout").hidden = false;
+    document.querySelector('#sections [data-panel="notes"]').hidden=false;
+    document.querySelector('#sections [data-panel="files"]').hidden=false;
     return;
   }
   registrationOpen = Boolean(info.registration_open);
@@ -4177,6 +4211,12 @@ function showTeamEntry(info) {
     if(first) await teamChatOpen(first.id);
   });
   $("team-knowledge").hidden=phase!==2 || !member?.knowledge;
+  $("member-notes").hidden=phase!==2 || !member?.workspace?.includes("notes");
+  if(!$("member-notes").hidden) memberNotes?.open(member.profile);
+  else memberNotes?.clear();
+  $("member-files").hidden=phase!==2 || !member?.workspace?.includes("files");
+  if(!$("member-files").hidden) memberFiles?.open(member.profile);
+  else memberFiles?.clear();
   const granted=phase===2 ? (member?.tools ?? []).filter(t=>Object.hasOwn(teamToolLabels,t)) : [];
   $("team-tools").hidden=!granted.length;
   $("team-tools").elements.tool.replaceChildren(...granted.map(t=>new Option(teamToolLabels[t],t)));
@@ -4492,6 +4532,18 @@ $("team-add-group").onclick=()=>{
   $("team-group-editor").open=true;
   form.elements.namedItem("name").focus();
 };
+const workspaceLabels=Object.freeze({notes:"Notes",files:"Files"});
+function workspaceChecks(parent,current,legend) {
+  const section=document.createElement("fieldset"), heading=document.createElement("legend"), fields=new Map();
+  heading.textContent=legend;section.append(heading);
+  for(const [key,label] of Object.entries(workspaceLabels)){
+    const checkbox=document.createElement("input"), group=document.createElement("label");
+    checkbox.type="checkbox";checkbox.checked=current?.includes(key) ?? false;
+    fields.set(key,checkbox);group.append(checkbox,document.createTextNode(" "+label));section.append(group);
+  }
+  parent.append(section);
+  return ()=>[...fields].filter(([,checkbox])=>checkbox.checked).map(([name])=>name);
+}
 async function refreshTeamAdmin() {
   const generation=++adminGeneration;
   const result=await api("team/admin",{op:"list"});
@@ -4511,7 +4563,14 @@ async function refreshTeamAdmin() {
       gf.sources.value=(g.sources ?? []).join("\n");
       for (const name of Object.keys(teamToolLabels)) gf[name].checked=g.tools?.includes(name) ?? false;
     };
-    row.insertCell().append(edit); return row;
+    const cell=row.insertCell();
+    const options=document.createElement("details"), summary=document.createElement("summary");
+    summary.textContent="Workspace access"; options.append(summary);
+    const read=workspaceChecks(options,g.workspace,"Group can access");
+    const apply=document.createElement("button");apply.type="button";apply.textContent="Save workspace access";
+    apply.onclick=()=>{if(confirm("Change workspace access for "+g.name+"? This signs out its members."))
+      void runTeamAdmin({op:"save_workspace",group:g.name,allowed:read()});};
+    options.append(apply);cell.append(edit,options);return row;
   }));
   $("team-users").replaceChildren(...result.members.map(m=>{
     const tr=teamRow([m.username,m.group,(m.enabled?"Enabled":"Disabled")+" · "+["Temporary password","MFA setup","Active"][m.phase]]);
@@ -4529,6 +4588,7 @@ async function refreshTeamAdmin() {
       disallow[tool]=check;item.append(check,document.createTextNode(" Block "+label));restrictions.append(item);
     }
     row.append(restrictions);
+    const readBlockedWorkspace=workspaceChecks(row,m.denied_workspace,"Block workspace features for this user");
     const preview=document.createElement("button");
     preview.type="button";
     preview.textContent="Preview access";
@@ -4538,6 +4598,7 @@ async function refreshTeamAdmin() {
     const buttons=[
       ["Assign group",()=>({op:"assign",group:select.value})],
       ["Save tool restrictions",()=>({op:"restrict_tools",denied_tools:Object.keys(disallow).filter(t=>disallow[t].checked)})],
+      ["Save workspace restrictions",()=>({op:"restrict_workspace",denied:readBlockedWorkspace()})],
       ["Reset password",()=>({op:"reset"})],
       [m.enabled?"Disable user":"Enable user",()=>({op:"set_enabled",enabled:!m.enabled})],
       ...(m.phase===2?[[m.mfa_required?"Exempt from MFA":"Require MFA",()=>({op:"require_mfa",required:!m.mfa_required})]]:[]),

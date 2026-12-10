@@ -254,6 +254,7 @@ impl AccountStore {
         if version < 5 {
             team::migrate_permissions(&tx)?;
         }
+        team::ensure_workspace_permissions(&tx)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS owner_password_audit (
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -874,6 +875,12 @@ impl AccountStore {
             params![digest.as_ref(), kind, owner_session.as_ref().map(|d| d.as_ref())],
         )?;
         Ok(())
+    }
+
+    pub(super) fn workspace_protected_directory(&self) -> &std::path::Path {
+        self.path
+            .parent()
+            .expect("validated account path always has a parent")
     }
 
     /// Audit actor lookup only; this does not grant access to any route.
