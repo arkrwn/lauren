@@ -185,7 +185,7 @@ async function api(route, body = {}, signal) {
   }
   return data;
 }
-async function streamChat(body, update, signal, complete) {
+async function streamChat(body, update, signal, complete, activity) {
   const timeout = AbortSignal.timeout(72000);
   const response = await fetch("/api/chat/stream",{
     method:"POST",cache:"no-store",signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
@@ -210,6 +210,11 @@ async function streamChat(body, update, signal, complete) {
         buffered = buffered.slice(end+1);
         if (line.error) throw Error(line.error);
         if (line.done) { done=true; usage=line.usage; review=line.review; memorySources=line.memory_sources; break; }
+        if(line.activity?.id==="decision-check" &&
+          ["running","complete","failed"].includes(line.activity.state)) {
+          activity?.(line.activity.state);
+          continue;
+        }
         if (typeof line.delta !== "string") throw Error("Invalid chat stream.");
         text += line.delta;
         update(text);
@@ -2220,6 +2225,16 @@ function memoryProof(row, sources) {
   manage.onclick = () => navigate("memory", true, false, manage);
   detail.append(label,note,list,manage); row.append(detail);
 }
+function decisionActivity(parent,state) {
+  const text={running:"Running",complete:"Complete",failed:"Blocked or unavailable",interrupted:"Stopped"}[state];
+  if(!text) return;
+  const entry=document.createElement("div");
+  entry.className="chat-tool-activity";
+  entry.dataset.state=state;
+  entry.setAttribute("role","status");
+  entry.textContent="Decision check · "+text;
+  parent.append(entry);
+}
 function renderChat() {
   const session = botChat(selected), thread = currentThread(selected);
   const lines = $("chat-lines");
@@ -2237,11 +2252,17 @@ function renderChat() {
     if (!thread.pending) addEditAction(row,selected,thread,index);
     const answer = appendRecord(lines,"Lauren",reply,true,true);
     presentation?.reply(answer,reply,pair);
+    if(thread.completedActivity?.pair===pair) decisionActivity(answer,thread.completedActivity.state);
     if (thread.memoryProof?.pair === pair && thread.memoryProof.sources.length) {
       memoryProof(answer,thread.memoryProof.sources);
     }
   }
   if (thread.pendingPrompt) presentation?.attachToRow(appendRecord(lines,"You",thread.pendingPrompt),thread.pendingFiles);
+  if(thread.turnActivity || thread.activityFailure) {
+    const statusRow=document.createElement("li");
+    decisionActivity(statusRow,thread.turnActivity || thread.activityFailure);
+    lines.append(statusRow);
+  }
   if (thread.partial) {
     const row = appendRecord(lines,"Lauren",thread.partial);
     row.dataset.partial = "true";
@@ -2881,6 +2902,7 @@ $("chat-form").onsubmit = async event => {
   thread.abort = new AbortController();
   thread.pendingPrompt = prompt;
   thread.pendingFiles = attachments;
+  delete thread.activityFailure;
   saveHistory(name);
   thread.error = "";
   delete thread.reviewNote;
@@ -2909,8 +2931,13 @@ $("chat-form").onsubmit = async event => {
       if (body.review_format && typeof review?.note === "string" && review.note.length <= 240) {
         thread.reviewNote = "Format check: " + review.note;
       }
+    }, state=>{
+      if(browserSessionClosing || (state!=="running" && thread.turnActivity!=="running")) return;
+      thread.turnActivity=state;
+      if(name===selected && currentThread(name)===thread) renderChat();
     });
     const pair = [prompt,reply];
+    if(thread.turnActivity==="complete") thread.completedActivity={pair,state:thread.turnActivity};
     thread.memoryProof = {pair,sources:recalled};
     presentation?.success(thread,pair,attachments);
     thread.turns = [...thread.turns,pair].slice(-40);
@@ -2923,6 +2950,7 @@ $("chat-form").onsubmit = async event => {
       await saveServerChat(name,thread);
     }
   } catch(error) {
+    if(thread.turnActivity) thread.activityFailure=thread.turnActivity==="running" ? "interrupted" : thread.turnActivity;
     const missing = error.message === "Save the selected route credential in Vault.";
     const locked = ["Enable model access in Settings → Vault.","Cannot unlock the vault.","The vault is locked.","Automatic vault unlock is unavailable on this server."].includes(error.message);
     thread.accessIssue = missing ? "missing" : locked ? "locked" : "";
@@ -2940,6 +2968,7 @@ $("chat-form").onsubmit = async event => {
     delete thread.pendingPrompt;
     delete thread.pendingFiles;
     delete thread.partial;
+    delete thread.turnActivity;
     saveHistory(name);
     if (name === selected && currentThread(name) === thread) {
       renderChat();

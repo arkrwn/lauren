@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
                 self.end_headers()
-                self.wfile.write(b'{"decision":"deny"}')
+                self.wfile.write(json.dumps({"decision":"allow" if payload.get("text") == "Approved decision fixture" else "deny", "metadata":"fixture-private-decision-metadata"}).encode())
                 return
             if payload.get("model") == "dashboard-rate-limit":
                 self.send_error(429)
@@ -323,6 +323,29 @@ with tempfile.TemporaryDirectory() as tmp:
             call("chat",profile_payload(prompt="This must be blocked"),want=400)
             assert [r[0] for r in requests[start_count:]] == ["/decide"]
             assert requests[-1][1] == "Bearer fixture-policy-key"
+            data = json.dumps(profile_payload(prompt="Streamed policy decision fixture")).encode()
+            stream_headers = {"Origin": origin, "Authorization": "Bearer " + key,
+                              "Content-Type": "application/json"}
+            start_count = len(requests)
+            stream_request = Request(origin + "/api/chat/stream", data=data, headers=stream_headers)
+            with urlopen(stream_request, timeout=10, context=context) as response:
+                events = [json.loads(line) for line in response]
+            assert [r[0] for r in requests[start_count:]] == ["/decide"]
+            assert [event["activity"] for event in events if "activity" in event] == [
+                {"id":"decision-check","state":"running"}, {"id":"decision-check","state":"failed"},
+            ], "The real configured decision check should emit its lifecycle, not a fabricated user/model claim"
+            assert "error" in events[-1] and not any("delta" in event for event in events)
+            serialized = json.dumps(events)
+            assert all(sensitive not in serialized for sensitive in ("/decide", "fixture-policy-key", "Streamed policy decision fixture"))
+            data = json.dumps(profile_payload(prompt="Approved decision fixture")).encode()
+            stream_request = Request(origin + "/api/chat/stream", data=data, headers=stream_headers)
+            with urlopen(stream_request, timeout=10, context=context) as response:
+                events = [json.loads(line) for line in response]
+            assert [event["activity"] for event in events[:2]] == [
+                {"id":"decision-check","state":"running"}, {"id":"decision-check","state":"complete"},
+            ]
+            assert "Fixture dashboard reply" in "".join(event.get("delta","") for event in events)
+            assert events[-1]["done"] is True and "fixture-private-decision-metadata" not in json.dumps(events)
             call("system-one",profile_payload(settings=None))
             vals.update(telegram=True, telegram_key="LAUREN_DASHBOARD_BOT", telegram_users="123")
             call("save", profile_payload(settings=vals))

@@ -141,6 +141,19 @@ impl Turn {
     }
 }
 
+pub(super) enum StreamEvent<'a> {
+    Delta(&'a str),
+    Decision(DecisionState),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum DecisionState {
+    Running,
+    Complete,
+    Failed,
+}
+
 pub(super) struct RunReply {
     text: String,
     pub usage: Option<lauren::stream::Usage>,
@@ -302,7 +315,7 @@ fn provider_vault(
 }
 
 pub async fn answer(path: PathBuf, turn: Turn) -> Result<String> {
-    run(path, turn, None::<fn(&str) -> Result<()>>)
+    run(path, turn, None::<fn(StreamEvent<'_>) -> Result<()>>)
         .await
         .map(|reply| reply.text)
 }
@@ -310,7 +323,7 @@ pub async fn answer(path: PathBuf, turn: Turn) -> Result<String> {
 pub async fn run(
     path: PathBuf,
     mut turn: Turn,
-    emit: Option<impl FnMut(&str) -> Result<()>>,
+    mut emit: Option<impl for<'a> FnMut(StreamEvent<'a>) -> Result<()>>,
 ) -> Result<RunReply> {
     ensure!(store::name_valid(&turn.name), "Choose a saved profile.");
     ensure!(
@@ -441,12 +454,22 @@ pub async fn run(
             "This profile requires a decision check that does not support attachments. No file was sent."
         );
         let key = Zeroizing::new(resolve(&hook.token_env)?);
-        let decision = decision_with_key(&http, hook, &turn.prompt, &key)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("The configured decision service could not check this turn.")
-            })?;
-        if let Some(reason) = decision.rejection() {
+        if let Some(observe) = &mut emit {
+            observe(StreamEvent::Decision(DecisionState::Running))?;
+        }
+        let decision = decision_with_key(&http, hook, &turn.prompt, &key).await;
+        let rejection = match decision {
+            Ok(decision) => decision.rejection(),
+            Err(_) => Some("The configured decision service could not check this turn."),
+        };
+        if let Some(observe) = &mut emit {
+            observe(StreamEvent::Decision(if rejection.is_some() {
+                DecisionState::Failed
+            } else {
+                DecisionState::Complete
+            }))?;
+        }
+        if let Some(reason) = rejection {
             anyhow::bail!("{reason}");
         }
     }
@@ -465,7 +488,8 @@ pub async fn run(
         prompt: with_files.as_deref().unwrap_or(upstream_prompt),
     };
     let reply = tokio::time::timeout(Duration::from_secs(50), async {
-        if let Some(delta) = emit {
+        if let Some(mut emit) = emit {
+            let delta = |text: &str| emit(StreamEvent::Delta(text));
             let usage = if has_files {
                 model.stream_with_portal_attachment(image, delta, resolve).await?
             } else {
