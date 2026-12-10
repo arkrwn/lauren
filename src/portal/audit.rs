@@ -461,6 +461,8 @@ pub(super) fn classify(path: &str) -> Option<&'static str> {
         "/api/skills/learning" => "skills.learning",
         "/api/knowledge" => "knowledge.configure",
         "/api/chat/sync" => "chat.sync",
+        "/api/workspace/terminal/open" => "terminal.open",
+        "/api/workspace/terminal/close" => "terminal.close",
         _ => return None,
     })
 }
@@ -575,7 +577,7 @@ impl Event {
             "auth.login"
             | "auth.passkey.login_begin"
             | "auth.passkey.login_finish"
-            | "auth.logout" => (),
+            | "auth.logout" | "terminal.close" => (),
             _ => self.required = true,
         }
     }

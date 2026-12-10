@@ -458,6 +458,28 @@ impl AccountStore {
         Ok(Some(token))
     }
 
+    pub(super) fn terminal_step_up(
+        &self, session: &str, password: &str, proof: MfaProof<'_>,
+    ) -> Result<bool> {
+        let mut conn = self.connect()?;
+        let Some(owner) = lookup_owner_session(&conn, session, password)? else {
+            return Ok(false);
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let Some(failures) = owner.confirm(&tx, now)? else {
+            tx.commit()?;
+            return Ok(false);
+        };
+        let valid = active_totp(&tx)?.is_some()
+            && verify_active_totp(&tx, &owner.username, Some(proof), failures, now)?;
+        if valid {
+            tx.execute("UPDATE owner SET failed_attempts=0 WHERE id=1", [])?;
+        }
+        tx.commit()?;
+        Ok(valid)
+    }
+
     pub(super) fn password_changed_at(&self) -> Result<Option<i64>> {
         Ok(self
             .connect()?

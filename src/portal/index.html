@@ -11,6 +11,7 @@
 <script defer src="/member-tasks.js"></script>
 <script defer src="/workspace-notes.js"></script>
 <script defer src="/workspace-files.js"></script>
+<script defer src="/owner-terminal.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/voice-ui.js"></script>
 <script defer src="/chat-archive.js"></script>
@@ -388,7 +389,10 @@
         </aside>
       </div>
     </section>
-    <section data-view="files" hidden aria-label="Workspace files"><div id="owner-files"></div></section>
+    <section data-view="files" hidden aria-label="Workspace files">
+      <div id="owner-files"></div>
+      <section id="owner-terminal" aria-label="Private terminal" hidden></section>
+    </section>
     <section data-view="notes" hidden aria-label="Private notes"><div id="owner-notes"></div></section>
     <section data-view="tasks" hidden aria-label="Profile tasks">
       <nav class="channel-tabs task-tabs" aria-label="Task views">
