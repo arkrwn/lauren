@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             (&*rows[0].contact_suffix, rows[0].state, rows[0].at),
-            ("1111", "waiting", now + 300)
+            ("1111", "waiting", now)
         );
         let json = serde_json::to_string(&rows)?;
         for forbidden in [
@@ -179,7 +179,7 @@ mod tests {
         ] {
             assert!(!json.contains(forbidden));
         }
-        let turn = q.claim(now + 300)?.unwrap();
+        let turn = q.claim(now)?.unwrap();
         assert_eq!(turn.chat, alice);
         assert!(q.record_send(&turn, "send-id", now + 301)?);
         let later = |t| sessions(dir.path(), "personal", &cfg, t);

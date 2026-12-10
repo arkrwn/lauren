@@ -127,13 +127,12 @@ address book.
    enable replies, then start the gateway.
 2. Refresh until **Transport ready**. From the allowed contact, send a unique
    test text. Check that **Allowed message observed** or a session in the bot
-   inspector appears, then wait for the first-message takeover window (up to
-   five minutes). Confirm exactly one reply on the sending phone and a
-   corresponding platform acceptance in Gateway. A denied sender must not
-   produce a model request.
-3. Repeat with a different message. Reply manually from the linked handset
-   during the takeover window: there must be no bot reply and no model call.
-   Restart the gateway and confirm neither event produces a duplicate.
+   inspector appears. Confirm exactly one reply without a fixed first-message
+   delay, and a corresponding platform acceptance in Gateway. A denied sender
+   must not produce a model request.
+3. Stop the gateway, send another allowed message, and answer it manually from
+   the linked handset. Restart the gateway. The synced manual reply must
+   cancel the pending bot turn before any model call or duplicate reply.
 4. Exercise one reconnect and check a brand-new message. Do not count
    **Configured** or a platform acknowledgment as a substitute for the phone
    check. Record each tested platform and device separately.
