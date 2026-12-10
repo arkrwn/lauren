@@ -10,9 +10,9 @@ import sys
 import tomllib
 
 PATH = ".release/evidence.json"
-SCHEMA = "lauren.release-evidence.v3"
+SCHEMA = "lauren.release-evidence.v4"
 REQUIRED_CHECKS = frozenset({
-    "agent37_browser",
+    "linux_browser",
     "simulated_integrations",
     "operations_runbook",
     "rollback",

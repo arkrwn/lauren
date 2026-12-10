@@ -1,13 +1,13 @@
 {
-  "schema": "lauren.release-evidence.v3",
-  "version": "0.0.5",
-  "candidate_tag": "v0.0.5-rc.1",
+  "schema": "lauren.release-evidence.v4",
+  "version": "0.0.6",
+  "candidate_tag": "v0.0.6-rc.1",
   "payload_commit": "<full tested commit SHA>",
   "linux_archive_sha256": "<full Linux package SHA-256>",
   "checks": {
-    "agent37_browser": {
+    "linux_browser": {
       "status": "pending",
-      "evidence": "TODO exact clean browser test run references",
+      "evidence": "TODO authorized isolated Linux runner and exact clean browser test run references",
       "checked_at": "2026-01-01T00:00:00Z"
     },
     "operations_runbook": {
