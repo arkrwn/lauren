@@ -71,7 +71,18 @@ fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
     let reply = match action {
         Action::List { offset } => data(StatusCode::OK, json!({"notes":store.list(offset)?})),
         Action::Get { id } => match store.get(&id)? {
-            Some(note) => data(StatusCode::OK, json!(note)),
+            Some(note) => {
+                let backlinks = store.backlinks(&note)?;
+                data(
+                    StatusCode::OK,
+                    json!({
+                        "id": note.id,
+                        "revision": note.revision,
+                        "content": note.content,
+                        "backlinks": backlinks,
+                    }),
+                )
+            }
             None => error(StatusCode::NOT_FOUND, "Note not found."),
         },
         Action::Create { title, markdown } => data(

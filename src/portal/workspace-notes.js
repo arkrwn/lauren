@@ -12,14 +12,14 @@
     const provenance=el("p");
     const noteTitle=el("label","Title "), noteBody=el("label","Markdown "), filterLabel=el("label","Find notes ");
     const filter=el("input"), save=el("button","Save note");
-    let scope="", generation=0, current=null, notes=[], editing=false, busy=false, previewing=false;
+    let scope="", generation=0, current=null, notes=[], backlinks=[], editing=false, busy=false, previewing=false;
     const button=(label,action)=>{
       const b=el("button",label); b.type="button"; b.onclick=action; return b;
     };
     const create=button("New note",()=>edit(null));
     const show=button("Preview",togglePreview);
     const remove=button("Delete note",()=>void mutate("delete"));
-    const close=button("Close editor",()=>{editor.hidden=true;title.value=body.value="";current=null;editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();});
+    const close=button("Close editor",()=>{editor.hidden=true;title.value=body.value="";current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();});
     status.setAttribute("role","status");
     list.className="record-list"; list.setAttribute("aria-label","Notes");
     frame.className="private-notes-layout";
@@ -40,7 +40,7 @@
       if(!list.children.length)list.append(el("li",search?"No matches.":"No notes yet."));
     }
     function clear() {
-      generation++; scope=""; current=null; notes=[]; editing=false; busy=false; previewing=false;
+      generation++; scope=""; current=null; notes=[]; backlinks=[]; editing=false; busy=false; previewing=false;
       title.value=body.value=filter.value=status.textContent=provenance.textContent="";
       list.replaceChildren(); preview.replaceChildren(); links.replaceChildren();
       editor.hidden=true;create.disabled=true;save.disabled=false;remove.disabled=false;
@@ -48,6 +48,7 @@
     function edit(note) {
       if(!scope || busy)return;
       current=note ? {id:note.id,revision:note.revision} : null;
+      backlinks=note?.backlinks ?? [];
       title.value=note?.content?.title ?? "";
       body.value=note?.content?.markdown ?? "";
       provenance.textContent=note?.content?.knowledge_source ? "Copied from "+note.content.knowledge_source : "";
@@ -67,6 +68,10 @@
       for(const label of targets) {
         const matches=notes.filter(n=>n.title===label);
         if(matches.length===1)links.append(button("Open "+label,()=>void read(matches[0].id)));
+      }
+      if(backlinks.length){
+        links.append(el("h4","Linked from"));
+        for(const note of backlinks)links.append(button(note.title,()=>void read(note.id)));
       }
     }
     function togglePreview(){previewing=!previewing;renderPreview();}

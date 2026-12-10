@@ -29,6 +29,7 @@ pub(super) struct Notes {
     db: Connection,
     seal: aead::LessSafeKey,
     scope: [u8; 32],
+    link_key: Zeroizing<[u8; 32]>,
 }
 
 /// Optional provenance must be a verified, already authorized Knowledge ID,
@@ -233,6 +234,7 @@ impl Notes {
         let verifier = derive(&*root, b"lauren/notes/v1/key-verifier", &[]);
         let fields = [actor_id.as_bytes(), profile.as_bytes()];
         let scope = derive(&*root, b"lauren/notes/v1/index", &fields);
+        let link_key = Zeroizing::new(derive(&*root, b"lauren/notes/v1/link-key", &fields));
         let bytes = Zeroizing::new(derive(&*root, b"lauren/notes/v1/seal", &fields));
         let seal = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &*bytes)
             .map_err(|_| anyhow::anyhow!("Notes encryption unavailable."))?;
@@ -246,11 +248,23 @@ impl Notes {
              PRAGMA synchronous=FULL;
              PRAGMA secure_delete=ON;
              PRAGMA temp_store=MEMORY;
+             PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS private_notes(
                scope BLOB NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
                touched INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(scope,id)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS private_notes_recent ON private_notes(scope,touched DESC,id);
+             CREATE TABLE IF NOT EXISTS private_note_titles(
+               scope BLOB NOT NULL, id TEXT NOT NULL, tag BLOB NOT NULL, PRIMARY KEY(scope,id),
+               FOREIGN KEY(scope,id) REFERENCES private_notes(scope,id) ON DELETE CASCADE
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS private_note_title_tag ON private_note_titles(scope,tag,id);
+             CREATE TABLE IF NOT EXISTS private_note_links(
+               scope BLOB NOT NULL, source TEXT NOT NULL, tag BLOB NOT NULL,
+               PRIMARY KEY(scope,source,tag),
+               FOREIGN KEY(scope,source) REFERENCES private_notes(scope,id) ON DELETE CASCADE
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS private_note_target ON private_note_links(scope,tag,source);
              CREATE TABLE IF NOT EXISTS private_notes_auth(
                version INTEGER PRIMARY KEY CHECK(version=1), marker BLOB NOT NULL
              );",
@@ -272,6 +286,7 @@ impl Notes {
             db,
             seal: aead::LessSafeKey::new(seal),
             scope,
+            link_key,
         })
     }
 
@@ -321,19 +336,76 @@ impl Notes {
         Ok(content)
     }
 
+    fn title_tag(&self, title: &str) -> [u8; 32] {
+        derive(&*self.link_key, b"lauren/notes/v1/title", &[title.as_bytes()])
+    }
+
+    fn set_links(&self, tx: &rusqlite::Transaction<'_>, id: &str, content: &Content) -> Result<()> {
+        tx.execute(
+            "INSERT INTO private_note_titles(scope,id,tag) VALUES (?1,?2,?3)
+             ON CONFLICT(scope,id) DO UPDATE SET tag=excluded.tag",
+            params![self.scope, id, self.title_tag(&content.title)],
+        )?;
+        tx.execute(
+            "DELETE FROM private_note_links WHERE scope=?1 AND source=?2",
+            params![self.scope, id],
+        )?;
+        let links = content.markdown.split("[[").skip(1).filter_map(|part| {
+            let (title, _) = part.split_once("]]")?;
+            (!title.is_empty()
+                && title.len() <= TITLE_MAX
+                && !title.chars().any(|c| matches!(c, '[' | ']' | '\n' | '\r')))
+            .then_some(title)
+        });
+        for title in links.take(50).collect::<std::collections::BTreeSet<_>>() {
+            tx.execute(
+                "INSERT INTO private_note_links(scope,source,tag) VALUES (?1,?2,?3)",
+                params![self.scope, id, self.title_tag(title)],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn backlinks(&self, note: &Note) -> Result<Vec<Summary>> {
+        let tag = self.title_tag(&note.content.title);
+        let mut query = self.db.prepare(
+            "SELECT n.id,n.rev,n.sealed
+             FROM private_note_links l
+             JOIN private_notes n ON n.scope=l.scope AND n.id=l.source
+             WHERE l.scope=?1 AND l.tag=?2 AND l.source<>?3
+               AND (SELECT count(*) FROM private_note_titles WHERE scope=?1 AND tag=?2)=1
+               AND EXISTS(SELECT 1 FROM private_note_titles WHERE scope=?1 AND tag=?2 AND id=?3)
+             ORDER BY n.touched DESC,n.id LIMIT 50",
+        )?;
+        let rows = query.query_map(params![self.scope, tag, note.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get(2)?))
+        })?;
+        rows.map(|row| {
+            let (id, revision, sealed) = row?;
+            let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
+            let mut content = self.decrypt(&id, revision, sealed)?;
+            let title = std::mem::take(&mut content.title);
+            Ok(Summary { id, revision, title })
+        })
+        .collect()
+    }
+
     pub(super) fn create(&self, content: Content) -> Result<Note> {
         let mut random_id = [0; 16];
         random(&mut random_id)?;
         let id: String = random_id.iter().map(|b| format!("{b:02x}")).collect();
         let revision = 1;
         let sealed = self.encrypt(&id, revision, &content)?;
-        let added = self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        let added = tx.execute(
             "INSERT INTO private_notes(scope,id,rev,touched,sealed)
              SELECT ?1,?2,1,unixepoch(),?3 WHERE
              (SELECT count(*) FROM private_notes WHERE scope=?1) < ?4",
             params![self.scope, id, sealed, NOTE_LIMIT],
         )?;
         ensure!(added == 1, "This profile has reached its notes limit.");
+        self.set_links(&tx, &id, &content)?;
+        tx.commit()?;
         Ok(Note {
             id,
             revision,
@@ -395,7 +467,8 @@ impl Notes {
         );
         let revision = expected + 1;
         let sealed = self.encrypt(id, revision, &content)?;
-        let changed = self.db.execute(
+        let tx = self.db.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE private_notes SET rev=?1,touched=unixepoch(),sealed=?2
              WHERE scope=?3 AND id=?4 AND rev=?5",
             params![revision as i64, sealed, self.scope, id, expected as i64],
@@ -403,6 +476,8 @@ impl Notes {
         if changed != 1 {
             return Err(Conflict.into());
         }
+        self.set_links(&tx, id, &content)?;
+        tx.commit()?;
         Ok(Note {
             id: id.into(),
             revision,
@@ -442,6 +517,34 @@ mod tests {
             markdown: "secret plaintext body 24e81a".into(),
             knowledge_source: Some("secret corpus link 5d8".into()),
         }
+    }
+
+    #[test]
+    fn backlinks_are_scoped_unambiguous_and_revision_safe() -> Result<()> {
+        let temp = temp();
+        let notes = Notes::open(temp.path(), "alice", "same-profile")?;
+        let other = Notes::open(temp.path(), "bob", "same-profile")?;
+        let target = notes.create(content("private linkage target 473"))?;
+        let mut source = content("private linkage source 105");
+        source.markdown = "references [[private linkage target 473]]".into();
+        let origin = notes.create(source)?;
+        let mut unrelated = content("other account");
+        unrelated.markdown = "references [[private linkage target 473]]".into();
+        other.create(unrelated)?;
+        assert_eq!(notes.backlinks(&target)?.len(), 1);
+        assert_eq!(notes.backlinks(&target)?[0].id, origin.id);
+        assert!(other.backlinks(&target)?.is_empty());
+
+        let duplicate = notes.create(content("private linkage target 473"))?;
+        assert!(notes.backlinks(&target)?.is_empty());
+        notes.delete(&duplicate.id, duplicate.revision)?;
+        assert_eq!(notes.backlinks(&target)?.len(), 1);
+        notes.update(&origin.id, origin.revision, content("no links now"))?;
+        assert!(notes.backlinks(&target)?.is_empty());
+        let raw = fs::read(temp.path().join(DB))?;
+        let needle = b"private linkage target";
+        assert!(!raw.windows(needle.len()).any(|w| w == needle));
+        Ok(())
     }
 
     #[test]
