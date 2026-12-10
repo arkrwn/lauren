@@ -718,3 +718,27 @@ have an enrolled factor to manage membership and group permissions.
   to an existing enrolled owner. Don't restore the owner DB as a profile import.
 
 See [Passkeys](PASSKEYS.md) for protocol and acceptance details.
+
+### Files and Terminal on a Linux host
+
+Open **Files** from the owner dock. The server reads only the dedicated
+`LAUREN_FILES_ROOT/<profile>` directory, not a system home or Lauren's
+configuration, accounts, or Vault. If Files reports that it is not enabled,
+provision a directory outside those protected locations on a Linux host
+with `openat2` support. Set the service environment:
+
+```ini
+Environment=LAUREN_FILES_ROOT=/var/lib/lauren-workspace
+```
+
+Create one mode-`0700` directory per profile (for example
+`/var/lib/lauren-workspace/personal`), owned by the unprivileged Lauren service
+user. Do not link, mount, or copy credentials into that folder. Restart Lauren
+and select **Retry** in Files. View-only support is limited to text previews;
+team members require the explicit Files permission.
+
+**Terminal** has its own dock entry for the owner. The host must explicitly set
+`LAUREN_PRIVATE_TERMINAL_ENABLED=1` for a private loopback Linux installation.
+Open it over the local portal or an authorized SSH forward and unlock it
+with the owner password and a fresh authenticator code. Public reverse proxies
+and team member sessions cannot unlock this host console.

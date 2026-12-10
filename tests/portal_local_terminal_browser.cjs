@@ -59,6 +59,7 @@ async function run() {
   await page.goto(claim.trim());
   const term = (action, body, forwarded) => request(page, "workspace/terminal/" + action, body, forwarded);
   assert.equal((await term("status")).status, 401);
+  assert.equal(await page.getByRole("button", {name: "Terminal", exact: true}).count(), 0);
   const form = page.locator("#owner-form");
   await form.getByLabel("Username").fill("terminal.owner");
   await form.getByLabel("Password", { exact: true }).fill(password);
@@ -75,7 +76,12 @@ async function run() {
   assert.equal(enrolled.status, 200);
   const enrollmentCode = totp(enrolled.body.secret, -1);
   assert.equal((await request(page, "account/totp/confirm", { current: password, code: enrollmentCode })).status, 200);
-  await page.locator("#sections").getByRole("button", { name: "Files", exact: true }).click();
+  const dock = page.locator("#sections");
+  await dock.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByText("File Explorer is not enabled by the server operator.", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"Retry", exact:true}).waitFor();
+  assert.equal(await page.locator("#owner-terminal").isVisible(), false);
+  await dock.getByRole("button", { name: "Terminal", exact: true }).click();
   const region = page.locator("#owner-terminal");
   await region.getByRole("heading", { name: "Private terminal" }).waitFor();
   await region.getByLabel("Owner password").fill(password);

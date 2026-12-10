@@ -2,7 +2,7 @@
 
 Start development on a `dev/…` branch based on GitHub `main`. Keep a
 small commit series and verify the exact source before pushing. Follow the
-[production release process](RELEASE-PROCESS.md) for nightly, release CI,
+[release process](RELEASE-PROCESS.md) for preview builds, manual verification,
 evidence requirements, and the owner-reviewed PR to `main`. No version
 tag, artifact publication or deployment is implied by a merge.
 
