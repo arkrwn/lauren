@@ -24,6 +24,10 @@ mod telegram_connect;
 mod tls;
 mod usage;
 mod webhook;
+mod workspace_access;
+mod workspace_files;
+mod workspace_notes;
+mod workspace_portal;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
@@ -648,6 +652,21 @@ impl App {
                     "application/javascript; charset=utf-8",
                     include_str!("mcp-callback.js"),
                 ),
+                "/workspace-files.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("workspace-files.js"),
+                ),
+                "/workspace-notes.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("workspace-notes.js"),
+                ),
+                "/task-workspace.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("task_workspace.js"),
+                ),
                 "/app.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -706,6 +725,8 @@ impl App {
                 | "/api/team/admin"
                 | "/api/team/enroll"
                 | "/api/team/workspace"
+                | "/api/workspace/notes"
+                | "/api/workspace/files"
         );
         let passkey_route = route.starts_with("/api/account/passkey/");
         let passkey_attempt = passkey_route
@@ -754,6 +775,8 @@ impl App {
                     chat_sync::REQUEST_LIMIT
                 } else if matches!(route.as_str(), "/api/chat" | "/api/chat/stream") {
                     chat::CHAT_REQUEST_LIMIT
+                } else if route == "/api/workspace/notes" {
+                    420_000
                 } else if route == "/api/knowledge" {
                     550_000
                 } else if passkey_route {
@@ -860,6 +883,14 @@ impl App {
         }
         if account_route {
             return match &self.accounts {
+                Some(accounts) if route == "/api/workspace/files" => {
+                    workspace_portal::files(Arc::clone(accounts), self.path.clone(), session, body)
+                        .await
+                }
+                Some(accounts) if route == "/api/workspace/notes" => {
+                    workspace_portal::notes(Arc::clone(accounts), self.path.clone(), session, body)
+                        .await
+                }
                 Some(accounts) if route.starts_with("/api/team/") && accounts.team => {
                     team_portal::handle(
                         Arc::clone(accounts),

@@ -1,6 +1,6 @@
 //! Group permissions and staged login for invited accounts; owner sessions never share this table.
 use super::*;
-use crate::portal::team_tools::Tool;
+use crate::portal::{team_tools::Tool, workspace_access::Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,6 +18,7 @@ pub(in crate::portal) struct MemberAccess {
     pub profile: String,
     pub mfa_required: bool,
     pub tools: Vec<Tool>,
+    pub workspace: Vec<Permission>,
     #[serde(skip)]
     pub sources: Vec<String>,
 }
@@ -86,6 +87,20 @@ pub(super) fn migrate_permissions(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ensure_workspace_permissions(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workspace_group_access (
+             group_name TEXT PRIMARY KEY REFERENCES account_groups(name) ON DELETE CASCADE,
+             profile TEXT NOT NULL, allow_mask INTEGER NOT NULL CHECK(allow_mask BETWEEN 0 AND 7)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS workspace_member_denial (
+             username TEXT PRIMARY KEY REFERENCES members(username) ON DELETE CASCADE,
+             deny_mask INTEGER NOT NULL CHECK(deny_mask BETWEEN 0 AND 7)
+         ) STRICT;",
+    )?;
+    Ok(())
+}
+
 fn valid_sources(sources: &[String]) -> bool {
     sources.len() <= 12
         && sources.iter().enumerate().all(|(i, source)| {
@@ -117,6 +132,14 @@ pub(in crate::portal) enum AdminAction {
     RestrictTools {
         username: String,
         denied_tools: Vec<Tool>,
+    },
+    SaveWorkspace {
+        group: String,
+        allowed: Vec<Permission>,
+    },
+    RestrictWorkspace {
+        username: String,
+        denied: Vec<Permission>,
     },
     Invite {
         username: String,
@@ -178,9 +201,12 @@ fn issue(tx: &Transaction<'_>, username: &str, phase: i64, now: i64) -> Result<S
 
 fn live(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<MemberAccess>> {
     conn.query_row(
-        "SELECT members.username,members.phase,g.allow_chat,g.allow_knowledge,g.profile,members.mfa_required,g.tool_mask & ~members.denied_tools,g.knowledge_sources
+        "SELECT members.username,members.phase,g.allow_chat,g.allow_knowledge,g.profile,members.mfa_required,g.tool_mask & ~members.denied_tools,g.knowledge_sources,
+              coalesce(w.allow_mask,0) & ~coalesce(d.deny_mask,0)
          FROM member_sessions s JOIN members ON members.username=s.username
          JOIN account_groups g ON g.name=members.group_name
+         LEFT JOIN workspace_group_access w ON w.group_name=g.name AND w.profile=g.profile
+         LEFT JOIN workspace_member_denial d ON d.username=members.username
          WHERE s.digest=?1 AND s.expires>?2 AND members.enabled=1 AND s.phase=members.phase
           AND (members.phase<>0 OR members.temporary_expires>?2)",
         params![hash,now],
@@ -192,6 +218,7 @@ fn live(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<MemberAccess>
                 username:r.get(0)?, phase:r.get(1)?, chat:r.get(2)?,
                 knowledge:r.get(3)?, profile:r.get(4)?, mfa_required:r.get(5)?,
                 tools:Tool::from_mask(r.get(6)?),
+                workspace:Permission::from_mask(r.get(8)?),
                 sources,
             })
         },
@@ -362,16 +389,19 @@ impl AccountStore {
         let reject = || Some(json!({"error":"Check the username, group, and account state."}));
         let result = match action {
             AdminAction::List => {
-                let mut statement=tx.prepare("SELECT name,profile,allow_chat,allow_knowledge,tool_mask,knowledge_sources FROM account_groups ORDER BY name")?;
+                let mut statement=tx.prepare("SELECT g.name,g.profile,g.allow_chat,g.allow_knowledge,g.tool_mask,g.knowledge_sources,coalesce(w.allow_mask,0)
+                    FROM account_groups g LEFT JOIN workspace_group_access w ON w.group_name=g.name AND w.profile=g.profile ORDER BY g.name")?;
                 let groups=statement.query_map([],|r|{
                     let sources: String=r.get(5)?;
                     let sources=serde_json::from_str::<Vec<String>>(&sources).ok().filter(|paths|valid_sources(paths)).unwrap_or_default();
                     Ok(json!({"name":r.get::<_,String>(0)?,"profile":r.get::<_,String>(1)?,"chat":r.get::<_,bool>(2)?,
-                        "knowledge":r.get::<_,bool>(3)?,"tools":Tool::from_mask(r.get(4)?),"sources":sources}))
+                        "knowledge":r.get::<_,bool>(3)?,"tools":Tool::from_mask(r.get(4)?),"sources":sources,
+                        "workspace":Permission::from_mask(r.get(6)?)}))
                 })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                let mut statement=tx.prepare("SELECT username,group_name,enabled,phase,mfa_required,denied_tools FROM members ORDER BY username")?;
-                let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?,"denied_tools":Tool::from_mask(r.get(5)?)})))?
+                let mut statement=tx.prepare("SELECT m.username,m.group_name,m.enabled,m.phase,m.mfa_required,m.denied_tools,coalesce(d.deny_mask,0)
+                    FROM members m LEFT JOIN workspace_member_denial d ON d.username=m.username ORDER BY m.username")?;
+                let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?,"denied_tools":Tool::from_mask(r.get(5)?),"denied_workspace":Permission::from_mask(r.get(6)?)})))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"groups":groups,"members":members})
             }
@@ -454,6 +484,10 @@ impl AccountStore {
                     ON CONFLICT(name) DO UPDATE SET profile=excluded.profile, allow_chat=excluded.allow_chat,
                     allow_knowledge=excluded.allow_knowledge, tool_mask=excluded.tool_mask, knowledge_sources=excluded.knowledge_sources",
                     params![name,profile,chat,knowledge,mask,serde_json::to_string(&sources)?])?;
+                tx.execute(
+                    "DELETE FROM workspace_group_access WHERE group_name=?1 AND profile<>?2",
+                    params![name, profile],
+                )?;
                 // New permissions always require the next request to re-resolve the group;
                 // revoke open sessions, including in-progress invitations when editing a group.
                 tx.execute("DELETE FROM member_sessions WHERE username IN (SELECT username FROM members WHERE group_name=?1)",[&name])?;
@@ -470,6 +504,37 @@ impl AccountStore {
                 };
                 if tx.execute(
                     "UPDATE members SET denied_tools=?2 WHERE username=?1",
+                    params![username, mask],
+                )? != 1
+                {
+                    return Ok(reject());
+                }
+                tx.execute("DELETE FROM member_sessions WHERE username=?1", [&username])?;
+                json!({"ok":true})
+            }
+            AdminAction::SaveWorkspace { group, allowed } => {
+                let (Some(group), Some(mask)) =
+                    (normalized_username(&group), Permission::mask(&allowed))
+                else {
+                    return Ok(reject());
+                };
+                if tx.execute("INSERT INTO workspace_group_access(group_name,profile,allow_mask)
+                    SELECT name,profile,?2 FROM account_groups WHERE name=?1
+                    ON CONFLICT(group_name) DO UPDATE SET profile=excluded.profile,allow_mask=excluded.allow_mask",
+                    params![group,mask])?!=1 { return Ok(reject()); }
+                tx.execute("DELETE FROM member_sessions WHERE username IN (SELECT username FROM members WHERE group_name=?1)",[&group])?;
+                json!({"ok":true})
+            }
+            AdminAction::RestrictWorkspace { username, denied } => {
+                let (Some(username), Some(mask)) =
+                    (normalized_username(&username), Permission::mask(&denied))
+                else {
+                    return Ok(reject());
+                };
+                if tx.execute(
+                    "INSERT INTO workspace_member_denial(username,deny_mask)
+                    SELECT username,?2 FROM members WHERE username=?1
+                    ON CONFLICT(username) DO UPDATE SET deny_mask=excluded.deny_mask",
                     params![username, mask],
                 )? != 1
                 {
@@ -691,5 +756,61 @@ impl AccountStore {
         let value = work(scope)?;
         tx.commit()?;
         Ok(Some(value))
+    }
+}
+
+impl AccountStore {
+    /// Serialize local workspace operations with logout, revocation and group changes.
+    /// The work must be bounded and must not do network I/O or take an account lock.
+    pub(in crate::portal) fn with_workspace<T>(
+        &self,
+        token: &str,
+        profile: &str,
+        permission: Permission,
+        owner_only: bool,
+        work: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(hash) = session_hash(token) else {
+            return Ok(None);
+        };
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = epoch()?;
+        let owner = session_live(&tx, hash.as_ref(), now)?;
+        let actor = if owner {
+            "owner".to_owned()
+        } else {
+            if owner_only {
+                return Ok(None);
+            }
+            let Some(member) = live(&tx, hash.as_ref(), now)? else {
+                return Ok(None);
+            };
+            if member.phase != 2
+                || member.profile != profile
+                || !member.workspace.contains(&permission)
+            {
+                return Ok(None);
+            }
+            format!("member/{}", member.username)
+        };
+        let scope: Vec<u8> = tx.query_row(
+            "SELECT owner_handle FROM owner_passkey WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        ensure!(scope.len() == 16, "Workspace principal unavailable.");
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        digest.update(b"lauren/workspace-account/v1/");
+        digest.update(&scope);
+        digest.update(actor.as_bytes());
+        let mut stable = String::with_capacity(64);
+        use std::fmt::Write as _;
+        for byte in digest.finish().as_ref() {
+            write!(stable, "{byte:02x}")?;
+        }
+        let result = work(&stable)?;
+        tx.commit()?;
+        Ok(Some(result))
     }
 }

@@ -1,0 +1,294 @@
+use super::{
+    PortalAccounts, Reply, data, error, settings_store, workspace_access::Permission,
+    workspace_notes,
+};
+use anyhow::{Context, Result};
+use hyper::StatusCode;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+struct Request {
+    name: String,
+    #[serde(flatten)]
+    action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Action {
+    List {
+        #[serde(default)]
+        offset: u32,
+    },
+    Get {
+        id: String,
+    },
+    Create {
+        title: String,
+        markdown: String,
+    },
+    CopyKnowledge {
+        title: String,
+        revision: String,
+    },
+    Update {
+        id: String,
+        revision: u64,
+        title: String,
+        markdown: String,
+    },
+    Delete {
+        id: String,
+        revision: u64,
+    },
+}
+
+fn directory(path: &Path) -> Result<PathBuf> {
+    let path = path
+        .parent()
+        .context("Notes directory unavailable.")?
+        .join("private-notes");
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(path)
+}
+
+fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
+    // Source provenance cannot be asserted by a browser. A later Knowledge
+    // import will call the existing permission-checked Knowledge reader.
+    let store = workspace_notes::Notes::open(&directory(path)?, scope, name)?;
+    let reply = match action {
+        Action::List { offset } => data(StatusCode::OK, json!({"notes":store.list(offset)?})),
+        Action::Get { id } => match store.get(&id)? {
+            Some(note) => data(StatusCode::OK, json!(note)),
+            None => error(StatusCode::NOT_FOUND, "Note not found."),
+        },
+        Action::Create { title, markdown } => data(
+            StatusCode::OK,
+            json!(store.create(workspace_notes::Content {
+                title,
+                markdown,
+                knowledge_source: None
+            })?),
+        ),
+        Action::CopyKnowledge { title, revision } => {
+            let request = serde_json::from_value(
+                json!({"name":name,"document":{"action":"read","title":title}}),
+            )?;
+            let mut source = super::knowledge::dispatch(path, request)?;
+            if source["revision"].as_str() != Some(revision.as_str()) {
+                return Ok(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge document changed. Reopen it before copying.",
+                ));
+            }
+            let Some(markdown) = source["text"].take().as_str().map(str::to_owned) else {
+                return Ok(error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge document not found.",
+                ));
+            };
+            if markdown.len() > 65_536 {
+                return Ok(error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The source exceeds the Notes size limit.",
+                ));
+            }
+            let origin = format!("/portal/{title}");
+            data(
+                StatusCode::OK,
+                json!(store.create(workspace_notes::Content {
+                    title,
+                    markdown,
+                    knowledge_source: Some(origin)
+                })?),
+            )
+        }
+        Action::Update {
+            id,
+            revision,
+            title,
+            markdown,
+        } => {
+            let original = store
+                .get(&id)?
+                .and_then(|note| note.content.knowledge_source.clone());
+            data(
+                StatusCode::OK,
+                json!(store.update(
+                    &id,
+                    revision,
+                    workspace_notes::Content {
+                        title,
+                        markdown,
+                        knowledge_source: original
+                    }
+                )?),
+            )
+        }
+        Action::Delete { id, revision } => {
+            store.delete(&id, revision)?;
+            data(StatusCode::OK, json!({"ok":true}))
+        }
+    };
+    Ok(reply)
+}
+
+pub(super) async fn notes(
+    accounts: Arc<PortalAccounts>,
+    path: PathBuf,
+    session: Option<Zeroizing<String>>,
+    body: Value,
+) -> Reply {
+    let Some(session) = session else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to Lauren.");
+    };
+    let Ok(Request { name, action }) = serde_json::from_value(body) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid Notes request.");
+    };
+    if !lauren::config::profile_name_valid(&name) {
+        return error(StatusCode::BAD_REQUEST, "Choose a valid profile.");
+    }
+    match tokio::task::spawn_blocking(move || {
+        accounts.store.with_workspace(
+            &session,
+            &name,
+            Permission::Notes,
+            matches!(&action, Action::CopyKnowledge { .. }),
+            |scope| {
+                let (_, cfg) = settings_store::snapshot(&path)?;
+                if !cfg.profiles.contains_key(&name) {
+                    return Ok(error(StatusCode::NOT_FOUND, "Profile not found."));
+                }
+                run(&path, scope, &name, action)
+            },
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(reply))) => reply,
+        Ok(Ok(None)) => error(
+            StatusCode::FORBIDDEN,
+            "Notes are not allowed for this account or profile.",
+        ),
+        Ok(Err(e)) if e.is::<workspace_notes::Conflict>() => {
+            error(StatusCode::CONFLICT, "Note changed. Reload before saving.")
+        }
+        _ => error(StatusCode::SERVICE_UNAVAILABLE, "Notes unavailable."),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilesRequest {
+    name: String,
+    op: FilesAction,
+    #[serde(default)]
+    path: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FilesAction {
+    List,
+    Preview,
+}
+
+pub(super) async fn files(
+    accounts: Arc<PortalAccounts>,
+    path: PathBuf,
+    session: Option<Zeroizing<String>>,
+    body: Value,
+) -> Reply {
+    let Some(session) = session else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to Lauren.");
+    };
+    let Ok(FilesRequest {
+        name,
+        op,
+        path: relative,
+    }) = serde_json::from_value(body)
+    else {
+        return error(StatusCode::BAD_REQUEST, "Invalid Files request.");
+    };
+    if !lauren::config::profile_name_valid(&name) {
+        return error(StatusCode::BAD_REQUEST, "Choose a valid profile.");
+    }
+    match tokio::task::spawn_blocking(move || {
+        accounts
+            .store
+            .with_workspace(&session, &name, Permission::Files, false, |_| {
+                let Some(root) = std::env::var_os("LAUREN_FILES_ROOT").map(PathBuf::from) else {
+                    return Ok(error(
+                        StatusCode::NOT_FOUND,
+                        "File Explorer is not enabled by the server operator.",
+                    ));
+                };
+                let (_, cfg) = settings_store::snapshot(&path)?;
+                if !cfg.profiles.contains_key(&name) {
+                    return Ok(error(StatusCode::NOT_FOUND, "Profile not found."));
+                }
+                let config = path.parent().context("Workspace unavailable.")?;
+                let vault = cfg.vault_path(&path);
+                let exe = std::env::current_exe()?;
+                let mut protected = vec![config, accounts.store.workspace_protected_directory()];
+                if let Some(dir) = vault.as_deref().and_then(Path::parent) {
+                    protected.push(dir);
+                }
+                if let Some(dir) = exe.parent() {
+                    protected.push(dir);
+                }
+                if let Some(dir) = std::env::var_os("HOME")
+                    .filter(|x| !x.is_empty())
+                    .map(PathBuf::from)
+                    .as_deref()
+                {
+                    // Do not add HOME as a path supplied by the browser. It is only
+                    // an extra exclusion around the process's private host data.
+                    let mut guarded = protected.clone();
+                    guarded.push(dir);
+                    return file_reply(&root.join(&name), &guarded, op, &relative);
+                }
+                file_reply(&root.join(&name), &protected, op, &relative)
+            })
+    })
+    .await
+    {
+        Ok(Ok(Some(reply))) => reply,
+        Ok(Ok(None)) => error(
+            StatusCode::FORBIDDEN,
+            "Files are not allowed for this account or profile.",
+        ),
+        _ => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Workspace files unavailable.",
+        ),
+    }
+}
+
+fn file_reply(root: &Path, protected: &[&Path], op: FilesAction, path: &str) -> Result<Reply> {
+    let explorer = super::workspace_files::WorkspaceFiles::open(root, protected)?;
+    Ok(match op {
+        FilesAction::List => match explorer.list(path) {
+            Ok(result) => data(StatusCode::OK, json!(result)),
+            Err(_) => error(StatusCode::NOT_FOUND, "Directory unavailable."),
+        },
+        FilesAction::Preview => match explorer.preview(path) {
+            Ok(result) => data(StatusCode::OK, json!(result)),
+            Err(_) => error(
+                StatusCode::NOT_FOUND,
+                "File is unavailable or cannot be previewed.",
+            ),
+        },
+    })
+}

@@ -7,6 +7,9 @@
 <link rel="stylesheet" href="/style.css">
 <script defer src="/chat-markdown.js"></script>
 <script defer src="/chat-workspace.js"></script>
+<script defer src="/task-workspace.js"></script>
+<script defer src="/workspace-notes.js"></script>
+<script defer src="/workspace-files.js"></script>
 <script defer src="/app.js"></script>
 <script defer src="/voice-ui.js"></script>
 <script defer src="/chat-archive.js"></script>
@@ -37,7 +40,9 @@
     <div class="brand-mark" aria-hidden="true">L</div>
     <h1 tabindex="-1" id="team-heading">Lauren setup</h1>
     <p id="team-entry-note" class="note"></p>
-    <form id="team-change" hidden>
+    <section id="member-files" aria-label="Files" hidden></section>
+    <section id="member-notes" aria-label="Private notes" hidden></section>
+  <form id="team-change" hidden>
       <label>New password <input name="password" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
       <label>Confirm new password <input name="repeat" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
       <button class="primary" type="submit">Set password</button>
@@ -142,6 +147,8 @@
         <button type="button" data-panel="overview" aria-label="Overview" title="Overview"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 21.2 12 12 21.2 2.8 12zM12 8.6l3.4 3.4-3.4 3.4L8.6 12z"/></svg></button>
         <button type="button" data-panel="chat" aria-label="Chat" title="Chat"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-3L5 21v-4.7A7.5 7.5 0 1 1 20 11.5ZM8 12h2l1.5-3 2 5 1-2H17"/></svg></button>
         <button type="button" data-panel="tasks" aria-label="Tasks" title="Tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h7m4 0 2 2 3-4M4 13h7m4 0 2 2 3-4M4 19h7m4 0h5"/></svg></button>
+        <button type="button" class="icon-button" data-panel="notes" aria-label="Notes" title="Notes" hidden><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4"/></svg></button>
+        <button type="button" class="icon-button" data-panel="files" aria-label="Files" title="Files" hidden><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg></button>
         <button type="button" data-panel="settings" aria-haspopup="dialog" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h5m4 0h9M3 12h12m4 0h2M3 17.5h7m4 0h7M8 4.5h4v4H8zm7 5.5h4v4h-4zm-5 5.5h4v4h-4z"/></svg></button>
       </div>
     </nav>
@@ -379,6 +386,8 @@
         </aside>
       </div>
     </section>
+    <section data-view="files" hidden aria-label="Workspace files"><div id="owner-files"></div></section>
+    <section data-view="notes" hidden aria-label="Private notes"><div id="owner-notes"></div></section>
     <section data-view="tasks" hidden aria-label="Profile tasks">
       <nav class="channel-tabs task-tabs" aria-label="Task views">
         <button type="button" id="task-runs-tab" aria-controls="task-runs" aria-pressed="true">Runs</button>
@@ -425,6 +434,7 @@
       <div class="section-bar"><h2>Recent tasks</h2><button type="button" id="activity-refresh">Refresh tasks</button></div>
       <p role="status" id="job-status"></p>
       <p class="note">Durable runs have a stable reference across devices and restarts. Opening Tasks never dispatches a run.</p>
+      <div id="task-workspace"></div>
       <ul id="job-list" class="record-list"></ul>
       </div>
       <div id="task-drafts" hidden aria-label="Prepared drafts">

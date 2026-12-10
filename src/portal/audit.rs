@@ -486,6 +486,8 @@ impl Event {
                     Some("list") => "rbac.list",
                     Some("preview") => "rbac.preview",
                     Some("save_group") => "rbac.group.save",
+                    Some("save_workspace") => "rbac.workspace.save",
+                    Some("restrict_workspace") => "rbac.workspace.restrict",
                     Some("invite") => "rbac.member.invite",
                     Some("assign") => "rbac.member.assign",
                     Some("restrict_tools") => "rbac.member.tools.restrict",
@@ -500,9 +502,13 @@ impl Event {
                     .get("username")
                     .and_then(Value::as_str)
                     .and_then(|s| sink.principal(s));
-                if self.action == "rbac.group.save" {
+                if matches!(self.action, "rbac.group.save" | "rbac.workspace.save") {
                     self.target = body
-                        .get("name")
+                        .get(if self.action == "rbac.workspace.save" {
+                            "group"
+                        } else {
+                            "name"
+                        })
                         .and_then(Value::as_str)
                         .and_then(|s| sink.group(s));
                 }
