@@ -125,10 +125,10 @@ impl Queue {
         } else if let Some(text) = text.filter(|v| !v.trim().is_empty() && v.len() <= 16384) {
             tx.execute(
                 "UPDATE chat SET
-                    due=CASE WHEN active>? THEN ? ELSE coalesce(due,?) END,
+                    due=CASE WHEN active>? THEN ? ELSE min(coalesce(due,?),?) END,
                     prompt=CASE WHEN prompt IS NULL OR length(cast(prompt AS blob))+length(cast(? AS blob))+1>16384 THEN ? ELSE prompt||char(10)||? END
                  WHERE phone=? AND last_owner<?",
-                params![now,now,now+WINDOW,text,text,text,phone,stamp],
+                params![now, now, now, now, text, text, text, phone, stamp],
             )? == 1
         } else {
             false
@@ -201,18 +201,18 @@ mod tests {
         let mut q = open()?;
         assert!(q.observe(PHONE, "a", false, Some("hello"), 1000, 1000)?);
         assert!(!q.observe("15550102222", "x", false, Some("denied"), 1000, 1000)?);
-        assert!(q.claim(1299)?.is_none());
+        assert!(q.claim(999)?.is_none());
         drop(q);
         let mut q = open()?;
         assert!(!q.observe(PHONE, "manual", true, None, 1299, 1300)?);
         assert!(!q.observe(PHONE, "a", false, Some("hello"), 1000, 1300)?);
         assert!(q.claim(1301)?.is_none());
         q.observe(PHONE, "b", false, Some("next"), 1302, 1302)?;
-        assert!(q.claim(1601)?.is_none());
+        assert!(q.claim(1301)?.is_none());
         drop(q);
-        let turn = open()?.claim(1602)?.unwrap();
+        let turn = open()?.claim(1302)?.unwrap();
         assert_eq!(turn.text, "next");
-        assert!(open()?.claim(1602)?.is_none());
+        assert!(open()?.claim(1302)?.is_none());
         Ok(())
     }
     #[test]
@@ -222,7 +222,7 @@ mod tests {
         let open = || Queue::open(&path, &[PHONE.to_owned()]);
         let mut q = open()?;
         q.observe(PHONE, "a", false, Some("question"), 1000, 1000)?;
-        let turn = q.claim(1300)?.unwrap();
+        let turn = q.claim(1000)?.unwrap();
         assert!(q.record_send(&turn, "bot-id", 1301)?);
         q.confirmed(&turn, 1301)?;
         drop(q);
@@ -232,11 +232,10 @@ mod tests {
         q.unknown_owner("bot-id", 1301)?;
         assert_eq!(q.claim(1303)?.unwrap().text, "follow up");
         q.observe(PHONE, "c", false, Some("outside"), 1601, 1601)?;
-        assert!(q.claim(1601)?.is_none());
-        let turn = q.claim(1901)?.unwrap();
-        q.observe(PHONE, "manual", true, None, 1902, 1902)?;
+        let turn = q.claim(1601)?.unwrap();
+        q.observe(PHONE, "manual", true, None, 1602, 1602)?;
         assert!(!q.current(&turn)?);
-        assert!(!q.record_send(&turn, "never-send", 1903)?);
+        assert!(!q.record_send(&turn, "never-send", 1603)?);
         Ok(())
     }
 }

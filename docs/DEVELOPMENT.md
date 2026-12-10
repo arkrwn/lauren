@@ -45,9 +45,10 @@ live chat accounts or a hardware microphone.
    Verify a second profile can't get the first profile's data.
 2. With dedicated accounts, verify Slack root-thread replies and Telegram
    direct replies. Check denials, reconnect and no duplicate dispatch.
-3. On a dedicated WhatsApp handset, verify QR, reconnect and a manual answer
-   within the five-minute hold, including while the gateway is stopped.
-   Confirm **zero provider calls**, not only absence of a duplicate reply.
+3. On a dedicated WhatsApp handset, verify QR, reconnect, and immediate default
+   dispatch. Answer a pending message manually while the gateway is stopped.
+   On reconnect, confirm **zero provider calls** for that cancelled turn, not
+   only absence of a duplicate reply.
    Check that a bot echo does not reset the active follow-up window.
 4. Exercise vault key rotation, backup and restore, and direct-chat
    approval boundaries. Re-run on each advertised native platform.

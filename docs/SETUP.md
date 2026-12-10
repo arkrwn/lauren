@@ -134,9 +134,10 @@ save the profile, or choose contacts before scanning. Once pairing succeeds,
 Lauren remembers the local link even if you refresh or keep replies paused.
 For replies, open **Channel settings**, add at least one different allowed
 contact, explicitly enable replies, save the profile, and start or restart
-the gateway. The linked handset itself cannot be an allowed sender. For the
-first reply Lauren waits up to five minutes so the handset owner can answer
-instead. A locally linked device does not prove the gateway is online. If
+the gateway. The linked handset itself cannot be an allowed sender. Lauren
+queues the first reply immediately once the gateway is ready. A manual handset
+reply cancels pending bot work before it is sent. A locally linked device does
+not prove the gateway is online. If
 another gateway is using the same handset, stop that gateway first.
 For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
 enable Socket Mode, generate an app token with `connections:write`, then install
