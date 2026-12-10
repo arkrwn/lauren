@@ -502,6 +502,8 @@ pub struct WhatsAppPolicy {
     pub decision_check: bool,
 }
 
+pub const MAX_WHATSAPP_OWNER_DELAY_SECONDS: u16 = 3600;
+
 impl WhatsAppPolicy {
     pub fn delay(self) -> i64 {
         if self.mode == WhatsAppReplyMode::OwnerFirst {
@@ -930,7 +932,8 @@ impl Config {
             }
             if let Some(w) = &p.whatsapp {
                 ensure!(
-                    w.policy.owner_delay_seconds <= 3600 && w.policy.handoff_seconds <= 3600,
+                    w.policy.owner_delay_seconds <= MAX_WHATSAPP_OWNER_DELAY_SECONDS
+                        && w.policy.handoff_seconds <= 3600,
                     "{name}: WhatsApp delays must be between 0 and 3600 seconds"
                 );
                 ensure!(
