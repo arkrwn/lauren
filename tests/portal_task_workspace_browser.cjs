@@ -51,7 +51,13 @@ async function run() {
         const completed=page.getByText("Completed · 1",{exact:true});
         await completed.click();
         await page.getByRole("table",{name:"Completed tasks"}).waitFor({state:"hidden"});
-        await page.evaluate(({running,pending,historical})=>window.fixture.update({profile:"personal",jobs:[historical,pending,{...running,task:"Analyze delivery updated"}]}),{running,pending,historical});
+        await page.evaluate(({running,pending,historical})=>{
+          const block=[...document.querySelectorAll("details")].find(el=>el.firstElementChild.textContent==="Completed · 1");
+          // Refresh the snapshot in the same event loop turn as the disclosure change.
+          block.open=true;
+          block.open=false;
+          window.fixture.update({profile:"personal",jobs:[historical,pending,{...running,task:"Analyze delivery updated"}]});
+        },{running,pending,historical});
         assert.equal(await page.getByRole("table",{name:"Completed tasks"}).isVisible(),false);
         await page.getByLabel("Filter tasks").fill("delivery");
         assert.equal(await page.getByRole("table",{name:"Scheduled tasks"}).count(),0);
@@ -60,6 +66,7 @@ async function run() {
         await page.getByRole("button",{name:"Close inspector"}).click();
         assert.equal(await page.getByRole("complementary",{name:"Task inspector"}).isVisible(),false);
         await page.getByLabel("Filter tasks").fill("");
+        assert.equal(await page.getByRole("table",{name:"Completed tasks"}).isVisible(),false);
         await page.getByLabel("Task status").selectOption("complete");
         await page.getByRole("button",{name:"Task #1"}).click();
         await page.getByText("old <script>throw 1</script>",{exact:true}).waitFor();
