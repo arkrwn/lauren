@@ -34,15 +34,18 @@
     command.append(inputLabel, send, interrupt, close);
     host.replaceChildren(el("h2", "Private terminal"), status, start, output, command);
     let id = "", generation = 0, timer = null, busy = false, decoder = new TextDecoder();
+    const pending = [], queueLimit = 4;
     function draw() {
       start.hidden = Boolean(id);
       command.hidden = output.hidden = !id;
-      open.disabled = send.disabled = interrupt.disabled = busy;
+      open.disabled = busy;
+      send.disabled = interrupt.disabled = pending.length >= queueLimit;
     }
     function disconnect() {
       const previous = id; id = "";
       clearTimeout(timer); generation++;
       busy = false;
+      pending.length = 0;
       password.value = code.value = input.value = output.textContent = "";
       decoder = new TextDecoder();
       draw();
@@ -62,9 +65,17 @@
         if (mark === generation) host.hidden = true;
       }
     }
-    async function pump(value) {
+    function queue(value) {
+      if (!id || pending.length >= queueLimit) return false;
+      pending.push(value);
+      if (busy) draw();
+      else void pump();
+      return true;
+    }
+    async function pump() {
       if (!id || busy) return;
       clearTimeout(timer);
+      const value = pending.shift();
       const mark = generation;
       busy = true; draw();
       try {
@@ -82,7 +93,7 @@
       } finally {
         if (mark === generation) {
           busy=false;draw();
-          if (id) timer=setTimeout(pump,350);
+          if (id) timer=setTimeout(pump,pending.length ? 0 : 350);
         }
       }
     }
@@ -106,11 +117,9 @@
     };
     command.onsubmit = event => {
       event.preventDefault();
-      if (!id || busy) return;
-      const value=input.value;input.value="";
-      void pump(value+"\n");
+      if (queue(input.value+"\n")) input.value="";
     };
-    interrupt.onclick=()=>void pump("\u0003");
+    interrupt.onclick=()=>queue("\u0003");
     close.onclick=()=>{disconnect();status.textContent="Terminal closed.";};
     window.addEventListener("pagehide",clear);
     clear();

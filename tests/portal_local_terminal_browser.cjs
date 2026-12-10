@@ -81,11 +81,32 @@ async function run() {
   await region.getByLabel("Owner password").fill(password);
   const stepCode = totp(enrolled.body.secret);
   await region.getByLabel("Fresh authenticator code").fill(stepCode);
+  let polling, releasePoll;
+  const started = new Promise(resolve => { polling = resolve; });
+  const hold = new Promise(resolve => { releasePoll = resolve; });
+  let delayed = false;
+  await page.route("**/api/workspace/terminal/io", async route => {
+    if (!delayed && route.request().postDataJSON().input === undefined) {
+      delayed = true;
+      polling();
+      await hold;
+    }
+    await route.continue();
+  });
   await region.getByRole("button", { name: "Unlock terminal" }).click();
   await region.getByLabel("Shell input").waitFor();
+  await Promise.race([started, new Promise((_, reject) => {
+    setTimeout(() => reject(new Error("Initial terminal poll did not start")), 6000).unref();
+  })]);
+  try {
+    const send = region.getByRole("button", { name: "Send input" });
+    assert.equal(await send.isEnabled(), true, "Owner must be able to send input while a read is in flight");
+    await region.getByLabel("Shell input").fill("test -t 0 && test -t 1 && test -z \"$TERMINAL_FIXTURE_SECRET\" && printf 'LAUREN_%s:%s\\n' LOCAL_PTY \"$$\"");
+    await send.click();
+  } finally {
+    releasePoll();
+  }
   assert.equal((await term("open", { password, code: stepCode })).status, 403);
-  await region.getByLabel("Shell input").fill("test -t 0 && test -t 1 && test -z \"$TERMINAL_FIXTURE_SECRET\" && printf 'LAUREN_%s:%s\\n' LOCAL_PTY \"$$\"");
-  await region.getByRole("button", { name: "Send input" }).click();
   await region.getByText(/LAUREN_LOCAL_PTY:\d+/).waitFor();
   const pid = Number((await region.locator("pre").textContent()).match(/LAUREN_LOCAL_PTY:(\d+)/)[1]);
   assert.equal(fs.statSync("/proc/" + pid).uid, process.getuid());
