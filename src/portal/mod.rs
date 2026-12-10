@@ -494,12 +494,19 @@ fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
         let events = sender.clone();
         let mut review = turn.format_review();
         let result = tokio::select! {
-            result = chat::run(path, turn, Some(|content: &str| {
-                events.try_send(Bytes::from(format!("{}\n", json!({"delta":content}))))
+            result = chat::run(path, turn, Some(|event: chat::StreamEvent<'_>| {
+                let event = match event {
+                    chat::StreamEvent::Delta(content) => {
+                        if let Some(review) = &mut review {
+                            review.observe(content);
+                        }
+                        json!({"delta":content})
+                    }
+                    chat::StreamEvent::Decision(state) =>
+                        json!({"activity":{"id":"decision-check","state":state}}),
+                };
+                events.try_send(Bytes::from(format!("{event}\n")))
                     .map_err(|_| anyhow::anyhow!("Browser stream cannot keep up."))?;
-                if let Some(review) = &mut review {
-                    review.observe(content);
-                }
                 Ok(())
             })) => result,
             _ = sender.closed() => return,

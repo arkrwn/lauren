@@ -1136,3 +1136,7 @@ body[data-workspace-view="chat"] .page-heading{
 .markdown-code-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:.25rem .65rem;background:var(--raised);color:var(--muted);font-size:.8em}
 .markdown-code-header button{min-height:36px;white-space:nowrap}
 #chat-lines .markdown-code-block pre{margin:0;border:0;border-radius:0}
+
+.chat-tool-activity{margin:.4rem 0;padding:.4rem .65rem;border-inline-start:2px solid var(--line);color:var(--muted);font-size:.82em}
+.chat-tool-activity[data-state=complete]{border-inline-start-color:var(--positive)}
+.chat-tool-activity[data-state=failed]{border-inline-start-color:var(--danger)}

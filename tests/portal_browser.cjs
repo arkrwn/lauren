@@ -35,6 +35,15 @@ function testWav(samples=1600) {
   return audio;
 }
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/decide") {
+    req.resume();
+    req.on("end",()=>setTimeout(()=>{
+      res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({
+        decision:"deny",metadata:"fixture-private-decision-metadata"
+      }));
+    },1200));
+    return;
+  }
   if (req.method === "POST" && req.url === "/v1/audio/transcriptions") {
     let bytes=[];
     req.on("data", chunk=>bytes.push(chunk));
@@ -1492,6 +1501,22 @@ async function main() {
   await waitText(page.locator("#chat-usage-profile"),"This profile");
   assert.equal(chatCalls,callsBeforeChoose);
   assert(models>=3);
+  await page.evaluate(async({endpoint,passphrase})=>{
+    const name=selected;
+    await api("system-one",{name,revision,settings:{enabled:true,endpoint,token_env:"LAUREN_PORTAL_DECISION_TEST",model:"fixture-policy",timeout_ms:3000}});
+    const config=await api("profile",{name});
+    await api("secret",{name,revision:config.revision,kind:"system-one",secret:"fixture-local-policy-secret",passphrase,confirm:passphrase});
+  },{endpoint:"http://127.0.0.1:"+server.address().port+"/decide",passphrase:fakePassphrase});
+  await page.reload();
+  await workspacePage(page,"Chat");
+  assert.equal(await page.locator(".chat-tool-activity").count(),0);
+  await message.fill("Verify configured decision activity");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await page.locator('.chat-tool-activity[data-state="running"]').waitFor({timeout:8000});
+  await page.locator('.chat-tool-activity[data-state="failed"]').waitFor({timeout:8000});
+  await waitText(page.locator("#chat-status"),"No complete reply.");
+  assert.equal(chatCalls,callsBeforeChoose,"A decision denial must not dispatch a model turn");
+  assert.equal(await page.locator("#chat-lines").getByText(/fixture-private-decision-metadata|fixture-local-policy-secret/).count(),0);
   assert.deepEqual(unexpected,[]);
   const check = spawnSync(binary, ["check"], {env,encoding:"utf8"});
   assert.equal(check.status,0,check.stderr);
