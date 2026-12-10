@@ -165,7 +165,7 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
                     }
                     "/bot123:fixture/getUpdates" => {
                         assert_eq!(body["offset"],4);
-                        break;
+                        break stream;
                     }
                     "/chat/completions" => {
                         assert!(!restart);
@@ -193,11 +193,14 @@ async fn polling_filters_unauthorized_updates_and_sends_one_direct_reply_after_r
                 stream.write_all(http.as_bytes()).await.unwrap();
             }
         };
-        tokio::time::timeout(Duration::from_secs(5), script)
+        // Keep the final long poll connected until the worker has stopped.
+        // Dropping it first races the legitimate reconnect state transition.
+        let pending_poll = tokio::time::timeout(Duration::from_secs(5), script)
             .await
             .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        drop(pending_poll);
         let evidence = serde_json::to_value(monitor.snapshot()).unwrap();
         let item = &evidence[&name]["telegram"];
         assert_eq!(item["transport"], "ready");

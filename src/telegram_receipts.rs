@@ -15,7 +15,17 @@ pub struct Receipts<K = i64> {
     path: PathBuf,
     ids: BTreeMap<K, Receipt>,
     // Keep a separate inode locked for the lifetime of the polling worker.
-    _lock: File,
+    _lock: ReceiptLock,
+}
+
+struct ReceiptLock(File);
+
+impl Drop for ReceiptLock {
+    fn drop(&mut self) {
+        // On Unix an inherited file description can outlive the worker briefly
+        // while a concurrent child process starts. End ownership explicitly.
+        let _ = self.0.unlock();
+    }
 }
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
@@ -105,6 +115,7 @@ impl<K: ReceiptKey> Receipts<K> {
         let lock = options.open(&lock_path)?;
         lock.try_lock()
             .context("channel receipt state is already locked or unavailable")?;
+        let lock = ReceiptLock(lock);
         let ids = read_ids(&path)?;
         Ok(Self {
             path,
@@ -266,6 +277,21 @@ mod tests {
         assert!(restarted.claim(11, 1_001).unwrap());
         let mut other = Receipts::open(d.path(), 456).unwrap();
         assert!(other.claim(10, 1_001).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_shutdown_releases_lock_even_if_a_duplicate_descriptor_outlives_it() {
+        let d = tempdir().unwrap();
+        let mut first = Receipts::open(d.path(), 123).unwrap();
+        let duplicate = first._lock.0.try_clone().unwrap();
+        assert!(first.claim(10, 1_000).unwrap());
+        assert!(Receipts::open(d.path(), 123).is_err());
+        drop(first);
+        let mut second = Receipts::open(d.path(), 123).unwrap();
+        assert!(!second.claim(10, 1_001).unwrap());
+        drop(duplicate);
+        assert!(Receipts::open(d.path(), 123).is_err());
     }
 
     #[test]
