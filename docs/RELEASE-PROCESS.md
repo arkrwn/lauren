@@ -14,7 +14,7 @@ status.
 2. **Develop.** Start a short-lived branch from `main`, e.g.
    `fix/42-member-session`, `feat/53-siem-export`, `docs/linux-runbook`, or
    `chore/release-workflow`. Use descriptive, lowercase names. Build and run
-   repeated development, browser, and defensive security tests on Agent37.
+   repeated development, browser, and defensive security tests on the authorized isolated Linux runner.
    Development pushes do not run GitHub Actions tests.
 3. **Stabilize.** For a release requiring full pre-PR acceptance, cut one
    `release/vX.Y.Z` branch at the reviewed work tip. Do not add new scope.
@@ -29,7 +29,7 @@ status.
    If a nightly is shared as a versioned build, use a unique prerelease
    tag such as `v0.0.5-nightly.20261207.1`. Do not make nightly or RC the
    default install channel.
-5. **Verify a release PR.** After full Agent37 acceptance, open or mark ready
+5. **Verify a release PR.** After full isolated Linux acceptance, open or mark ready
    a same-repository `release/vX.Y.Z` PR to `main`. Verify a fresh GitHub CI
    build on the final proposed merge tree and all required reviews. A
    maintainer or authorized release operator merges the exact reviewed head
@@ -53,7 +53,7 @@ line, not through a permanent staging branch.
 
 ## Required evidence before promotion
 
-1. **Static and supply chain:** on Agent37, run pinned RustSec, redacted
+1. **Static and supply chain:** on the authorized isolated Linux runner, run pinned RustSec, redacted
    Gitleaks, strict Clippy, independent registry yank/checksum verification,
    and a locked Linux build. Keep the advisory feed current and fix actionable
    findings. Do not hide dependencies from the audit or add scanner ignores.
@@ -69,7 +69,7 @@ line, not through a permanent staging branch.
    and test accounts. Keep this distinct from third-party offensive testing.
    All known security issues must have a fix and repeatable regression evidence.
 3. **Reliability and integration simulation:** use the exact Linux package
-   on Agent37, record its SHA-256, and run clean desktop/mobile browser checks
+   on the authorized isolated Linux runner, record its SHA-256, and run clean desktop/mobile browser checks
    at least twice. Exercise model streaming and error behavior, channel
    ingress, reply receipts and reconnect/replay using protocol simulators, and
    read a candidate audit record from the Wazuh-compatible JSON Lines file.
@@ -134,6 +134,6 @@ through installation, not cross-host reproducibility.
 Repository setup: enable GitHub Actions and keep workflow tokens read-only.
 Dependabot alerts and updates are managed separately by repository admins; the
 release gate does not depend on them. Keep independent RustSec, registry,
-and secret scans operational on Agent37. Verify GitHub is enforcing a PR and
+and secret scans operational on the authorized isolated Linux runner. Verify GitHub is enforcing a PR and
 the exact required job name before treating the process as server-enforced.
 An Actions workflow file alone is not branch protection. Report who merged the PR and its exact merge commit.
