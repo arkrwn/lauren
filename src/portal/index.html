@@ -42,7 +42,7 @@
     <p id="team-entry-note" class="note"></p>
     <section id="member-files" aria-label="Files" hidden></section>
     <section id="member-notes" aria-label="Private notes" hidden></section>
-  <form id="team-change" hidden>
+    <form id="team-change" hidden>
       <label>New password <input name="password" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
       <label>Confirm new password <input name="repeat" type="password" minlength="15" maxlength="128" autocomplete="new-password" required></label>
       <button class="primary" type="submit">Set password</button>
@@ -746,6 +746,17 @@
           <details id="whatsapp-access" data-channel-access><summary>Channel settings</summary>
             <label>Allowed contacts, separated by commas <input name="whatsapp_users" inputmode="tel" aria-describedby="whatsapp-next"></label>
             <label class="flag"><input type="checkbox" name="whatsapp" aria-describedby="whatsapp-next"> Enable WhatsApp replies</label>
+            <label>Reply mode
+              <select name="whatsapp_reply_mode">
+                <option value="bot">Bot (immediate)</option>
+                <option value="hybrid">Hybrid (immediate unless a decision check is enabled)</option>
+                <option value="owner_first">Owner-first (configured wait)</option>
+              </select>
+            </label>
+            <label>Owner-first wait in seconds <input name="whatsapp_owner_delay" type="number" min="0" max="3600" step="1" placeholder="0"></label>
+            <label>Temporary handoff after a manual reply, in seconds <input name="whatsapp_handoff" type="number" min="0" max="3600" step="1" placeholder="0"></label>
+            <label class="flag"><input type="checkbox" name="whatsapp_decision_check"> Use the configured System One decision check in Hybrid mode</label>
+            <p class="note">Set handoff to zero to disable it. Only allowed direct contacts are eligible in any mode.</p>
             <p class="note" id="whatsapp-next">Keep replies off to save without contacts. To test replies, add and send from a different WhatsApp number, then enable replies, save, and start or restart Gateway.</p>
           </details>
         </fieldset>

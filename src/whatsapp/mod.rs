@@ -538,9 +538,10 @@ pub async fn run(
     db: SqliteStore,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
-    let queue = Queue::open(
+    let queue = Queue::open_with_policy(
         &account.state_file("turns.sqlite", true)?,
         &cfg.allowed_users,
+        cfg.policy,
     )?;
     let handler = Handler(Arc::new(Mutex::new(Inbox {
         cfg,
@@ -616,6 +617,7 @@ mod tests {
         let cfg = WhatsApp {
             account: "15550102222".into(),
             allowed_users: vec![PEER.into()],
+            policy: Default::default(),
         };
         let account = Account::open(home.path(), "fixture", &cfg)?;
         let state = account.state_file("turns.sqlite", true)?;
@@ -637,6 +639,7 @@ mod tests {
         let cfg = WhatsApp {
             account: "15550102222".into(),
             allowed_users: vec![],
+            policy: Default::default(),
         };
         let account = Account::open(home.path(), "fixture", &cfg)?;
         let state = account.state_file("device.sqlite", true)?;
@@ -697,6 +700,7 @@ mod tests {
             cfg: WhatsApp {
                 account: "15550102222".into(),
                 allowed_users: vec![PEER.into()],
+                policy: Default::default(),
             },
             queue,
             ready: true,
@@ -767,6 +771,7 @@ mod tests {
             let cfg = WhatsApp {
                 account: "15550102222".into(),
                 allowed_users: vec![PEER.into()],
+                policy: Default::default(),
             };
             let queue = Queue::open(&path, &cfg.allowed_users)?;
             Ok(Inbox {

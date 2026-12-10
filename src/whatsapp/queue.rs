@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use lauren::config::WhatsAppPolicy;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
@@ -11,10 +12,15 @@ pub(super) struct Turn {
     epoch: i64,
 }
 
-pub(super) struct Queue(Connection);
+pub(super) struct Queue(Connection, WhatsAppPolicy);
 
 impl Queue {
+    #[cfg(test)]
     pub fn open(path: &Path, allowed: &[String]) -> Result<Self> {
+        Self::open_with_policy(path, allowed, WhatsAppPolicy::default())
+    }
+
+    pub fn open_with_policy(path: &Path, allowed: &[String], policy: WhatsAppPolicy) -> Result<Self> {
         let mut db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA synchronous=FULL;
@@ -42,7 +48,7 @@ impl Queue {
             )?;
         }
         tx.commit()?;
-        Ok(Self(db))
+        Ok(Self(db, policy))
     }
 
     pub fn remember_alias(&self, lid: &str, phone: &str) -> Result<()> {
@@ -125,10 +131,19 @@ impl Queue {
         } else if let Some(text) = text.filter(|v| !v.trim().is_empty() && v.len() <= 16384) {
             tx.execute(
                 "UPDATE chat SET
-                    due=CASE WHEN active>? THEN ? ELSE min(coalesce(due,?),?) END,
+                    due=min(coalesce(due,?),?),
                     prompt=CASE WHEN prompt IS NULL OR length(cast(prompt AS blob))+length(cast(? AS blob))+1>16384 THEN ? ELSE prompt||char(10)||? END
-                 WHERE phone=? AND last_owner<?",
-                params![now, now, now, now, text, text, text, phone, stamp],
+                 WHERE phone=? AND last_owner<? AND (last_owner=0 OR last_owner<=?)",
+                params![
+                    now + self.1.delay(),
+                    now + self.1.delay(),
+                    text,
+                    text,
+                    text,
+                    phone,
+                    stamp,
+                    stamp.saturating_sub(i64::from(self.1.handoff_seconds)),
+                ],
             )? == 1
         } else {
             false
@@ -183,8 +198,10 @@ impl Queue {
     }
 
     pub fn confirmed(&self, turn: &Turn, now: i64) -> Result<()> {
-        self.0.execute("UPDATE chat SET active=?,due=CASE WHEN due IS NULL THEN NULL ELSE ? END WHERE phone=? AND epoch=?",
-            params![now+WINDOW,now,turn.chat,turn.epoch])?;
+        self.0.execute(
+            "UPDATE chat SET active=? WHERE phone=? AND epoch=?",
+            params![now + WINDOW, turn.chat, turn.epoch],
+        )?;
         Ok(())
     }
 }
@@ -215,6 +232,34 @@ mod tests {
         assert!(open()?.claim(1302)?.is_none());
         Ok(())
     }
+    #[test]
+    fn owner_first_and_temporary_handoff_persist_across_reconnect() -> Result<()> {
+        use lauren::config::WhatsAppReplyMode;
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("turns");
+        let policy = WhatsAppPolicy {
+            mode: WhatsAppReplyMode::OwnerFirst,
+            owner_delay_seconds: 30,
+            handoff_seconds: 120,
+            ..Default::default()
+        };
+        let open = || Queue::open_with_policy(&path, &[PHONE.to_owned()], policy);
+        let mut q = open()?;
+        assert!(q.observe(PHONE, "a", false, Some("hello"), 1000, 1000)?);
+        assert!(q.claim(1029)?.is_none());
+        assert!(!q.observe(PHONE, "manual", true, None, 1030, 1030)?);
+        assert!(q.claim(1030)?.is_none());
+        drop(q);
+        let mut q = open()?;
+        assert!(!q.observe(PHONE, "muted", false, Some("during handoff"), 1149, 1149)?);
+        assert!(!q.observe(PHONE, "muted", false, Some("replay"), 1149, 1151)?);
+        assert!(q.observe(PHONE, "resumed", false, Some("after handoff"), 1150, 1150)?);
+        assert!(q.claim(1179)?.is_none());
+        let turn = q.claim(1180)?.unwrap();
+        assert_eq!(turn.text, "after handoff");
+        Ok(())
+    }
+
     #[test]
     fn echo_followups_expiry_and_manual_takeover_survive_restart() -> Result<()> {
         let d = tempfile::tempdir()?;

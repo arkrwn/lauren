@@ -160,6 +160,7 @@ mod tests {
         let cfg = WhatsApp {
             account: "628000000000".to_owned(),
             allowed_users: vec![alice.clone()],
+            policy: Default::default(),
         };
 
         let list = || sessions(dir.path(), "personal", &cfg, now);

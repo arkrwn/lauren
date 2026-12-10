@@ -139,6 +139,15 @@ queues the first reply immediately once the gateway is ready. A manual handset
 reply cancels pending bot work before it is sent. A locally linked device does
 not prove the gateway is online. If
 another gateway is using the same handset, stop that gateway first.
+
+**Channel settings → Reply mode** controls WhatsApp replies. Bot mode starts
+immediately. Owner-first waits only for the number of seconds you set. Hybrid
+is immediate unless you select the existing System One decision check; when
+that check declines a turn, Lauren does not reply. The existing profile-level
+System One guard still applies when you enable it. Temporary handoff works
+with any mode: a manual reply cancels pending work and pauses bot replies to
+that contact for the configured duration. Replies during the pause are not
+queued for later. All modes require an explicitly allowed direct contact.
 For Slack, create an app from the [example manifest](../examples/slack-app.yaml),
 enable Socket Mode, generate an app token with `connections:write`, then install
 the app to the test workspace to get a bot token. Invite it into each allowed

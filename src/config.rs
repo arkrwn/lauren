@@ -484,6 +484,38 @@ pub struct Telegram {
     pub allowed_users: Vec<i64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhatsAppReplyMode {
+    #[default]
+    Bot,
+    Hybrid,
+    OwnerFirst,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WhatsAppPolicy {
+    pub mode: WhatsAppReplyMode,
+    pub owner_delay_seconds: u16,
+    pub handoff_seconds: u16,
+    pub decision_check: bool,
+}
+
+impl WhatsAppPolicy {
+    pub fn delay(self) -> i64 {
+        if self.mode == WhatsAppReplyMode::OwnerFirst {
+            i64::from(self.owner_delay_seconds)
+        } else {
+            0
+        }
+    }
+
+    pub fn requires_decision(self) -> bool {
+        self.mode == WhatsAppReplyMode::Hybrid && self.decision_check
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhatsApp {
@@ -491,6 +523,8 @@ pub struct WhatsApp {
     pub account: String,
     /// Direct contacts' international phone numbers, digits only.
     pub allowed_users: Vec<String>,
+    #[serde(default)]
+    pub policy: WhatsAppPolicy,
 }
 
 fn phone_number(value: &str) -> bool {
@@ -895,6 +929,15 @@ impl Config {
                 }
             }
             if let Some(w) = &p.whatsapp {
+                ensure!(
+                    w.policy.owner_delay_seconds <= 3600 && w.policy.handoff_seconds <= 3600,
+                    "{name}: WhatsApp delays must be between 0 and 3600 seconds"
+                );
+                ensure!(
+                    !w.policy.requires_decision()
+                        || p.hooks.system_one.as_ref().is_some_and(|s| s.enabled),
+                    "{name}: WhatsApp hybrid decision check requires an enabled System One policy"
+                );
                 ensure!(
                     phone_number(&w.account),
                     "{name}: WhatsApp account must use an international number such as +<country code><number> in setup"

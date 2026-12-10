@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use lauren::{
     config::{
         Config, FallbackSettings, Profile, Provider, Slack, SpeechSettings, SystemOne, Telegram,
-        VaultSettings, WhatsApp,
+        VaultSettings, WhatsApp, WhatsAppPolicy, WhatsAppReplyMode,
     },
     vault::Vault,
 };
@@ -36,6 +36,23 @@ struct Fields {
     whatsapp: bool,
     whatsapp_number: String,
     whatsapp_users: String,
+    #[serde(default)]
+    whatsapp_reply_mode: WhatsAppReplyMode,
+    #[serde(default)]
+    whatsapp_owner_delay: String,
+    #[serde(default)]
+    whatsapp_handoff: String,
+    #[serde(default)]
+    whatsapp_decision_check: bool,
+}
+fn whatsapp_seconds(value: &str) -> Result<u16> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(0);
+    }
+    let seconds: u16 = value.parse().context("Enter WhatsApp durations in seconds.")?;
+    ensure!(seconds <= 3600, "WhatsApp durations are limited to 3600 seconds.");
+    Ok(seconds)
 }
 fn join<T: ToString>(values: impl IntoIterator<Item = T>) -> String {
     values
@@ -92,6 +109,14 @@ impl From<&Profile> for Fields {
             whatsapp: w.is_some(),
             whatsapp_number: w.map(|s| s.account.clone()).unwrap_or_default(),
             whatsapp_users: w.map(|s| join(&s.allowed_users)).unwrap_or_default(),
+            whatsapp_reply_mode: w.map(|s| s.policy.mode).unwrap_or_default(),
+            whatsapp_owner_delay: w
+                .map(|s| s.policy.owner_delay_seconds.to_string())
+                .unwrap_or_default(),
+            whatsapp_handoff: w
+                .map(|s| s.policy.handoff_seconds.to_string())
+                .unwrap_or_default(),
+            whatsapp_decision_check: w.is_some_and(|s| s.policy.decision_check),
         }
     }
 }
@@ -116,6 +141,10 @@ impl Fields {
             whatsapp,
             whatsapp_number,
             whatsapp_users,
+            whatsapp_reply_mode,
+            whatsapp_owner_delay,
+            whatsapp_handoff,
+            whatsapp_decision_check,
         } = self;
         let previous_provider = p.provider.clone();
         let previous_key = p.api_key_env.clone();
@@ -159,6 +188,12 @@ impl Fields {
         p.whatsapp = if whatsapp {
             Some(WhatsApp {
                 account: whatsapp_number.trim().trim_start_matches('+').to_owned(),
+                policy: WhatsAppPolicy {
+                    mode: whatsapp_reply_mode,
+                    owner_delay_seconds: whatsapp_seconds(&whatsapp_owner_delay)?,
+                    handoff_seconds: whatsapp_seconds(&whatsapp_handoff)?,
+                    decision_check: whatsapp_decision_check,
+                },
                 allowed_users: split(&whatsapp_users)
                     .map(|s| s.trim_start_matches('+').to_owned())
                     .collect(),
