@@ -62,6 +62,7 @@
     columns.append(listing, inspector);
     let profile = "", activeId = null, section = "input", snapshot = "", jobs = [], epoch = 0;
     let pending = null;
+    let unfilteredRows = false;
     const collapsed = new Set();
     const button = (label, click) => {
       const b = make("button", label);
@@ -82,6 +83,13 @@
       }));
     }
     function drawRows() {
+      // Read the old native details before replacing them. Their async toggle
+      // events can still be pending when a new task snapshot arrives.
+      if (unfilteredRows) for (const block of listing.querySelectorAll("details[data-task-group]")) {
+        const group = block.dataset.taskGroup;
+        if (block.open) collapsed.delete(group);
+        else collapsed.add(group);
+      }
       const keyword = search.value.trim().toLowerCase();
       const filtering = Boolean(keyword || filter.value);
       const matching = jobs.filter(j => (!filter.value || filter.value === j.state) &&
@@ -91,13 +99,9 @@
         const current = matching.filter(j=>j.state===group);
         if (!current.length) continue;
         const block = make("details", undefined, "surface task-workspace-group");
+        block.dataset.taskGroup = group;
         block.open = filtering || !collapsed.has(group);
         block.append(make("summary", label + " · " + current.length));
-        block.addEventListener("toggle", () => {
-          if (!block.isConnected || filtering) return;
-          if (block.open) collapsed.delete(group);
-          else collapsed.add(group);
-        });
         const scroller = make("div", undefined, "table-wrap");
         scroller.tabIndex=0;
         scroller.setAttribute("aria-label", label + " runs");
@@ -134,6 +138,7 @@
       if (!records.length) records.push(make("p", jobs.length ? "No tasks match your filters." : "No jobs yet.", "note"));
       const focused = document.activeElement?.dataset?.taskId;
       listing.replaceChildren(...records);
+      unfilteredRows = !filtering;
       if (focused) listing.querySelector('[data-task-id="' + focused + '"]')?.focus({preventScroll:true});
     }
     function drawInspector(focus = false) {
@@ -207,6 +212,7 @@
       pending = activeId = null;
       section="input";
       collapsed.clear();
+      unfilteredRows=false;
       jobs=[];
       drawMetrics();drawRows();drawInspector();
     }
