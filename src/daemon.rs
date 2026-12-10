@@ -82,6 +82,25 @@ impl Runtime {
         if text.is_empty() || text.len() > 16_384 || !route.still_allowed()? {
             return Ok(None);
         }
+        let whatsapp_decision = matches!(route, Route::WhatsApp { .. })
+            && self
+                .profile
+                .whatsapp
+                .as_ref()
+                .is_some_and(|settings| settings.policy.requires_decision());
+        if whatsapp_decision {
+            let Some(settings) = self.profile.hooks.system_one.as_ref().filter(|s| s.enabled) else {
+                return Ok(None);
+            };
+            if decision(&self.http, &self.name, settings, text)
+                .await?
+                .rejection()
+                .is_some()
+                || !route.still_allowed()?
+            {
+                return Ok(None);
+            }
+        }
         let scope = route.scope();
         if crate::handoff_commands::recognizes(text) {
             let private = scope.private
@@ -274,7 +293,8 @@ impl Runtime {
                 "Enter a search term or question after the command.".into(),
             ));
         }
-        if let Some(settings) = &self.profile.hooks.system_one
+        if !whatsapp_decision
+            && let Some(settings) = &self.profile.hooks.system_one
             && let Some(message) = decision(&self.http, &self.name, settings, text)
                 .await?
                 .rejection()

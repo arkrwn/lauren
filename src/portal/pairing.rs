@@ -50,6 +50,7 @@ fn pairing_config(
     Ok(WhatsApp {
         account: number.to_owned(),
         allowed_users: Vec::new(),
+        policy: Default::default(),
     })
 }
 impl Pairing {
@@ -215,6 +216,7 @@ mod tests {
         let existing = WhatsApp {
             account: new.account,
             allowed_users: vec!["15555550102".into()],
+            policy: Default::default(),
         };
         assert_eq!(
             pairing_config(Some(&existing), None).unwrap().allowed_users,
