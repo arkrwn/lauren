@@ -66,9 +66,59 @@ async function main() {
       await page.getByText("Note saved.",{exact:true}).waitFor();
       await page.getByRole("button",{name:"Fixture formatted note"}).click();
       assert.equal(await field.inputValue(),"[Title](https://example.test/notes)\n\nPreserve [[Existing note]] and **format this**.");
+      const visualMode=page.getByRole("button",{name:"Edit visually",exact:true});
+      assert.equal(await visualMode.count(),1,"Notes should allow real visual editing without overwriting source");
+      const exact=await field.inputValue();
+      await visualMode.click();
+      const visual=page.getByRole("textbox",{name:"Visual note editor"});
+      await visual.locator("strong").getByText("format this",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"Edit Markdown",exact:true}).click();
+      assert.equal(await field.inputValue(),exact,"Switching modes without edits preserves all original Markdown");
+      await visualMode.click();
+      const paragraph=visual.locator("p").last();
+      await paragraph.click();
+      await page.keyboard.press("End");
+      await page.keyboard.insertText(" plain");
+      await paragraph.getByText(/plain/).waitFor();
+      await visual.evaluate(el=>{
+        const text=el.querySelector("p:last-child").lastChild;
+        const selection=getSelection(),range=document.createRange();
+        range.setStart(text,text.length-5);
+        range.setEnd(text,text.length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await page.getByRole("button",{name:"Italic",exact:true}).click();
+      await visual.locator("em").getByText("plain",{exact:true}).waitFor();
+      await visual.press("Control+z");
+      assert.equal(await visual.locator("em").count(),0,"Visual formatting can be undone");
+      await visual.press("Control+Shift+z");
+      assert.equal(await visual.locator("em").textContent(),"plain");
+      await visual.evaluate(el=>{
+        const anchor=el.querySelector("p:last-child");
+        const range=document.createRange();
+        range.selectNodeContents(anchor);
+        range.collapse(false);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
+      await visual.focus();
+      assert.equal(await paste(visual,"https://example.test/visual","<img src=bad data-untrusted />"),true);
+      await visual.getByRole("link",{name:"example.test",exact:true}).waitFor();
+      assert.equal(await visual.locator("[data-untrusted],img").count(),0);
+      await visual.press("Control+z");
+      assert.equal(await visual.getByRole("link",{name:"example.test",exact:true}).count(),0);
+      await page.getByRole("button",{name:"Save note"}).click();
+      await page.getByText("Note saved.",{exact:true}).waitFor();
+      assert.equal(await field.inputValue(),exact+" *plain*","Visual formatting saves canonical Markdown");
+      const unsupported="Exact\n\n\nblank lines stay as entered.";
+      await field.fill(unsupported);
+      await visualMode.click();
+      await page.getByText("This note has Markdown formatting that must be edited in source mode.",{exact:true}).waitFor();
+      assert.equal(await field.inputValue(),unsupported);
       await page.close();
     }
-    console.log("PASS: Notes formatting, undo/redo, HTTPS link validation, Markdown preservation and mobile interaction.");
+    console.log("PASS: visual Notes and source formatting, undo/redo, safe HTTPS paste, exact Markdown round-trip and mobile interaction.");
   } finally {await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

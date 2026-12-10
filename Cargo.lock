@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "lauren"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
