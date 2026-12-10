@@ -2,7 +2,7 @@
 //! Never opens the device database or returns prompts or raw contact IDs.
 use super::{now, open_private_account_directory, private_file, valid_account};
 use anyhow::{Context, Result, ensure};
-use lauren::config::{Config, WhatsApp};
+use lauren::config::{Config, MAX_WHATSAPP_OWNER_DELAY_SECONDS, WhatsApp};
 use rusqlite::{Connection, OpenFlags, params};
 use rustix::{fs::OFlags, io::Errno};
 use serde::Serialize;
@@ -10,6 +10,7 @@ use std::{path::Path, time::Duration};
 
 const RECENT: i64 = 48 * 3600;
 const LIMIT: usize = 5;
+const RECENT_FOLLOW_UP: i64 = 300;
 
 #[derive(Serialize)]
 pub(crate) struct Activity {
@@ -94,33 +95,39 @@ fn sessions(parent: &Path, name: &str, whatsapp: &WhatsApp, current: i64) -> Res
                  coalesce(r.inbound,0), coalesce(r.owner,0), coalesce(r.attempt,0)
           FROM approved a JOIN chat c ON c.phone=a.phone
           LEFT JOIN receipts r ON r.phone=a.phone
-          WHERE c.due BETWEEN ?2 AND ?4 OR c.active BETWEEN ?3 AND ?4 OR r.phone IS NOT NULL",
+          WHERE c.due BETWEEN ?2 AND ?4 OR c.active BETWEEN ?3 AND ?5 OR r.phone IS NOT NULL",
     )?;
     let cutoff = current.saturating_sub(RECENT);
-    let entries = query.query_map(params![approved, cutoff, current, current + 300], |r| {
-        let suffix: String = r.get(0)?;
-        let due: Option<i64> = r.get(1)?;
-        let active: i64 = r.get(2)?;
-        let inbound: i64 = r.get(3)?;
-        let owner: i64 = r.get(4)?;
-        let attempt: i64 = r.get(5)?;
-        let (state, at) = if let Some(due) = due.filter(|t| *t >= cutoff && *t <= current + 300) {
-            (if due > current { "waiting" } else { "queued" }, due)
-        } else if active > current && active <= current + 300 {
-            ("follow_up", active)
-        } else if owner > 0 && owner >= attempt.max(inbound) {
-            ("owner_replied", owner)
-        } else if attempt > 0 && attempt >= inbound {
-            ("reply_attempted", attempt)
-        } else {
-            ("observed", inbound)
-        };
-        Ok(Session {
-            contact_suffix: suffix,
-            state,
-            at,
-        })
-    })?;
+    // A queued turn may still reflect the previous policy after a settings change.
+    let latest_due = current.saturating_add(i64::from(MAX_WHATSAPP_OWNER_DELAY_SECONDS));
+    let latest_follow_up = current.saturating_add(RECENT_FOLLOW_UP);
+    let entries = query.query_map(
+        params![approved, cutoff, current, latest_due, latest_follow_up],
+        |r| {
+            let suffix: String = r.get(0)?;
+            let due: Option<i64> = r.get(1)?;
+            let active: i64 = r.get(2)?;
+            let inbound: i64 = r.get(3)?;
+            let owner: i64 = r.get(4)?;
+            let attempt: i64 = r.get(5)?;
+            let (state, at) = if let Some(due) = due.filter(|t| *t >= cutoff && *t <= latest_due) {
+                (if due > current { "waiting" } else { "queued" }, due)
+            } else if active > current && active <= latest_follow_up {
+                ("follow_up", active)
+            } else if owner > 0 && owner >= attempt.max(inbound) {
+                ("owner_replied", owner)
+            } else if attempt > 0 && attempt >= inbound {
+                ("reply_attempted", attempt)
+            } else {
+                ("observed", inbound)
+            };
+            Ok(Session {
+                contact_suffix: suffix,
+                state,
+                at,
+            })
+        },
+    )?;
     let mut entries = entries.collect::<rusqlite::Result<Vec<_>>>()?;
     entries.retain(|session| session.at > 0);
     entries.sort_by(|a, b| {
@@ -135,15 +142,14 @@ fn sessions(parent: &Path, name: &str, whatsapp: &WhatsApp, current: i64) -> Res
 mod tests {
     use super::*;
     use crate::whatsapp::queue::Queue;
+    use lauren::config::{WhatsAppPolicy, WhatsAppReplyMode};
     use std::{
         fs::{DirBuilder, OpenOptions},
         os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     };
 
-    #[test]
-    fn whatsapp_activity_only_displays_redacted_freshly_approved_metadata() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join(".lauren-whatsapp-personal-628000000000");
+    fn create_turn_db(parent: &Path) -> Result<std::path::PathBuf> {
+        let path = parent.join(".lauren-whatsapp-personal-628000000000");
         DirBuilder::new().mode(0o700).create(&path)?;
         let turns = path.join("turns.sqlite");
         OpenOptions::new()
@@ -151,6 +157,13 @@ mod tests {
             .create_new(true)
             .mode(0o600)
             .open(&turns)?;
+        Ok(turns)
+    }
+
+    #[test]
+    fn whatsapp_activity_only_displays_redacted_freshly_approved_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let turns = create_turn_db(dir.path())?;
         let alice = "628000001111".to_owned();
         let bob = "628000002222".to_owned();
         let mut q = Queue::open(&turns, &[alice.clone(), bob.clone()])?;
@@ -168,7 +181,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             (&*rows[0].contact_suffix, rows[0].state, rows[0].at),
-            ("1111", "waiting", now)
+            ("1111", "queued", now)
         );
         let json = serde_json::to_string(&rows)?;
         for forbidden in [
@@ -191,6 +204,34 @@ mod tests {
         assert_eq!(later(now + 303)?[0].state, "owner_replied");
         assert!(later(now + 303 + RECENT + 1)?.is_empty());
         assert!(sessions(dir.path(), "other", &cfg, now)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn whatsapp_activity_shows_owner_first_delay_until_the_turn_is_due() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let turns = create_turn_db(dir.path())?;
+        let contact = "628000001111".to_owned();
+        let policy = WhatsAppPolicy {
+            mode: WhatsAppReplyMode::OwnerFirst,
+            owner_delay_seconds: MAX_WHATSAPP_OWNER_DELAY_SECONDS,
+            ..Default::default()
+        };
+        let cfg = WhatsApp {
+            account: "628000000000".to_owned(),
+            allowed_users: vec![contact.clone()],
+            policy,
+        };
+        let mut queue = Queue::open_with_policy(&turns, &cfg.allowed_users, policy)?;
+        let now = 500_000;
+        let due = now + i64::from(MAX_WHATSAPP_OWNER_DELAY_SECONDS);
+        assert!(queue.observe(&contact, "inbound", false, Some("hi"), now, now)?);
+        let rows = sessions(dir.path(), "personal", &cfg, now)?;
+        assert_eq!((rows[0].state, rows[0].at), ("waiting", due));
+        assert!(queue.claim(due - 1)?.is_none());
+        let rows = sessions(dir.path(), "personal", &cfg, due)?;
+        assert_eq!((rows[0].state, rows[0].at), ("queued", due));
+        assert!(queue.claim(due)?.is_some());
         Ok(())
     }
 }
