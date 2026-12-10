@@ -14,6 +14,14 @@ binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
     tmp = Path(scratch).resolve()
     state = tmp / "state"
+    files = tmp / "files"
+    files.mkdir(mode=0o700)
+    (files / "personal").mkdir(mode=0o700)
+    example = files / "personal" / "Readme.txt"
+    example.write_text("Private workspace fixture file.")
+    example.chmod(0o600)
+    fixture_home = tmp / "home"
+    fixture_home.mkdir(mode=0o700)
     accounts = tmp / "accounts"
     accounts.mkdir(mode=0o700)
     setup_file = accounts / "initial-code"
@@ -37,8 +45,10 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
                 "--owner-accounts", accounts]
         if bootstrap:
             args += ["--owner-bootstrap-key", setup_file]
+        environment = {**os.environ, "HOME": str(fixture_home), "LAUREN_HOME": str(state),
+                       "LAUREN_FILES_ROOT": str(files), "LAUREN_PRIVATE_TERMINAL_ENABLED": "0"}
         child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                 env={**os.environ, "LAUREN_HOME": str(state)})
+                                 env=environment)
         assert child.stdout
         url = child.stdout.readline().strip().rstrip("/")
         assert url.startswith("https://127.0.0.1:"), child.stderr.read()
@@ -68,9 +78,22 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         finally:
             conn.close()
 
+    base = {"name": "personal"}
+    file_list = {**base, "op": "list"}
+    file_preview = {**base, "op": "preview", "path": "Readme.txt"}
+    notes_list = {**base, "op": "list"}
+    title = "Private fixture note"
+    markdown = "Workspace fixture body only inside this synthetic note."
     proc, origin = start(bootstrap=True)
     try:
-        assert request(origin, "/login")[2].find(b'data-owner-accounts="true"') >= 0
+        st, _, html = request(origin, "/login")
+        assert st == 200 and all(marker in html for marker in [
+            b'data-owner-accounts="true"', b'data-panel="terminal" aria-label="Terminal"',
+            b'id="settings-search"',
+            b'/workspace-files.js', b'/workspace-notes.js',
+        ]), "Owner portal must serve all workspace entry points"
+        for route, body in [("files", file_list), ("notes", notes_list)]:
+            assert request(origin, "/api/workspace/" + route, body)[0] == 401
         assert request(origin, "/api/profiles", {})[0] == 401
         assert request(origin, "/api/account/status", {})[2] == {
             "authenticated": False, "registration_open": True, "team": False,
@@ -91,6 +114,22 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         cookie = issued.split(";", 1)[0]
         assert request(origin, "/api/profiles", {}, cookie)[0] == 200
         assert request(origin, "/api/account/register", credentials)[0] == 401
+        if sys.platform.startswith("linux"):  # File previews require Linux openat2.
+            status, _, listed = request(origin, "/api/workspace/files", file_list, cookie)
+            assert status == 200 and "Readme.txt" in json.dumps(listed), (status, listed)
+            status, _, preview = request(origin, "/api/workspace/files", file_preview, cookie)
+            assert status == 200 and "Private workspace fixture file." in json.dumps(preview)
+        status, _, created = request(origin, "/api/workspace/notes",
+                                     {**base, "op": "create", "title": title, "markdown": markdown}, cookie)
+        assert status == 200, (status, created)
+        status, _, listed = request(origin, "/api/workspace/notes", notes_list, cookie)
+        assert status == 200 and any(n["title"] == title for n in listed["notes"]), (status, listed)
+        status, _, note = request(origin, "/api/workspace/notes",
+                                  {**base, "op": "get", "id": created["id"]}, cookie)
+        assert status == 200 and markdown in json.dumps(note)
+        database = (state / "private-notes" / "notes.sqlite3").read_bytes()
+        assert title.encode() not in database and markdown.encode() not in database
+        assert request(origin, "/api/workspace/terminal/status", {}, cookie)[0] == 404
     finally:
         stop(proc)
     setup_file.unlink()
@@ -111,7 +150,12 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         assert request(origin, "/api/profiles", {}, new_cookie)[0] == 200
         assert request(origin, "/api/account/logout", {}, new_cookie)[0] == 200
         assert request(origin, "/api/profiles", {}, new_cookie)[0] == 401
+        status, _, after_logout = request(origin, "/api/workspace/notes", notes_list, new_cookie)
+        assert status in (401, 403) and title not in json.dumps(after_logout), (status, after_logout)
     finally:
         stop(proc)
 
-print("Owner HTTPS: setup code, exact Origin, private cookie, restart, 3-failure lockout, DB recovery, logout.")
+print("Owner HTTPS: setup code, exact Origin, private cookie, restart, lockout, recovery, and logout.")
+print("Owner workspace: page entry points, encrypted Notes, and revoked access.")
+if sys.platform.startswith("linux"):
+    print("Linux workspace: verified Files list and preview.")
