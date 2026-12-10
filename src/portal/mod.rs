@@ -8,6 +8,7 @@ pub(crate) mod gateway;
 mod jobs;
 mod knowledge;
 mod knowledge_models;
+mod local_pty;
 mod mcp_connect;
 mod member_tasks;
 mod models;
