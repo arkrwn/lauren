@@ -1,4 +1,3 @@
-mod terminal_worker;
 mod a2a;
 mod acp;
 mod actions;
@@ -27,6 +26,7 @@ mod reconnect;
 mod settings_store;
 mod telegram_poll;
 mod telegram_receipts;
+mod terminal_worker;
 mod voice;
 mod whatsapp;
 

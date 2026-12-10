@@ -89,7 +89,8 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|settings| settings.policy.requires_decision());
         if whatsapp_decision {
-            let Some(settings) = self.profile.hooks.system_one.as_ref().filter(|s| s.enabled) else {
+            let Some(settings) = self.profile.hooks.system_one.as_ref().filter(|s| s.enabled)
+            else {
                 return Ok(None);
             };
             if decision(&self.http, &self.name, settings, text)

@@ -50,8 +50,13 @@ fn whatsapp_seconds(value: &str) -> Result<u16> {
     if value.is_empty() {
         return Ok(0);
     }
-    let seconds: u16 = value.parse().context("Enter WhatsApp durations in seconds.")?;
-    ensure!(seconds <= 3600, "WhatsApp durations are limited to 3600 seconds.");
+    let seconds: u16 = value
+        .parse()
+        .context("Enter WhatsApp durations in seconds.")?;
+    ensure!(
+        seconds <= 3600,
+        "WhatsApp durations are limited to 3600 seconds."
+    );
     Ok(seconds)
 }
 fn join<T: ToString>(values: impl IntoIterator<Item = T>) -> String {

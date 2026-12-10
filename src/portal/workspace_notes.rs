@@ -337,7 +337,11 @@ impl Notes {
     }
 
     fn title_tag(&self, title: &str) -> [u8; 32] {
-        derive(&*self.link_key, b"lauren/notes/v1/title", &[title.as_bytes()])
+        derive(
+            &*self.link_key,
+            b"lauren/notes/v1/title",
+            &[title.as_bytes()],
+        )
     }
 
     fn set_links(&self, tx: &rusqlite::Transaction<'_>, id: &str, content: &Content) -> Result<()> {
@@ -385,7 +389,11 @@ impl Notes {
             let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
             let mut content = self.decrypt(&id, revision, sealed)?;
             let title = std::mem::take(&mut content.title);
-            Ok(Summary { id, revision, title })
+            Ok(Summary {
+                id,
+                revision,
+                title,
+            })
         })
         .collect()
     }
