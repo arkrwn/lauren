@@ -4970,21 +4970,35 @@ function setBotInspector(open, focus = false) {
   }
   if (focus) (open ? $("bot-inspector-close") : botInspectorToggle).focus({preventScroll:true});
 }
-setBotInspector(defaultBotInspector.matches);
-defaultBotInspector.addEventListener("change", event => {
-  setBotInspector(event.matches, !event.matches && botInspector.contains(document.activeElement));
-});
-botInspectorToggle.onclick = () => setBotInspector(botInspector.hidden,true);
+let inspectorWide = defaultBotInspector.matches;
+function syncInspectorViewport() {
+  const next=defaultBotInspector.matches;
+  if(next===inspectorWide) return;
+  inspectorWide=next;
+  setBotInspector(next,!next && botInspector.contains(document.activeElement));
+}
+function closeInspectorFromInput() {
+  syncInspectorViewport();
+  setBotInspector(false,true);
+}
+setBotInspector(inspectorWide);
+defaultBotInspector.addEventListener("change",syncInspectorViewport);
+botInspectorToggle.onclick = () => {
+  // The browser may deliver the breakpoint event after a tap. Apply the
+  // current default first, so that later event cannot undo this choice.
+  syncInspectorViewport();
+  setBotInspector(botInspector.hidden,true);
+};
 document.addEventListener("lauren:preview", () => {
   if (!botInspector.hidden) setBotInspector(false);
   if (!wideChat.matches && !$("chat-sidebar").hidden) setChatSidebar(false);
 });
-$("bot-inspector-close").onclick = () => setBotInspector(false,true);
+$("bot-inspector-close").onclick = closeInspectorFromInput;
 botInspector.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   event.preventDefault();
   event.stopPropagation();
-  setBotInspector(false,true);
+  closeInspectorFromInput();
 });
 $("chat-sidebar-toggle").addEventListener("click", () => {
   if (!wideChat.matches && !$("chat-sidebar").hidden && !botInspector.hidden) setBotInspector(false);
