@@ -104,7 +104,8 @@ const pages = {
   chat:["Workspace","Chat","Open a conversation."],
   tasks:["Workspace","Tasks","Work in progress and scheduled runs."],
   notes:["Workspace","Notes","Private Markdown notes."],
-  files:["Workspace","Files","Browse files made available to this profile."],
+  files:["Workspace","Files","Browse and preview files shared with this profile."],
+  terminal:["Workspace","Terminal","Manage this host with the owner’s private console."],
   memory:["Settings","Memory & knowledge","Manage the local references this profile can use in chat."],
   model:["Settings","Model","Provider, model, and fallbacks."],
   persona:["Settings","Persona","Control the identity and behavior files for this profile."],
@@ -141,6 +142,29 @@ function showSettingsNav(view) {
     }
   }
 }
+
+const settingsAliases = {
+  model:"llm routing provider fallback",vault:"credentials key secret token",memory:"brain map references",
+  account:"password login mfa totp passkey sign in",channels:"slack telegram whatsapp discord",
+  "users-groups":"team member permissions access",advanced:"skills tools automation",mcp:"tools integration",
+  appearance:"theme dark light font size", "data-control":"history backup import export privacy"
+};
+function renderSettingsMatches() {
+  const terms=$("settings-query").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const results=$("settings-matches");
+  results.replaceChildren();
+  for(const [id,[group,title,description]] of Object.entries(pages)){
+    if(!terms.length || group!=="Settings" || (id==="users-groups" && !teamEnabled))continue;
+    const haystack=[title,description,settingsAliases[id]||""].join(" ").toLocaleLowerCase();
+    if(!terms.every(term=>haystack.includes(term)))continue;
+    const row=document.createElement("li"), button=document.createElement("button");
+    button.type="button";button.textContent=title;button.dataset.panel=id;
+    row.append(button);results.append(row);
+  }
+  results.hidden=!results.childElementCount;
+  $("settings-no-matches").hidden=!terms.length || !results.hidden;
+}
+$("settings-query").addEventListener("input",renderSettingsMatches);
 
 function routeFromHash() {
   const value = location.hash.slice(1);
@@ -265,7 +289,8 @@ function showPanel(view) {
     taskWorkspace?.clear();
   }
   if (view !== "notes") ownerNotes?.clear();
-  if (view !== "files") {ownerFiles?.clear();ownerTerminal?.clear();}
+  if (view !== "files") ownerFiles?.clear();
+  if (view !== "terminal") ownerTerminal?.clear();
   if (view !== "gateway") closeGatewayUnlock();
   if (view !== "vault") {
     $("secret").reset();
@@ -291,6 +316,8 @@ function showPanel(view) {
   } else if (settingsDialog.open) {
     status("");
     document.querySelector("#main > .page-heading").after($("status"));
+    $("settings-query").value="";
+    renderSettingsMatches();
     settingsDialog.close();
   }
   $("page-group").textContent = workspaceGroup;
@@ -336,7 +363,8 @@ function showPanel(view) {
   if (view === "users-groups") void loadTeamSettings();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "notes" && selected && ownerAccounts) ownerNotes?.open(selected);
-  if (view === "files" && selected && ownerAccounts) {ownerFiles?.open(selected);ownerTerminal?.check();}
+  if (view === "files" && selected && ownerAccounts) ownerFiles?.open(selected);
+  if (view === "terminal" && selected && ownerAccounts) void ownerTerminal?.check();
   if (view === "chat" && selected) {
     renderBotInspector();
     refreshInspectorWhatsApp();
@@ -4218,6 +4246,7 @@ async function ownerEntry() {
     $("owner-logout").hidden = false;
     document.querySelector('#sections [data-panel="notes"]').hidden=false;
     document.querySelector('#sections [data-panel="files"]').hidden=false;
+    document.querySelector('#sections [data-panel="terminal"]').hidden=false;
     return;
   }
   registrationOpen = Boolean(info.registration_open);

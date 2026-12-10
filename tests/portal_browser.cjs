@@ -318,6 +318,13 @@ async function main() {
   assert.equal(await operations.evaluate(el=>el===document.activeElement),true,"keyboard focus stays on the chosen category");
   const operationPages = page.getByRole("navigation",{name:"Operations pages"});
   assert.deepEqual(await operationPages.getByRole("button").allTextContents(),["Channels","Gateway","Webhook","Voice","Tools & handoff","MCP servers"]);
+  await modal.getByLabel("Find a setting").fill("passkey");
+  const hits = modal.getByRole("list",{name:"Matching settings"});
+  await hits.getByRole("button",{name:"Account",exact:true}).click();
+  await modal.locator("#settings-page-title").filter({hasText:"Account"}).waitFor();
+  await modal.getByLabel("Find a setting").fill("not a setting");
+  await modal.getByText("No matching settings.",{exact:true}).waitFor();
+  await modal.getByLabel("Find a setting").clear();
   await settingsPage(page,"Webhook");
   assert.equal(new URL(page.url()).hash,"#webhook");
   await page.reload();

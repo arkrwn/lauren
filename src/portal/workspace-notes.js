@@ -296,7 +296,8 @@
     if(!host)return null;
     const bar=el("div"), status=el("p"), list=el("ul"), frame=el("div"), side=el("aside"), main=el("div");
     const form=el("form"), title=el("input"), body=el("textarea"), editor=el("div"), preview=el("div"), links=el("div");
-    const provenance=el("p");
+    const provenance=el("p"), empty=el("div"), libraryHeader=el("header"), modes=el("div");
+    const emptyTitle=el("h3","Your notes live here"), emptyText=el("p"), caption=el("p","Private to your account.");
     const formattingUI=formatting(body);
     const visualUI=visualFormatting(body,text=>{status.textContent=text;});
     const noteTitle=el("label","Title "), noteBody=el("label","Markdown "), filterLabel=el("label","Find notes ");
@@ -309,25 +310,49 @@
     const show=button("Preview",togglePreview);
     const visualToggle=button("Edit visually",toggleVisual);
     const remove=button("Delete note",()=>void mutate("delete"));
-    const close=button("Close editor",()=>{visual=false;visualUI.clear();editor.hidden=true;title.value=body.value="";formattingUI.clear();current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();});
+    const close=button("Close editor",()=>{visual=false;visualUI.clear();editor.hidden=true;title.value=body.value="";formattingUI.clear();current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();draw();});
     status.setAttribute("role","status");
-    list.className="record-list"; list.setAttribute("aria-label","Notes");
+    status.className="notes-status";
+    list.className="notes-list"; list.setAttribute("aria-label","Notes");
     frame.className="private-notes-layout";
+    side.className="notes-library";
+    libraryHeader.append(el("h2","Note library"),caption);
+    main.className="notes-desk";
+    empty.className="notes-empty";
+    empty.append(emptyTitle,emptyText);
+    editor.className="notes-editor";
+    title.placeholder="Untitled note";
+    body.placeholder="Start writing…";
+    provenance.className="note notes-provenance";
     filter.type="search";filter.maxLength=128;filter.autocomplete="off";filterLabel.append(filter);
     filter.oninput=draw;
     title.required=true; title.maxLength=256; title.autocomplete="off"; noteTitle.append(title);
     body.rows=12; body.maxLength=65536; body.autocomplete="off"; body.spellcheck=false; noteBody.append(body);
-    save.type="submit";
-    const actions=el("div");actions.className="button-row";actions.append(save,show,visualToggle,remove,close);
-    form.append(noteTitle,formattingUI.toolbar,noteBody,visualUI.toolbar,visualUI.root,actions); editor.append(provenance,form,formattingUI.link,preview,links); editor.hidden=true;
-    bar.className="button-row";bar.append(create,filterLabel);
-    side.append(bar,list);main.append(status,editor); frame.append(side,main);host.replaceChildren(frame);
+    save.type="submit";save.className="primary";create.className="quiet notes-create";
+    show.className=visualToggle.className=close.className="quiet";
+    remove.className="quiet notes-delete";
+    const actions=el("footer");actions.className="notes-actions";actions.append(save,close,remove);
+    modes.className="notes-modes";modes.setAttribute("role","group");modes.setAttribute("aria-label","Note editing modes");
+    modes.append(visualToggle,show);
+    preview.className="notes-preview";links.className="notes-links";
+    editor.append(provenance,form,formattingUI.link);editor.hidden=true;
+    form.append(noteTitle,modes,formattingUI.toolbar,noteBody,visualUI.toolbar,visualUI.root,preview,links,actions);
+    bar.className="notes-library-tools";bar.append(create,filterLabel);
+    side.append(libraryHeader,bar,list);main.append(status,empty,editor);frame.append(side,main);host.replaceChildren(frame);
     function draw() {
       const search=filter.value.trim().toLowerCase();
       list.replaceChildren(...notes.filter(n=>!search||n.title.toLowerCase().includes(search)).map(n=>{
-        const li=el("li");li.append(button(n.title,()=>void read(n.id)));return li;
+        const li=el("li"), item=button(n.title,()=>void read(n.id));
+        if(current?.id===n.id)item.setAttribute("aria-current","true");
+        li.append(item);return li;
       }));
-      if(!list.children.length)list.append(el("li",search?"No matches.":"No notes yet."));
+      if(!list.children.length){
+        const message=el("li",search?"No matches.":"No notes yet.");
+        message.className="note";list.append(message);
+      }
+      empty.hidden=editing || !scope || create.disabled;
+      emptyTitle.textContent=notes.length?"Open a note":"Your notes live here";
+      emptyText.textContent=notes.length?"Select one from the library, or start a new draft.":"Draft a note and save it here to come back to later.";
     }
     function clear() {
       generation++; scope=""; current=null; notes=[]; backlinks=[]; editing=false; busy=false; previewing=false; visual=false;
@@ -335,7 +360,7 @@
       list.replaceChildren(); preview.replaceChildren(); links.replaceChildren();
       formattingUI.clear();
       visualUI.clear();
-      editor.hidden=true;create.disabled=true;save.disabled=false;remove.disabled=false;
+      editor.hidden=empty.hidden=true;create.disabled=true;save.disabled=false;remove.disabled=false;
     }
     function edit(note) {
       if(!scope || busy)return;
@@ -347,7 +372,7 @@
       visual=false;visualUI.clear();
       provenance.textContent=note?.content?.knowledge_source ? "Copied from "+note.content.knowledge_source : "";
       editing=true; editor.hidden=false;
-      previewing=false;renderPreview();
+      previewing=false;renderPreview();draw();
       title.focus();
     }
     function renderPreview() {
@@ -357,6 +382,8 @@
       show.hidden=visual;
       visualToggle.hidden=previewing;
       visualToggle.textContent=visual?"Edit Markdown":"Edit visually";
+      visualToggle.setAttribute("aria-pressed",String(visual));
+      show.setAttribute("aria-pressed",String(previewing));
       show.textContent=previewing?"Edit Markdown":"Preview";
       preview.replaceChildren();links.replaceChildren();
       remove.hidden=!current;

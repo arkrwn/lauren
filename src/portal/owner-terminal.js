@@ -32,11 +32,13 @@
     start.append(passwordLabel, codeLabel, open);
     close.type = interrupt.type = "button";
     command.append(inputLabel, send, interrupt, close);
-    host.replaceChildren(el("h2", "Private terminal"), status, start, output, command);
-    let id = "", generation = 0, timer = null, busy = false, decoder = new TextDecoder();
+    const details=el("p","Owner only. Unlock with your password and a fresh authenticator code.");
+    details.className="note";
+    host.replaceChildren(el("h2", "Private terminal"), details, status, start, output, command);
+    let id = "", generation = 0, timer = null, busy = false, available = false, decoder = new TextDecoder();
     const pending = [], queueLimit = 4;
     function draw() {
-      start.hidden = Boolean(id);
+      start.hidden = !available || Boolean(id);
       command.hidden = output.hidden = !id;
       open.disabled = busy;
       send.disabled = interrupt.disabled = pending.length >= queueLimit;
@@ -52,17 +54,26 @@
       if (previous) void request("close", {id:previous}).catch(() => {});
     }
     function clear() {
+      available = false;
       disconnect();
       status.textContent = "";
-      host.hidden = true;
     }
     async function check() {
       const mark = generation;
+      status.textContent = "Checking terminal availability…";
       try {
         const result = await request("status", {});
-        if (mark === generation) host.hidden = !result.enabled;
-      } catch {
-        if (mark === generation) host.hidden = true;
+        if (mark !== generation) return;
+        available = result.enabled === true;
+        status.textContent = available ? "" : "Terminal is not enabled on this host.";
+      } catch (error) {
+        if (mark !== generation) return;
+        available = false;
+        status.textContent = error.status === 404
+          ? "Terminal is available only on an enabled private Linux portal. Use the private SSH-forwarded portal, not the public URL."
+          : error.message;
+      } finally {
+        if (mark === generation) draw();
       }
     }
     function queue(value) {
@@ -99,7 +110,7 @@
     }
     start.onsubmit = async event => {
       event.preventDefault();
-      if (busy || id) return;
+      if (!available || busy || id) return;
       const mark = generation;
       busy=true;draw();
       try {
