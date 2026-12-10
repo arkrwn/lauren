@@ -13,9 +13,10 @@ loopback portal through Cloudflare Tunnel or a reverse proxy.
    additional local user, service or worker socket is required.
 2. Set `LAUREN_PRIVATE_TERMINAL_ENABLED=1` for the loopback portal and enroll
    the owner authenticator. The standard security audit spool must be active.
-3. Sign in as the owner, then open **Files → Private terminal** and verify
-   the owner password and a fresh authenticator code. Members, model tools
-   and task runners cannot open or drive the terminal.
+3. Sign in as the owner and select **Terminal** in the dock. In **Private terminal**,
+   enter the owner password and a fresh authenticator code, then select
+   **Unlock terminal**. Members, model tools and task runners cannot open or
+   drive the terminal.
 
 The shell starts in the service account's home with a cleared environment.
 Commands use normal OS permissions and network access; an installed `ssh`
