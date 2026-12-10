@@ -9,6 +9,7 @@ mod jobs;
 mod knowledge;
 mod knowledge_models;
 mod mcp_connect;
+mod member_tasks;
 mod models;
 mod owner_passkey;
 mod pairing;
@@ -662,6 +663,11 @@ impl App {
                     "text/javascript; charset=utf-8",
                     include_str!("workspace-notes.js"),
                 ),
+                "/member-tasks.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("member-tasks.js"),
+                ),
                 "/task-workspace.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -727,6 +733,7 @@ impl App {
                 | "/api/team/workspace"
                 | "/api/workspace/notes"
                 | "/api/workspace/files"
+                | "/api/workspace/tasks"
         );
         let passkey_route = route.starts_with("/api/account/passkey/");
         let passkey_attempt = passkey_route
@@ -777,6 +784,8 @@ impl App {
                     chat::CHAT_REQUEST_LIMIT
                 } else if route == "/api/workspace/notes" {
                     420_000
+                } else if route == "/api/workspace/tasks" {
+                    30_000
                 } else if route == "/api/knowledge" {
                     550_000
                 } else if passkey_route {
@@ -885,6 +894,10 @@ impl App {
             return match &self.accounts {
                 Some(accounts) if route == "/api/workspace/files" => {
                     workspace_portal::files(Arc::clone(accounts), self.path.clone(), session, body)
+                        .await
+                }
+                Some(accounts) if route == "/api/workspace/tasks" => {
+                    member_tasks::handle(Arc::clone(accounts), self.path.clone(), session, body)
                         .await
                 }
                 Some(accounts) if route == "/api/workspace/notes" => {

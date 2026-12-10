@@ -2930,6 +2930,7 @@ const memberNotes=window.laurenWorkspaceNotes?.mount($("member-notes"),notesRequ
 const filesRequest=body=>api("workspace/files",body);
 const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest);
 const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest);
+const memberTasks=window.laurenMemberTasks?.mount($("member-tasks"),body=>api("workspace/tasks",body));
 async function refreshTasks() {
   clearTimeout(taskTimer);
   const epoch = ++taskEpoch, name = selected, list = $("job-list"), status = $("job-status");
@@ -4078,6 +4079,7 @@ function clearBrowserSession() {
   memberNotes?.clear();
   ownerFiles?.clear();
   memberFiles?.clear();
+  memberTasks?.clear();
   correctionUndo = null;
   for (const state of chats.values()) for (const thread of state.threads) delete thread.memoryProof;
   document.querySelectorAll(".memory-proof").forEach(node=>node.remove());
@@ -4217,6 +4219,9 @@ function showTeamEntry(info) {
   $("member-files").hidden=phase!==2 || !member?.workspace?.includes("files");
   if(!$("member-files").hidden) memberFiles?.open(member.profile);
   else memberFiles?.clear();
+  $("member-tasks").hidden=phase!==2 || !member?.workspace?.includes("tasks");
+  if(!$("member-tasks").hidden) memberTasks?.open(member.profile,Boolean(member.chat));
+  else memberTasks?.clear();
   const granted=phase===2 ? (member?.tools ?? []).filter(t=>Object.hasOwn(teamToolLabels,t)) : [];
   $("team-tools").hidden=!granted.length;
   $("team-tools").elements.tool.replaceChildren(...granted.map(t=>new Option(teamToolLabels[t],t)));
@@ -4532,7 +4537,7 @@ $("team-add-group").onclick=()=>{
   $("team-group-editor").open=true;
   form.elements.namedItem("name").focus();
 };
-const workspaceLabels=Object.freeze({notes:"Notes",files:"Files"});
+const workspaceLabels=Object.freeze({notes:"Notes",files:"Files",tasks:"Tasks"});
 function workspaceChecks(parent,current,legend) {
   const section=document.createElement("fieldset"), heading=document.createElement("legend"), fields=new Map();
   heading.textContent=legend;section.append(heading);

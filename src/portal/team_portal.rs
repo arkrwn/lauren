@@ -51,11 +51,13 @@ fn authorize_member(
     token: &str,
     original: &MemberAccess,
     chat: bool,
+    require_tasks: bool,
 ) -> Result<bool> {
     Ok(accounts.store.member(token)?.is_some_and(|m| {
         m.phase == 2
             && m.profile == original.profile
             && m.username == original.username
+            && (!require_tasks || m.workspace.contains(&super::workspace_access::Permission::Tasks))
             && if chat { m.chat } else { m.knowledge }
     }))
 }
@@ -74,7 +76,7 @@ pub(super) async fn handle(
         let Ok(action) = serde_json::from_value::<Workspace>(body) else {
             return error(StatusCode::BAD_REQUEST, "Invalid workspace request.");
         };
-        return match workspace(accounts, path, session, action).await {
+        return match workspace(accounts, path, session, action, None).await {
             Ok(Some(value)) if value.get("error").is_some() => data(StatusCode::BAD_REQUEST, value),
             Ok(Some(value)) => data(StatusCode::OK, value),
             Ok(None) => error(StatusCode::FORBIDDEN, "This group cannot use that feature."),
@@ -184,11 +186,27 @@ fn member_history_store<'a>(
     }
 }
 
+pub(super) async fn task_answer(
+    accounts: Arc<PortalAccounts>,
+    path: PathBuf,
+    session: Zeroizing<String>,
+    name: &str,
+    prompt: String,
+) -> Result<Option<String>> {
+    let value = workspace(
+        accounts, path, session,
+        Workspace::Chat { prompt, conversation: None, include_recent: false },
+        Some(name),
+    ).await?;
+    Ok(value.and_then(|response| response["reply"].as_str().map(str::to_owned)))
+}
+
 async fn workspace(
     accounts: Arc<PortalAccounts>,
     path: PathBuf,
     session: Zeroizing<String>,
     action: Workspace,
+    task_profile: Option<&str>,
 ) -> Result<Option<Value>> {
     let _permit = MEMBER_IO
         .try_acquire()
@@ -200,7 +218,12 @@ async fn workspace(
     else {
         return Ok(None);
     };
-    if member.phase != 2 {
+    if member.phase != 2
+        || task_profile.is_some_and(|profile| {
+            member.profile != profile
+                || !member.workspace.contains(&super::workspace_access::Permission::Tasks)
+        })
+    {
         return Ok(None);
     }
     match action {
@@ -231,7 +254,7 @@ async fn workspace(
                 "Invalid search."
             );
             tokio::task::spawn_blocking(move || {
-                if !authorize_member(&accounts, &session, &member, false)? {
+                if !authorize_member(&accounts, &session, &member, false, task_profile.is_some())? {
                     return Ok(None);
                 }
                 let (_, cfg) = settings_store::snapshot(&path)?;
@@ -240,7 +263,7 @@ async fn workspace(
                 }
                 let results =
                     knowledge::search_shared(&path, &member.profile, &query, &member.sources)?;
-                if !authorize_member(&accounts, &session, &member, false)? {
+                if !authorize_member(&accounts, &session, &member, false, task_profile.is_some())? {
                     return Ok(None);
                 }
                 Ok(Some(json!({"results":results})))
@@ -321,7 +344,7 @@ async fn workspace(
                 prompt,
             }
             .answer_with_credentials(
-                || authorize_member(&accounts, &session, &member, true),
+                || authorize_member(&accounts, &session, &member, true, task_profile.is_some()),
                 |_| {
                     key.as_ref()
                         .map(|value| value.to_string())
@@ -329,7 +352,7 @@ async fn workspace(
                 },
             )
             .await?;
-            if !authorize_member(&accounts, &session, &member, true)? {
+            if !authorize_member(&accounts, &session, &member, true, task_profile.is_some())? {
                 return Ok(None);
             }
             if let Some(reference) = conversation {
