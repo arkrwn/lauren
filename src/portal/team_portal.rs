@@ -237,6 +237,7 @@ async fn workspace(
     {
         return Ok(None);
     }
+    let task_only = task_profile.is_some();
     match action {
         Workspace::Tool { tool, input } if member.tools.contains(&tool) => {
             let permitted = || -> Result<bool> {
@@ -265,7 +266,7 @@ async fn workspace(
                 "Invalid search."
             );
             tokio::task::spawn_blocking(move || {
-                if !authorize_member(&accounts, &session, &member, false, task_profile.is_some())? {
+                if !authorize_member(&accounts, &session, &member, false, task_only)? {
                     return Ok(None);
                 }
                 let (_, cfg) = settings_store::snapshot(&path)?;
@@ -274,7 +275,7 @@ async fn workspace(
                 }
                 let results =
                     knowledge::search_shared(&path, &member.profile, &query, &member.sources)?;
-                if !authorize_member(&accounts, &session, &member, false, task_profile.is_some())? {
+                if !authorize_member(&accounts, &session, &member, false, task_only)? {
                     return Ok(None);
                 }
                 Ok(Some(json!({"results":results})))
@@ -355,7 +356,7 @@ async fn workspace(
                 prompt,
             }
             .answer_with_credentials(
-                || authorize_member(&accounts, &session, &member, true, task_profile.is_some()),
+                || authorize_member(&accounts, &session, &member, true, task_only),
                 |_| {
                     key.as_ref()
                         .map(|value| value.to_string())
@@ -363,7 +364,7 @@ async fn workspace(
                 },
             )
             .await?;
-            if !authorize_member(&accounts, &session, &member, true, task_profile.is_some())? {
+            if !authorize_member(&accounts, &session, &member, true, task_only)? {
                 return Ok(None);
             }
             if let Some(reference) = conversation {
