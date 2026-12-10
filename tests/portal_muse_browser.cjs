@@ -103,7 +103,12 @@ const run=async()=>{
   await page.getByText("Run a worker or consult another bot",{exact:true}).click();
   await page.getByLabel("Task to share").fill("Rangkum catatan onboarding");
   await page.getByRole("button",{name:"Run task",exact:true}).click();
-  await page.locator("#job-list").getByText(/Result: Bisa/).first().waitFor();
+  const tasks=page.locator("#task-workspace");
+  await tasks.getByLabel("Filter tasks").fill("Rangkum catatan onboarding");
+  await tasks.getByRole("table",{name:"Completed tasks",exact:true}).getByRole("button",{name:/^Task #/}).click();
+  const taskInspector=tasks.getByRole("complementary",{name:"Task inspector"});
+  await taskInspector.getByRole("button",{name:"Output",exact:true}).click();
+  await taskInspector.getByText(/Bisa/).waitFor();
   await nav.getByRole("button",{name:"Chat",exact:true}).click();
   const recent=inspector.locator("#bot-inspector-tasks");
   await recent.getByText("Rangkum catatan onboarding",{exact:true}).waitFor();

@@ -87,13 +87,25 @@ async function tasks(url, mobile = false) {
   const page = await ctx.newPage();
   await page.goto(url);
   await page.locator("#sections").getByRole("button", {name:"Tasks",exact:true}).click();
-  return {ctx,page,row:row(page,task),complete:row(page,completeTask)};
+  return {ctx,page};
 }
-function row(page, text) {
-  return page.locator("#job-list > li").filter({hasText:text});
-}
-function checkpoint(locator, state) {
-  return locator.and(locator.page().locator(`[data-checkpoint="${state}"]`));
+async function inspectRun(page, prompt, group, checkpoint, output) {
+  const workspace = page.locator("#task-workspace");
+  await workspace.getByLabel("Filter tasks").fill(prompt);
+  await workspace.getByRole("table",{name:group+" tasks",exact:true})
+    .getByRole("button",{name:/^Task #/}).click();
+  const run = workspace.getByRole("complementary",{name:"Task inspector"});
+  await run.getByText(prompt,{exact:true}).waitFor();
+  await run.getByRole("button",{name:"Details",exact:true}).click();
+  await run.getByText(new RegExp("Checkpoint: "+checkpoint+"(?:\\s|$)")).waitFor();
+  const info = await run.locator("pre").textContent();
+  const ref = info.match(/^Run reference: ([0-9a-f]{64})$/m);
+  assert.ok(ref,"durable task shows its stable reference");
+  if (output) {
+    await run.getByRole("button",{name:"Output",exact:true}).click();
+    await run.getByText(output).waitFor();
+  }
+  return ref[1];
 }
 async function schedule(page, prompt, due) {
   const form = page.locator("#schedule-form");
@@ -103,7 +115,7 @@ async function schedule(page, prompt, due) {
   await form.getByRole("checkbox", {name:"Let this profile send the task to its model at that time"}).check();
   await form.getByRole("checkbox", {name:"Keep this schedule after portal restart"}).check();
   await form.getByRole("button", {name:"Schedule task",exact:true}).click();
-  await checkpoint(row(page,prompt),"pending").waitFor();
+  return inspectRun(page,prompt,"Scheduled","pending");
 }
 (async () => {
   await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
@@ -126,32 +138,26 @@ soul = "Synthetic private assistant"
   const first = await tasks(firstUrl);
   // The normal browser control exposes minutes, not seconds.
   const due = new Date(Math.ceil((Date.now()+24_000)/60_000)*60_000);
-  await schedule(first.page,task,due);
-  await schedule(first.page,completeTask,due);
+  const refs = [await schedule(first.page,task,due),await schedule(first.page,completeTask,due)];
   assert.equal(modelRequests.length, 0);
-  const refs = [await first.row.getAttribute("data-run-ref"),await first.complete.getAttribute("data-run-ref")];
   assert.match(refs[0], /^[0-9a-f]{64}$/);
   assert.match(refs[1], /^[0-9a-f]{64}$/);
   assert.notEqual(refs[0],refs[1]);
 
   const mobile = await tasks(firstUrl,true);
-  await checkpoint(mobile.row,"pending").waitFor();
-  assert.equal(await mobile.row.getAttribute("data-run-ref"),refs[0]);
-  assert.equal(await mobile.complete.getAttribute("data-run-ref"),refs[1]);
+  assert.equal(await inspectRun(mobile.page,task,"Scheduled","pending"),refs[0]);
+  assert.equal(await inspectRun(mobile.page,completeTask,"Scheduled","pending"),refs[1]);
   assert.equal(modelRequests.length,0,"opening Tasks on another device does not dispatch");
   await mobile.ctx.close();
   await first.ctx.close();
   await stop();
 
   const second = await tasks(await launch(env),true);
-  await checkpoint(second.row,"pending").waitFor();
-  assert.equal(await second.row.getAttribute("data-run-ref"),refs[0]);
+  assert.equal(await inspectRun(second.page,task,"Scheduled","pending"),refs[0]);
   assert.equal(modelRequests.length, 0, "opening Tasks does not call the model");
   await Promise.race([sawModel, wait(90_000).then(() => { throw Error("Scheduled task never reached provider"); })]);
-  await checkpoint(second.row,"claimed").waitFor();
-  await checkpoint(second.complete,"completed").waitFor();
-  assert.equal(await second.row.getAttribute("data-run-ref"),refs[0]);
-  assert.equal(await second.complete.getAttribute("data-run-ref"),refs[1]);
+  assert.equal(await inspectRun(second.page,task,"Running","claimed"),refs[0]);
+  assert.equal(await inspectRun(second.page,completeTask,"Completed","completed",completedReply),refs[1]);
   assert.equal(modelRequests.length, 2);
   assert.deepEqual(modelRequests.map(r=>r.messages.filter(i => i.role === "user").map(i => i.content)).sort(),
     [[task],[completeTask]].sort());
@@ -166,15 +172,13 @@ soul = "Synthetic private assistant"
   await second.ctx.close();
 
   const third = await tasks(await launch(env));
-  await checkpoint(third.row,"interrupted").filter({hasText:"Not rerun automatically"}).waitFor();
-  await checkpoint(third.complete,"completed").filter({hasText:completedReply}).waitFor();
-  assert.equal(await third.row.getAttribute("data-run-ref"),refs[0]);
-  assert.equal(await third.complete.getAttribute("data-run-ref"),refs[1]);
+  assert.equal(await inspectRun(third.page,task,"Needs review","interrupted",/Not rerun automatically/),refs[0]);
+  assert.equal(await inspectRun(third.page,completeTask,"Completed","completed",completedReply),refs[1]);
   await third.page.getByRole("button",{name:"Drafts",exact:true}).click();
   await third.page.getByRole("article").filter({hasText:completeTask}).getByText("Reviewed locally",{exact:true}).waitFor();
   await third.page.getByRole("button",{name:"Runs",exact:true}).click();
   await third.page.reload();
-  await checkpoint(third.row,"interrupted").filter({hasText:"Not rerun automatically"}).waitFor();
+  assert.equal(await inspectRun(third.page,task,"Needs review","interrupted",/Not rerun automatically/),refs[0]);
   await wait(500);
   assert.equal(modelRequests.length, 2, "no duplicate provider call after restart and reload");
   console.log("Durable Tasks browser: desktop/mobile, stable refs, restored pending, claimed once, saved and reviewed completion, interruption shown, no replay or history.");

@@ -293,7 +293,13 @@ async function main() {
   await modal.waitFor({state:"hidden"});
   await page.goForward();
   await modal.locator("#settings-page-title").filter({hasText:"Model"}).waitFor();
-  assert.deepEqual(await page.locator("#sections button").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Settings"]);
+  const tokenDock = page.locator("#sections");
+  assert.deepEqual(await tokenDock.locator("button:visible").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),["Overview","Chat","Tasks","Settings"]);
+  for (const panel of ["notes","files"]) {
+    const entry=tokenDock.locator(`button[data-panel="${panel}"]`);
+    assert.equal(await entry.count(),1,`${panel} has a dedicated workspace control`);
+    assert.equal(await entry.isVisible(),false,`${panel} requires an authenticated workspace account`);
+  }
   const categories = page.getByRole("navigation",{name:"Settings categories"});
   assert.deepEqual(await categories.getByRole("button").allTextContents(),["Configurations","Operations","Appearance","Data Control","Account"]);
   assert.equal(await categories.getByRole("button",{name:"Configurations"}).getAttribute("aria-pressed"),"true");
@@ -552,7 +558,17 @@ async function main() {
   await waitText(page.locator("#chat-status"),"1 replied turns");
   await workspacePage(page,"Tasks",{timeout:4000});
   await waitText(page.locator("#page-title"),"Tasks");
-  await waitText(page.locator("#job-list"),"No jobs yet");
+  const tasks = page.locator("#task-workspace");
+  const taskFilter = tasks.getByLabel("Filter tasks");
+  const taskInspector = tasks.getByRole("complementary",{name:"Task inspector"});
+  const taskButtons = status => tasks.getByRole("table",{name:status+" tasks",exact:true}).getByRole("button",{name:/^Task #/});
+  const inspectTask = async (prompt,status) => {
+    await taskFilter.fill(prompt);
+    await taskButtons(status).first().click({timeout:5000});
+    await taskInspector.getByText(prompt,{exact:true}).waitFor();
+    return taskInspector;
+  };
+  await tasks.getByText("No jobs yet.",{exact:true}).waitFor();
   await page.getByText("Run a worker or consult another bot").click();
   await page.getByLabel("Job type").selectOption("consult");
   await page.getByLabel("Target bot").selectOption("work");
@@ -565,7 +581,9 @@ async function main() {
   await page.getByLabel("Task to share").fill("Browser synthetic worker");
   assert.equal(await page.locator('#job-form input[type="password"]').count(),0);
   await page.getByRole("button",{name:"Run task",exact:true}).click();
-  await waitText(page.locator("#job-list"),"Result: Browser fixture chat reply");
+  await inspectTask("Browser synthetic worker","Completed");
+  await taskInspector.getByRole("button",{name:"Output",exact:true}).click();
+  await taskInspector.getByText("Browser fixture chat reply",{exact:true}).waitFor();
   assert.equal(chatCalls,2);
   await page.getByRole("button",{name:"Drafts",exact:true}).click({timeout:4000});
   const draft = page.getByRole("article").filter({hasText:"Browser synthetic worker"});
@@ -589,10 +607,11 @@ async function main() {
   await page.getByLabel("Task to share").fill("Browser stop running worker");
   assert.equal(await page.locator('#job-form input[type="password"]').count(),0);
   await page.getByRole("button",{name:"Run task",exact:true}).click();
-  const runningJob = page.locator("#job-list li").filter({hasText:"Browser stop running worker"});
-  await runningJob.getByRole("button",{name:"Stop task",exact:true}).click();
-  await waitText(runningJob,"cancelled");
-  assert(!(await runningJob.innerText()).includes("Late browser worker answer"));
+  await inspectTask("Browser stop running worker","Running");
+  await taskInspector.getByRole("button",{name:"Stop task",exact:true}).click();
+  await taskInspector.getByText("Cancelled",{exact:true}).waitFor();
+  await taskInspector.getByRole("button",{name:"Output",exact:true}).click();
+  assert(!(await taskInspector.innerText()).includes("Late browser worker answer"));
   await page.getByText("Schedule once",{exact:true}).click({timeout:4000});
   const scheduleForm = page.locator("#schedule-form");
   await scheduleForm.getByLabel("Scheduled task").fill("Browser cancelled schedule");
@@ -602,11 +621,11 @@ async function main() {
   await scheduleForm.getByRole("checkbox",{name:/Let this profile/}).check();
   await scheduleForm.getByRole("checkbox",{name:"Keep this schedule after portal restart",exact:true}).check({timeout:4000});
   await scheduleForm.getByRole("button",{name:"Schedule task",exact:true}).click();
-  const scheduled = page.locator("#job-list li").filter({hasText:"Browser cancelled schedule"});
-  await waitText(scheduled,"scheduled");
-  await waitText(scheduled,"Survives portal restart");
-  await scheduled.getByRole("button",{name:"Cancel schedule",exact:true}).click();
-  await waitText(scheduled,"cancelled");
+  await inspectTask("Browser cancelled schedule","Scheduled");
+  await taskInspector.getByRole("button",{name:"Details",exact:true}).click();
+  await taskInspector.getByText(/Durable run/).waitFor();
+  await taskInspector.getByRole("button",{name:"Cancel schedule",exact:true}).click();
+  await taskInspector.getByText("Cancelled",{exact:true}).waitFor();
   await page.getByText("Schedule recurring plan",{exact:true}).click({timeout:4000});
   const planForm = page.locator("#recurring-form");
   await planForm.getByLabel("Recurring task").fill("Browser synthetic recurring plan");
@@ -615,20 +634,20 @@ async function main() {
   await planForm.getByRole("checkbox").check();
   await planForm.getByRole("button",{name:"Schedule plan",exact:true}).click();
   await waitText(page.locator("#recurring-status"),"2 runs scheduled");
-  const planRows = page.locator("#job-list li").filter({hasText:"Browser synthetic recurring plan"});
-  await planRows.nth(1).waitFor();
-  assert.equal(await planRows.count(),2);
-  await planRows.first().getByRole("button",{name:"Cancel future repeats",exact:true}).click();
-  await waitText(page.locator("#job-status"),"Cancelled 2 pending runs");
-  await planRows.filter({hasText:"cancelled"}).nth(1).waitFor();
-  assert.equal(await planRows.filter({hasText:"cancelled"}).count(),2);
+  await inspectTask("Browser synthetic recurring plan","Scheduled");
+  await taskButtons("Scheduled").nth(1).waitFor();
+  assert.equal(await taskButtons("Scheduled").count(),2);
+  await taskInspector.getByRole("button",{name:"Cancel future repeats",exact:true}).click();
+  await waitText(tasks.getByRole("status"),"Future repeats cancelled.");
+  await taskButtons("Cancelled").nth(1).waitFor();
+  assert.equal(await taskButtons("Cancelled").count(),2);
 
 
   await pickProfile(page,"work");
-  await waitText(page.locator("#job-list"),"No jobs yet");
-  assert(!(await page.locator("#job-list").innerText()).includes("Browser stop running worker"));
+  await tasks.getByText("No jobs yet.",{exact:true}).waitFor();
+  assert(!(await tasks.innerText()).includes("Browser stop running worker"));
   await pickProfile(page,"personal");
-  await waitText(runningJob,"cancelled");
+  await inspectTask("Browser stop running worker","Cancelled");
   await workspacePage(page,"Chat");
   await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("/activity");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
@@ -828,7 +847,8 @@ async function main() {
       await page.getByRole("heading",{level:1,name,exact:true}).waitFor();
     }
   };
-  assert.equal(await page.locator("#sections [data-panel]").count(),4,"Only Settings appears in the main menu");
+  assert.deepEqual(await tokenDock.locator("button:visible").evaluateAll(els=>els.map(el=>el.getAttribute("aria-label"))),
+    ["Overview","Chat","Tasks","Settings"],"mobile token dock keeps account-only workspace controls hidden");
   await mobileNav("Appearance");
   const appearanceForm = page.locator("#appearance-form");
   await appearanceForm.waitFor();
@@ -1148,10 +1168,10 @@ async function main() {
   await temporaryHistory.waitFor();
   assert(await temporaryHistory.isChecked());
   await mobileNav("Tasks");
-  await waitText(page.locator("#job-list"),"No jobs yet");
+  await tasks.getByText("No jobs yet.",{exact:true}).waitFor();
   await page.reload();
   await waitText(page.locator("#page-title"),"Tasks");
-  await waitText(page.locator("#job-list"),"No jobs yet");
+  await tasks.getByText("No jobs yet.",{exact:true}).waitFor();
   await mobileNav("Tools & handoff");
   await page.getByRole("textbox",{name:"Skill name"}).fill("fixture-skill");
   await page.getByRole("textbox",{name:"Instructions",exact:true}).fill("Use the fixture convention.");
