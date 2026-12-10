@@ -53,6 +53,22 @@ const run=async()=>{
   browser=await chromium.launch({executablePath:process.env.LAUREN_TEST_CHROMIUM || undefined,args:["--disable-background-networking","--disable-sync"]});
   const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:950},reducedMotion:"reduce"});
   await ctx.route("**/*", r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  // Allow a real resize to change matches but hold event delivery until
+  // after a user explicitly opens Bot details on the new viewport.
+  await ctx.addInitScript(()=>{
+    const original=window.matchMedia.bind(window);
+    window.matchMedia=query=>{
+      const list=original(query);
+      if(query!=="(min-width: 1180px)") return list;
+      const listen=list.addEventListener.bind(list);
+      list.addEventListener=(type,listener,options)=>listen(type,event=>{
+        if(type==="change" && window.fixtureHoldInspectorBreakpoint) {
+          window.fixtureApplyInspectorBreakpoint=()=>listener.call(list,event);
+        } else listener.call(list,event);
+      },options);
+      return list;
+    };
+  });
   const page=await ctx.newPage(), errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   await page.goto(url);
@@ -138,14 +154,19 @@ const run=async()=>{
   await modal.waitFor({state:"hidden"});
   assert.equal(await prompt.inputValue(),draft,"settings keeps the chat draft");
   assert(await settings.evaluate(el=>document.activeElement===el),"settings restores keyboard focus");
+  await page.evaluate(()=>{window.fixtureHoldInspectorBreakpoint=true;});
   await page.setViewportSize({width:390,height:844});
-  if (await inspector.isVisible()) {
-    const close=inspector.getByRole("button",{name:/close/i}).first();
-    if (await close.isVisible()) await close.click();
-    else await toggle.click();
+  await page.waitForFunction(()=>typeof window.fixtureApplyInspectorBreakpoint==="function");
+  if(await inspector.isVisible()) {
+    await inspector.getByRole("button",{name:/close/i}).first().click();
   }
   await toggle.click();
   await inspector.waitFor();
+  await page.evaluate(()=>{
+    window.fixtureHoldInspectorBreakpoint=false;
+    window.fixtureApplyInspectorBreakpoint();
+  });
+  assert.equal(await inspector.isVisible(),true,"A delayed breakpoint notification must not undo a mobile user action");
   const rect=await inspector.boundingBox();
   assert(rect.x>=0 && rect.x+rect.width<=391,"mobile inspector stays inside viewport");
   const close=inspector.getByRole("button",{name:/close/i}).first();
