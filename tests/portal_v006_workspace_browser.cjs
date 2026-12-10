@@ -48,6 +48,7 @@ async function run() {
   await page.goto(claim.trim());
   assert.equal((await request(page,"workspace/notes",{...base,op:"list"})).status,401);
   assert.equal((await request(page,"workspace/files",{...base,op:"list"})).status,401);
+  assert.notEqual((await request(page,"workspace/terminal/status",{})).status,200);
   const form=page.locator("#owner-form");
   await form.getByLabel("Username").fill("workspace.owner");
   await form.getByLabel("Password",{exact:true}).fill(password);
@@ -78,6 +79,11 @@ async function run() {
   assert.equal(listed.cache,"no-store");
   const [note]=listed.value.notes;
   assert.equal(note.title,title);
+  const backlink=await request(page,"workspace/notes",{...base,op:"create",
+    title:"Fixture note with backlink",markdown:"See [["+title+"]]."});
+  assert.equal(backlink.status,200);
+  const linking=await request(page,"workspace/notes",{...base,op:"get",id:note.id});
+  assert.deepEqual(linking.value.backlinks.map(n=>n.id),[backlink.value.id]);
   const db=fs.readFileSync(place("state/private-notes/notes.sqlite3"));
   assert.ok(!db.includes(title));assert.ok(!db.includes(markdown));
   const stale=await request(page,"workspace/notes",{...base,op:"update",id:note.id,revision:0,title,markdown:"stale"});
@@ -124,7 +130,7 @@ async function run() {
   assert.equal(factor.status,200);
   assert.equal((await request(page,"account/totp/confirm",{current:password,code:totp(factor.value.secret)})).status,200);
   assert.equal((await admin({op:"save_group",name:"fixture",profile:"personal",chat:false,knowledge:false})).status,200);
-  assert.equal((await admin({op:"save_workspace",group:"fixture",allowed:["notes","files"]})).status,200);
+  assert.equal((await admin({op:"save_workspace",group:"fixture",allowed:["notes","files","tasks"]})).status,200);
   const invite=await admin({op:"invite",username:"fixture.member",group:"fixture"});
   assert.equal(invite.status,200);
   const memberCtx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:840}});
@@ -144,11 +150,26 @@ async function run() {
   assert.equal((await action("workspace/notes",{name:"elsewhere",op:"list"})).status,403);
   assert.equal((await action("workspace/notes",{...base,op:"copy_knowledge",title:knowledgeName,revision:"fixture"})).status,403);
   assert.equal((await action("workspace/files",{...base,op:"list"})).status,200);
+  assert.notEqual((await action("workspace/terminal/status",{})).status,200);
+  const memberTask=await action("workspace/tasks",{...base,op:"create",
+    title:"Member private task",instructions:"Synthetic work item."});
+  assert.equal(memberTask.status,200);
+  assert.equal(memberTask.value.task.phase,"pending");
+  assert.equal((await request(page,"workspace/tasks",{...base,op:"open",id:memberTask.value.id})).status,404);
+  assert.equal((await action("workspace/tasks",{name:"elsewhere",op:"list"})).status,403);
+  const refused=await action("workspace/tasks",{...base,op:"run",id:memberTask.value.id,
+    revision:memberTask.value.revision});
+  assert.notEqual(refused.value.task?.phase,"done");
+  assert.equal((await action("workspace/tasks",{...base,op:"run",id:memberTask.value.id,
+    revision:0})).status,409);
+  const taskBytes=fs.readFileSync(place("state/private-member-tasks/notes.sqlite3"));
+  assert.ok(!taskBytes.includes("Member private task"));
   const memberNote=await action("workspace/notes",{...base,op:"create",title:"Member private note",markdown:"Private."});
   assert.equal(memberNote.status,200);
   assert.equal((await request(page,"workspace/notes",{...base,op:"get",id:memberNote.value.id})).status,404);
-  assert.equal((await admin({op:"restrict_workspace",username:"fixture.member",denied:["notes"]})).status,200);
+  assert.equal((await admin({op:"restrict_workspace",username:"fixture.member",denied:["notes","tasks"]})).status,200);
   assert.equal((await list()).status,403);
+  assert.equal((await action("workspace/tasks",{...base,op:"list"})).status,403);
   await memberCtx.close();
   assert.deepEqual(errors,[]);
   console.log("PASS: invited member MFA and RBAC, account/profile isolation, immediate revocation, and no member access to Knowledge import.");
