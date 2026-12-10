@@ -260,7 +260,7 @@ function showPanel(view) {
     taskWorkspace?.clear();
   }
   if (view !== "notes") ownerNotes?.clear();
-  if (view !== "files") ownerFiles?.clear();
+  if (view !== "files") {ownerFiles?.clear();ownerTerminal?.clear();}
   if (view !== "gateway") closeGatewayUnlock();
   if (view !== "vault") {
     $("secret").reset();
@@ -331,7 +331,7 @@ function showPanel(view) {
   if (view === "users-groups") void loadTeamSettings();
   if (view === "tasks" && selected) showTaskView(taskView);
   if (view === "notes" && selected && ownerAccounts) ownerNotes?.open(selected);
-  if (view === "files" && selected && ownerAccounts) ownerFiles?.open(selected);
+  if (view === "files" && selected && ownerAccounts) {ownerFiles?.open(selected);ownerTerminal?.check();}
   if (view === "chat" && selected) {
     renderBotInspector();
     refreshInspectorWhatsApp();
@@ -2929,6 +2929,7 @@ const ownerNotes=window.laurenWorkspaceNotes?.mount($("owner-notes"),notesReques
 const memberNotes=window.laurenWorkspaceNotes?.mount($("member-notes"),notesRequest);
 const filesRequest=body=>api("workspace/files",body);
 const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest);
+const ownerTerminal=window.laurenOwnerTerminal?.mount($("owner-terminal"),(op,body)=>api("workspace/terminal/"+op,body));
 const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest);
 const memberTasks=window.laurenMemberTasks?.mount($("member-tasks"),body=>api("workspace/tasks",body));
 async function refreshTasks() {
@@ -4078,6 +4079,7 @@ function clearBrowserSession() {
   ownerNotes?.clear();
   memberNotes?.clear();
   ownerFiles?.clear();
+  ownerTerminal?.clear();
   memberFiles?.clear();
   memberTasks?.clear();
   correctionUndo = null;

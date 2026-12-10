@@ -22,6 +22,7 @@ mod skill_learning;
 mod team_portal;
 mod team_tools;
 mod telegram_connect;
+mod terminal;
 mod tls;
 mod usage;
 mod webhook;
@@ -82,6 +83,7 @@ struct App {
     jobs: jobs::Jobs,
     offer_setup: bool,
     accounts: Option<Arc<PortalAccounts>>,
+    terminal: terminal::Terminal,
     audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
     mcp_oauth: std::sync::Mutex<crate::mcp_oauth::Flows>,
@@ -352,6 +354,7 @@ SHA-256: {}",
         path: file,
         authority,
         origin,
+        terminal: terminal::Terminal::from_env(matches!(auth, Authorization::Local(_)))?,
         auth,
         pairing: Default::default(),
         telegram_connect: Default::default(),
@@ -663,6 +666,11 @@ impl App {
                     "text/javascript; charset=utf-8",
                     include_str!("workspace-notes.js"),
                 ),
+                "/owner-terminal.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("owner-terminal.js"),
+                ),
                 "/member-tasks.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -712,6 +720,14 @@ impl App {
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "JSON is required.");
         }
         let route = req.uri().path().to_owned();
+        let terminal_route = route.starts_with("/api/workspace/terminal/");
+        if terminal_route && (!matches!(self.auth, Authorization::Local(_))
+            || self.audit.is_none()
+            || ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "cf-connecting-ip"]
+                .iter().any(|name| req.headers().contains_key(*name)))
+        {
+            return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
+        }
         let account_route = matches!(
             route.as_str(),
             "/api/account/status"
@@ -734,7 +750,7 @@ impl App {
                 | "/api/workspace/notes"
                 | "/api/workspace/files"
                 | "/api/workspace/tasks"
-        );
+        ) || terminal_route;
         let passkey_route = route.starts_with("/api/account/passkey/");
         let passkey_attempt = passkey_route
             .then(|| named_cookie(req.headers(), PASSKEY_COOKIE))
@@ -892,6 +908,9 @@ impl App {
         }
         if account_route {
             return match &self.accounts {
+                Some(accounts) if terminal_route => {
+                    self.terminal.handle(Arc::clone(accounts), &route, session, body).await
+                }
                 Some(accounts) if route == "/api/workspace/files" => {
                     workspace_portal::files(Arc::clone(accounts), self.path.clone(), session, body)
                         .await
