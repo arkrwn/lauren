@@ -1,3 +1,4 @@
+mod terminal_worker;
 mod a2a;
 mod acp;
 mod actions;
@@ -220,6 +221,9 @@ async fn main() -> Result<()> {
     }
     if matches!(command.to_str(), Some("setup" | "portal" | "settings")) {
         return portal::serve(args, command == "setup").await;
+    }
+    if command == "__terminal_worker" {
+        return terminal_worker::serve(args).await;
     }
     if command == "__portal_gateway" {
         let path = PathBuf::from(args.next().context("Missing portal settings path.")?);
