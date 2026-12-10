@@ -90,9 +90,9 @@ const server = http.createServer((req, res) => {
           finishedStreaming = true;
           const formatted = [" and the rest","","## Fixture heading","",
             "- **Typed detail**","- An inline "+String.fromCharCode(96)+"example"+String.fromCharCode(96),"",
-            String.fromCharCode(96).repeat(3)+"text","multi-line example",
-            String.fromCharCode(96).repeat(3),"","<b data-fixture>literal HTML</b>",
-            "[Reference](https://example.test/reference)"].join("\n");
+            String.fromCharCode(96).repeat(4)+"text","multi-line example","```","  still code",
+            String.fromCharCode(96).repeat(4),"","<b data-fixture>literal HTML</b>",
+            "> Quoted fixture","","[Reference](https://example.test/reference) [Unsafe](javascript:example)"].join("\n");
           const usage = "data: "+JSON.stringify({choices:[],usage:{prompt_tokens:51,completion_tokens:12}})+"\n\n";
           res.end(delta(formatted)+usage+"data: [DONE]\n\n");
         }, 1800);
@@ -959,12 +959,19 @@ async function main() {
   const formatted = page.locator('#chat-lines li[data-role="Lauren"]').last();
   await formatted.getByRole("heading",{name:"Fixture heading",exact:true}).waitFor({timeout:4000});
   assert.equal(await formatted.locator("ul li").count(),2);
-  assert.equal(await formatted.locator("pre code").innerText(),"multi-line example");
+  const copiedCode=["multi-line example","```","  still code"].join("\n");
+  assert.equal(await formatted.locator("pre code").textContent(),copiedCode);
+  const copyCode=formatted.getByRole("button",{name:"Copy code",exact:true});
+  await copyCode.click();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),copiedCode);
+  assert.equal(await formatted.locator("blockquote").textContent(),"Quoted fixture");
+  assert.equal(await formatted.getByRole("link",{name:"Unsafe"}).count(),0);
   assert.equal(await formatted.locator("p [data-fixture]").count(),0);
   await waitText(formatted,"<b data-fixture>literal HTML</b>");
   const reference = formatted.getByRole("link",{name:"Reference"});
   assert.equal(await reference.getAttribute("href"),"https://example.test/reference");
   assert.equal(await reference.getAttribute("rel"),"noopener noreferrer");
+  assert.equal(await reference.getAttribute("title"),"example.test");
   await page.locator("#chat-form").getByLabel("Message",{exact:true}).fill("/usage");
   await page.getByRole("button",{name:"Send message",exact:true}).click();
   await waitText(page.locator("#chat-status"),"51 input · 12 output");

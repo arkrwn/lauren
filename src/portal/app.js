@@ -1040,6 +1040,44 @@ function navigate(view, updateUrl = true, preserveFocus = false, opener = null) 
   if (closingSettings) settingsOpener = null;
   closeProfiles();
 }
+const memberPageTargets = [
+  ["chat","Chat","team-conversation"],
+  ["tasks","Tasks","member-tasks"],
+  ["notes","Notes","member-notes"],
+  ["files","Files","member-files"],
+  ["knowledge","Shared knowledge","team-knowledge"],
+  ["tools","Tools","team-tools"]
+];
+const commandPalette = window.mountCommandPalette({
+  ownerAllowed:()=>Boolean(selected) && (!ownerAccounts || document.body.dataset.accountReady === "true"),
+  ownerPages:()=>Object.entries(pages).filter(([id,[group]])=>{
+    if(group==="Settings") return true;
+    const button=$("sections").querySelector(`[data-panel="${id}"]`);
+    return button && !button.hidden;
+  }).map(([id,[group,title]])=>({id,group,title})),
+  memberAllowed:()=>!$("team-entry").hidden && !$("member-palette-open").hidden,
+  memberPages:async()=>{
+    const {member,authenticated}=await api("account/status");
+    if(!authenticated) {goToOwnerLogin();return [];}
+    if(member?.phase!==2) return [];
+    return memberPageTargets.filter(([key,,id])=>!$(id).hidden && (
+      key==="chat" ? member.chat : key==="knowledge" ? member.knowledge :
+        key==="tools" ? member.tools?.length : member.workspace?.includes(key)
+    )).map(([,title,id])=>({id,title,group:"Shared workspace"}));
+  },
+  navigate(id,mode,opener){
+    if(mode==="owner") {
+      navigate(id,true,false,opener);
+      return;
+    }
+    const target=$(id);
+    if(target && !target.hidden) {
+      target.tabIndex=-1;
+      target.focus();
+      target.scrollIntoView({block:"start"});
+    }
+  }
+});
 function closeSettings() {
   if (history.state?.laurenSettingsFrom && routeFromHash() === panel) history.back();
   else navigate(workspacePanel, true, true);
@@ -2427,7 +2465,7 @@ function appendRecord(list, title, value, canCopy = false, formatted = false) {
   label.textContent = title;
   if (formatted) {
     body.className = "chat-markdown";
-    window.renderChatMarkdown(body,value);
+    window.renderChatMarkdown(body,value,{copyCode:canCopy});
   } else body.textContent = value;
   row.append(label, body);
   if (canCopy) {
@@ -4086,6 +4124,7 @@ function clearBrowserSession() {
   for (const state of chats.values()) for (const thread of state.threads) delete thread.memoryProof;
   document.querySelectorAll(".memory-proof").forEach(node=>node.remove());
   window.laurenChatWorkspace?.clear();
+  commandPalette.clear();
   browserSessionClosing = true;
   document.body.dataset.accountReady = "false";
   clearAccountSecrets();
@@ -4145,6 +4184,7 @@ async function ownerEntry() {
     if (location.pathname === "/login" || location.pathname === "/register") history.replaceState(null,"","/"+location.hash);
     await list();
     document.body.dataset.accountReady = "true";
+    $("owner-palette-open").hidden=false;
     if (panel === "account") $("settings-title").focus({preventScroll:true});
     $("owner-logout").hidden = false;
     document.querySelector('#sections [data-panel="notes"]').hidden=false;
@@ -4203,6 +4243,7 @@ function showTeamEntry(info) {
   const member=info.member, phase=teamOwner?1:member.phase;
   $("owner-entry").hidden=true;
   $("team-entry").hidden=false;
+  $("member-palette-open").hidden=phase!==2;
   $("team-change").hidden=phase!==0;
   $("team-totp").hidden=phase!==1;
   $("team-current-row").hidden=!teamOwner;

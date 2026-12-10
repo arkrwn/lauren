@@ -642,6 +642,11 @@ impl App {
                     "application/javascript; charset=utf-8",
                     include_str!("chat-markdown.js"),
                 ),
+                "/command-palette.js" => respond(
+                    StatusCode::OK,
+                    "application/javascript; charset=utf-8",
+                    include_str!("command-palette.js"),
+                ),
                 "/chat-workspace.js" => respond(
                     StatusCode::OK,
                     "application/javascript; charset=utf-8",
