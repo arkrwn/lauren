@@ -1,12 +1,18 @@
 use super::{
-    PortalAccounts, Reply, data, error, settings_store, workspace_access::Permission,
+    PortalAccounts, Reply, data, error, settings_store,
+    workspace_access::Permission,
     workspace_notes::{self, Content, Note, Notes},
 };
 use anyhow::{Context, Result, ensure};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::DirBuilderExt, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -37,16 +43,38 @@ struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     List,
-    Open { id: String },
-    Create { title: String, instructions: String },
-    Edit { id: String, revision: u64, title: String, instructions: String },
-    Close { id: String, revision: u64 },
-    Delete { id: String, revision: u64 },
-    Run { id: String, revision: u64 },
+    Open {
+        id: String,
+    },
+    Create {
+        title: String,
+        instructions: String,
+    },
+    Edit {
+        id: String,
+        revision: u64,
+        title: String,
+        instructions: String,
+    },
+    Close {
+        id: String,
+        revision: u64,
+    },
+    Delete {
+        id: String,
+        revision: u64,
+    },
+    Run {
+        id: String,
+        revision: u64,
+    },
 }
 
 fn store(path: &Path, actor: &str, profile: &str) -> Result<Notes> {
-    let root = path.parent().context("Task workspace unavailable.")?.join("private-member-tasks");
+    let root = path
+        .parent()
+        .context("Task workspace unavailable.")?
+        .join("private-member-tasks");
     match fs::DirBuilder::new().mode(0o700).create(&root) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -87,21 +115,42 @@ fn state(notes: &Notes, op: Operation) -> Result<Reply> {
             };
             render(record)?
         }
-        Operation::Create { title, instructions } => render(notes.create(content(
+        Operation::Create {
             title,
-            &Task { instructions, phase: Phase::Pending, output: String::new() },
+            instructions,
+        } => render(notes.create(content(
+            title,
+            &Task {
+                instructions,
+                phase: Phase::Pending,
+                output: String::new(),
+            },
         )?)?)?,
-        Operation::Edit { id, revision, title, instructions } => {
+        Operation::Edit {
+            id,
+            revision,
+            title,
+            instructions,
+        } => {
             let Some(record) = notes.get(&id)? else {
                 return Ok(error(StatusCode::NOT_FOUND, "Task not found."));
             };
             if task(&record)?.phase == Phase::Running {
-                return Ok(error(StatusCode::CONFLICT, "Close or wait for this run before editing."));
+                return Ok(error(
+                    StatusCode::CONFLICT,
+                    "Close or wait for this run before editing.",
+                ));
             }
             render(notes.update(
-                &id, revision, content(
+                &id,
+                revision,
+                content(
                     title,
-                    &Task { instructions, phase: Phase::Pending, output: String::new() },
+                    &Task {
+                        instructions,
+                        phase: Phase::Pending,
+                        output: String::new(),
+                    },
                 )?,
             )?)?
         }
@@ -116,7 +165,9 @@ fn state(notes: &Notes, op: Operation) -> Result<Reply> {
                 Phase::Done
             };
             render(notes.update(
-                &id, revision, content(record.content.title.clone(), &payload)?,
+                &id,
+                revision,
+                content(record.content.title.clone(), &payload)?,
             )?)?
         }
         Operation::Delete { id, revision } => {
@@ -131,11 +182,18 @@ fn state(notes: &Notes, op: Operation) -> Result<Reply> {
 fn local_error(result: Result<Option<Reply>>) -> Reply {
     match result {
         Ok(Some(reply)) => reply,
-        Ok(None) => error(StatusCode::FORBIDDEN, "Tasks are not enabled for this account or profile."),
-        Err(err) if err.is::<workspace_notes::Conflict>() => {
-            error(StatusCode::CONFLICT, "Task changed. Reload before continuing.")
-        }
-        Err(_) => error(StatusCode::BAD_REQUEST, "Task action could not be completed."),
+        Ok(None) => error(
+            StatusCode::FORBIDDEN,
+            "Tasks are not enabled for this account or profile.",
+        ),
+        Err(err) if err.is::<workspace_notes::Conflict>() => error(
+            StatusCode::CONFLICT,
+            "Task changed. Reload before continuing.",
+        ),
+        Err(_) => error(
+            StatusCode::BAD_REQUEST,
+            "Task action could not be completed.",
+        ),
     }
 }
 
@@ -157,34 +215,68 @@ pub(super) async fn handle(
     if let Operation::Run { id, revision } = operation {
         return run(accounts, path, session, name, id, revision).await;
     }
-    local_error(tokio::task::spawn_blocking(move || {
-        accounts.store.with_workspace(&session, &name, Permission::Tasks, false, |actor| {
-            let (_, config) = settings_store::snapshot(&path)?;
-            if !config.profiles.contains_key(&name) {
-                return Ok(error(StatusCode::NOT_FOUND, "Profile not found."));
-            }
-            state(&store(&path, actor, &name)?, operation)
+    local_error(
+        tokio::task::spawn_blocking(move || {
+            accounts
+                .store
+                .with_workspace(&session, &name, Permission::Tasks, false, |actor| {
+                    let (_, config) = settings_store::snapshot(&path)?;
+                    if !config.profiles.contains_key(&name) {
+                        return Ok(error(StatusCode::NOT_FOUND, "Profile not found."));
+                    }
+                    state(&store(&path, actor, &name)?, operation)
+                })
         })
-    }).await.unwrap_or_else(|_| anyhow::bail!("Tasks unavailable.")))
+        .await
+        .unwrap_or_else(|_| anyhow::bail!("Tasks unavailable.")),
+    )
 }
 
 async fn run(
-    accounts: Arc<PortalAccounts>, path: PathBuf, session: Zeroizing<String>,
-    name: String, id: String, revision: u64,
+    accounts: Arc<PortalAccounts>,
+    path: PathBuf,
+    session: Zeroizing<String>,
+    name: String,
+    id: String,
+    revision: u64,
 ) -> Reply {
     let (start_accounts, start_path, start_session, start_name, start_id) = (
-        Arc::clone(&accounts), path.clone(), session.clone(), name.clone(), id.clone(),
+        Arc::clone(&accounts),
+        path.clone(),
+        session.clone(),
+        name.clone(),
+        id.clone(),
     );
     let claim = tokio::task::spawn_blocking(move || {
-        start_accounts.store.with_workspace(&start_session, &start_name, Permission::Tasks, false, |actor| {
-            let notes = store(&start_path, actor, &start_name)?;
-            let record = notes.get(&start_id)?.context("Task not found.")?;
-            let mut payload = task(&record)?;
-            ensure!(payload.phase == Phase::Pending, "Task must be pending.");
-            payload.phase = Phase::Running;
-            notes.update(&start_id, revision, content(record.content.title.clone(), &payload)?)
-        })
-    }).await;
+        let member = start_accounts.store.member(&start_session)?;
+        if member.is_none_or(|m| {
+            m.phase != 2
+                || !m.chat
+                || m.profile != start_name
+                || !m.workspace.contains(&Permission::Tasks)
+        }) {
+            return Ok(None);
+        }
+        start_accounts.store.with_workspace(
+            &start_session,
+            &start_name,
+            Permission::Tasks,
+            false,
+            |actor| {
+                let notes = store(&start_path, actor, &start_name)?;
+                let record = notes.get(&start_id)?.context("Task not found.")?;
+                let mut payload = task(&record)?;
+                ensure!(payload.phase == Phase::Pending, "Task must be pending.");
+                payload.phase = Phase::Running;
+                notes.update(
+                    &start_id,
+                    revision,
+                    content(record.content.title.clone(), &payload)?,
+                )
+            },
+        )
+    })
+    .await;
     let record = match claim {
         Ok(Ok(Some(record))) => record,
         Ok(Err(err)) if err.is::<workspace_notes::Conflict>() => {
@@ -196,8 +288,13 @@ async fn run(
         return error(StatusCode::SERVICE_UNAVAILABLE, "Task unavailable.");
     };
     let answer = super::team_portal::task_answer(
-        Arc::clone(&accounts), path.clone(), session.clone(), &name, payload.instructions.clone(),
-    ).await;
+        Arc::clone(&accounts),
+        path.clone(),
+        session.clone(),
+        &name,
+        payload.instructions.clone(),
+    )
+    .await;
     match answer {
         Ok(Some(reply)) => {
             payload.output = reply.chars().take(2000).collect();
@@ -208,11 +305,20 @@ async fn run(
             payload.phase = Phase::NeedsReview;
         }
     }
-    local_error(tokio::task::spawn_blocking(move || {
-        accounts.store.with_workspace(&session, &name, Permission::Tasks, false, |actor| {
-            let notes = store(&path, actor, &name)?;
-            let document = content(record.content.title.clone(), &payload)?;
-            Ok(data(StatusCode::OK, render(notes.update(&id, record.revision, document)?)?))
+    local_error(
+        tokio::task::spawn_blocking(move || {
+            accounts
+                .store
+                .with_workspace(&session, &name, Permission::Tasks, false, |actor| {
+                    let notes = store(&path, actor, &name)?;
+                    let document = content(record.content.title.clone(), &payload)?;
+                    Ok(data(
+                        StatusCode::OK,
+                        render(notes.update(&id, record.revision, document)?)?,
+                    ))
+                })
         })
-    }).await.unwrap_or_else(|_| anyhow::bail!("Tasks unavailable.")))
+        .await
+        .unwrap_or_else(|_| anyhow::bail!("Tasks unavailable.")),
+    )
 }

@@ -721,10 +721,18 @@ impl App {
         }
         let route = req.uri().path().to_owned();
         let terminal_route = route.starts_with("/api/workspace/terminal/");
-        if terminal_route && (!matches!(self.auth, Authorization::Local(_))
-            || self.audit.is_none()
-            || ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "cf-connecting-ip"]
-                .iter().any(|name| req.headers().contains_key(*name)))
+        if terminal_route
+            && (!matches!(self.auth, Authorization::Local(_))
+                || self.audit.is_none()
+                || [
+                    "forwarded",
+                    "x-forwarded-for",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    "cf-connecting-ip",
+                ]
+                .iter()
+                .any(|name| req.headers().contains_key(*name)))
         {
             return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
         }
@@ -909,7 +917,9 @@ impl App {
         if account_route {
             return match &self.accounts {
                 Some(accounts) if terminal_route => {
-                    self.terminal.handle(Arc::clone(accounts), &route, session, body).await
+                    self.terminal
+                        .handle(Arc::clone(accounts), &route, session, body)
+                        .await
                 }
                 Some(accounts) if route == "/api/workspace/files" => {
                     workspace_portal::files(Arc::clone(accounts), self.path.clone(), session, body)

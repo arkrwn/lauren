@@ -20,7 +20,11 @@ impl Queue {
         Self::open_with_policy(path, allowed, WhatsAppPolicy::default())
     }
 
-    pub fn open_with_policy(path: &Path, allowed: &[String], policy: WhatsAppPolicy) -> Result<Self> {
+    pub fn open_with_policy(
+        path: &Path,
+        allowed: &[String],
+        policy: WhatsAppPolicy,
+    ) -> Result<Self> {
         let mut db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA synchronous=FULL;

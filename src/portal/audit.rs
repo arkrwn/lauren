@@ -577,7 +577,8 @@ impl Event {
             "auth.login"
             | "auth.passkey.login_begin"
             | "auth.passkey.login_finish"
-            | "auth.logout" | "terminal.close" => (),
+            | "auth.logout"
+            | "terminal.close" => (),
             _ => self.required = true,
         }
     }

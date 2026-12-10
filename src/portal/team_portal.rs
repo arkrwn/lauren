@@ -57,7 +57,9 @@ fn authorize_member(
         m.phase == 2
             && m.profile == original.profile
             && m.username == original.username
-            && (!require_tasks || m.workspace.contains(&super::workspace_access::Permission::Tasks))
+            && (!require_tasks
+                || m.workspace
+                    .contains(&super::workspace_access::Permission::Tasks))
             && if chat { m.chat } else { m.knowledge }
     }))
 }
@@ -194,10 +196,17 @@ pub(super) async fn task_answer(
     prompt: String,
 ) -> Result<Option<String>> {
     let value = workspace(
-        accounts, path, session,
-        Workspace::Chat { prompt, conversation: None, include_recent: false },
+        accounts,
+        path,
+        session,
+        Workspace::Chat {
+            prompt,
+            conversation: None,
+            include_recent: false,
+        },
         Some(name),
-    ).await?;
+    )
+    .await?;
     Ok(value.and_then(|response| response["reply"].as_str().map(str::to_owned)))
 }
 
@@ -221,7 +230,9 @@ async fn workspace(
     if member.phase != 2
         || task_profile.is_some_and(|profile| {
             member.profile != profile
-                || !member.workspace.contains(&super::workspace_access::Permission::Tasks)
+                || !member
+                    .workspace
+                    .contains(&super::workspace_access::Permission::Tasks)
         })
     {
         return Ok(None);

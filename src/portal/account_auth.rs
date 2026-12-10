@@ -459,7 +459,10 @@ impl AccountStore {
     }
 
     pub(super) fn terminal_step_up(
-        &self, session: &str, password: &str, proof: MfaProof<'_>,
+        &self,
+        session: &str,
+        password: &str,
+        proof: MfaProof<'_>,
     ) -> Result<bool> {
         let mut conn = self.connect()?;
         let Some(owner) = lookup_owner_session(&conn, session, password)? else {

@@ -159,9 +159,11 @@ async function run() {
   assert.equal((await action("workspace/tasks",{name:"elsewhere",op:"list"})).status,403);
   const refused=await action("workspace/tasks",{...base,op:"run",id:memberTask.value.id,
     revision:memberTask.value.revision});
-  assert.notEqual(refused.value.task?.phase,"done");
-  assert.equal((await action("workspace/tasks",{...base,op:"run",id:memberTask.value.id,
-    revision:0})).status,409);
+  assert.equal(refused.status,403);
+  assert.equal((await action("workspace/tasks",{...base,op:"open",id:memberTask.value.id})).value.task.phase,"pending");
+  assert.equal((await action("workspace/tasks",{...base,op:"edit",id:memberTask.value.id,
+    title:"Stale edit",instructions:"Must not replace the original.",
+    revision:memberTask.value.revision+1})).status,409);
   const taskBytes=fs.readFileSync(place("state/private-member-tasks/notes.sqlite3"));
   assert.ok(!taskBytes.includes("Member private task"));
   const memberNote=await action("workspace/notes",{...base,op:"create",title:"Member private note",markdown:"Private."});
