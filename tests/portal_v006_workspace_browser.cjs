@@ -99,6 +99,9 @@ async function run() {
   assert.equal(await editor.inputValue(),"**Private**"+markdown.slice(7));
   await editor.press("Control+z");
   assert.equal(await editor.inputValue(),markdown);
+  await notes.getByRole("button",{name:"Edit visually",exact:true}).click();
+  const visual=notes.getByRole("textbox",{name:"Visual note editor"});
+  await visual.getByText(markdown,{exact:true}).waitFor();
   await notes.getByRole("button",{name:"Save note"}).click();
   await notes.getByText("Note saved.",{exact:true}).waitFor();
   const listed=await request(page,"workspace/notes",{...base,op:"list"});
