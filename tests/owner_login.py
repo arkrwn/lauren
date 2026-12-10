@@ -73,13 +73,18 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         assert request(origin, "/login")[2].find(b'data-owner-accounts="true"') >= 0
         assert request(origin, "/api/profiles", {})[0] == 401
         assert request(origin, "/api/account/status", {})[2] == {
-            "authenticated": False, "registration_open": True,
+            "authenticated": False, "registration_open": True, "team": False,
         }
         credentials = {**user, "setup_code": setup_code}
         assert request(origin, "/api/account/register", credentials,
                        request_origin="https://untrusted.example")[0] == 403
-        status, headers, _ = request(origin, "/api/account/register", credentials)
-        assert status == 200 and "set-cookie" in headers
+        status, headers, registered = request(origin, "/api/account/register", credentials)
+        assert status == 200, (status, registered)
+        assert registered == {"authenticated": False, "registered": True}
+        assert "set-cookie" not in headers
+        assert request(origin, "/api/profiles", {})[0] == 401
+        status, headers, authenticated = request(origin, "/api/account/login", user)
+        assert status == 200 and authenticated == {"authenticated": True}, (status, authenticated)
         issued = headers["set-cookie"]
         assert all(name in issued for name in ["__Host-LaurenSession=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=28800"])
         assert "Domain=" not in issued
