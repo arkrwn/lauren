@@ -1,20 +1,13 @@
-use super::{PortalAccounts, Reply, account_auth::MfaProof, data, error};
-use anyhow::{Context, Result, ensure};
+use super::{PortalAccounts, Reply, account_auth::MfaProof, data, error, local_pty::LocalPty};
+use anyhow::{Result, ensure};
 use hyper::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs,
-    os::unix::fs::{FileTypeExt, MetadataExt},
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-    sync::Mutex,
-};
+use tokio::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
 
 const HARD_LIMIT: Duration = Duration::from_secs(540);
@@ -23,18 +16,12 @@ const IO_LIMIT: Duration = Duration::from_millis(300);
 const MAX_INPUT: usize = 2048;
 const MAX_OUTPUT: usize = 8192;
 
-#[derive(Clone)]
-struct Worker {
-    path: PathBuf,
-    uid: u32,
-}
-
 struct Session {
     id: String,
     login: Zeroizing<String>,
     opened: Instant,
     touched: Instant,
-    stream: UnixStream,
+    pty: LocalPty,
 }
 
 impl Session {
@@ -44,7 +31,7 @@ impl Session {
 }
 
 pub(super) struct Terminal {
-    worker: Option<Worker>,
+    enabled: bool,
     state: Arc<Mutex<Option<Session>>>,
 }
 
@@ -84,25 +71,12 @@ impl Terminal {
                 .ok()
                 .as_deref()
                 == Some("1");
-        let worker = if enabled {
-            let path = PathBuf::from(
-                std::env::var_os("LAUREN_TERMINAL_SOCKET")
-                    .context("Terminal socket is required.")?,
-            );
-            let uid: u32 = std::env::var("LAUREN_TERMINAL_WORKER_UID")
-                .context("Terminal worker UID is required.")?
-                .parse()?;
-            let portal = rustix::process::geteuid().as_raw();
-            ensure!(
-                path.is_absolute() && portal != 0 && uid != 0 && uid != portal,
-                "The terminal must use a distinct, non-root worker."
-            );
-            Some(Worker { path, uid })
-        } else {
-            None
-        };
+        ensure!(
+            !enabled || !rustix::process::geteuid().is_root(),
+            "Run the local terminal portal as an unprivileged Linux account."
+        );
         Ok(Self {
-            worker,
+            enabled,
             state: Default::default(),
         })
     }
@@ -114,9 +88,9 @@ impl Terminal {
         login: Option<Zeroizing<String>>,
         body: Value,
     ) -> Reply {
-        let Some(worker) = &self.worker else {
+        if !self.enabled {
             return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
-        };
+        }
         let Some(login) = login else {
             return error(StatusCode::UNAUTHORIZED, "Sign in as the owner.");
         };
@@ -166,11 +140,11 @@ impl Terminal {
                         "Fresh owner password and authenticator proof required.",
                     );
                 }
-                match self.open(worker, Arc::clone(&accounts), login).await {
+                match self.open(Arc::clone(&accounts), login).await {
                     Ok(id) => data(StatusCode::OK, json!({"id":id})),
                     Err(_) => error(
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Terminal worker unavailable or already in use.",
+                        "Local terminal unavailable or already in use.",
                     ),
                 }
             }
@@ -202,7 +176,7 @@ impl Terminal {
                 }
                 active.touched = Instant::now();
                 if let Some(input) = &poll.input
-                    && !tokio::time::timeout(IO_LIMIT, active.stream.write_all(input.as_bytes()))
+                    && !tokio::time::timeout(IO_LIMIT, active.pty.write_all(input.as_bytes()))
                         .await
                         .is_ok_and(|result| result.is_ok())
                 {
@@ -213,7 +187,7 @@ impl Terminal {
                     );
                 }
                 let mut buffer = [0_u8; MAX_OUTPUT];
-                match tokio::time::timeout(IO_LIMIT, active.stream.read(&mut buffer)).await {
+                match tokio::time::timeout(IO_LIMIT, active.pty.read(&mut buffer)).await {
                     Ok(Ok(0)) | Ok(Err(_)) => {
                         *guard = None;
                         data(StatusCode::OK, json!({"closed":true}))
@@ -233,7 +207,6 @@ impl Terminal {
 
     async fn open(
         &self,
-        worker: &Worker,
         accounts: Arc<PortalAccounts>,
         login: Zeroizing<String>,
     ) -> Result<String> {
@@ -242,27 +215,15 @@ impl Terminal {
             *guard = None;
         }
         ensure!(guard.is_none(), "A terminal session is already open.");
-        let meta = fs::symlink_metadata(&worker.path)?;
-        ensure!(
-            meta.file_type().is_socket() && meta.uid() == worker.uid && meta.mode() & 0o007 == 0,
-            "Terminal socket permissions are unsafe."
-        );
-        let stream =
-            tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(&worker.path))
-                .await??;
-        ensure!(
-            stream.peer_cred()?.uid() == worker.uid,
-            "Unexpected terminal peer identity."
-        );
-
         let id = super::token(&ring::rand::SystemRandom::new())?;
+        let pty = LocalPty::spawn()?;
         let opened = Instant::now();
         *guard = Some(Session {
             id: id.clone(),
             login: login.clone(),
             opened,
             touched: opened,
-            stream,
+            pty,
         });
         let state = Arc::clone(&self.state);
         let watch_id = id.clone();

@@ -95,7 +95,7 @@
         const result=await request("open",{password:password.value,code:code.value});
         if (mark !== generation) {void request("close",{id:result.id}).catch(()=>{});return;}
         id=result.id;
-        status.textContent="Connected to the isolated worker.";
+        status.textContent="Connected to the local machine.";
         input.focus();
       } catch (error) {
         if (mark===generation) status.textContent=error.message;

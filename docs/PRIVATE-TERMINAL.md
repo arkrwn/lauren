@@ -1,43 +1,30 @@
-# Private owner terminal
+# Local owner terminal
 
-The terminal is off by default and supported only on Linux. Keep it off on a
-shared, proxied, or internet-facing portal. Do not forward its loopback port
-through Cloudflare Tunnel, a reverse proxy, or a shared host listener.
+The terminal runs an interactive shell **on the Linux machine running Lauren**.
+It is off by default and only available on the native HTTPS loopback portal.
+Keep it off on a shared or network-facing instance. Do not forward that
+loopback portal through Cloudflare Tunnel or a reverse proxy.
 
-The browser only connects to the native HTTPS loopback portal. The portal
-requires an owner session, a fresh owner password and enrolled TOTP proof, and
-a working security audit spool. Members, task runners and agent/model tools
-cannot open or drive the terminal. A background guard closes the socket after
-logout, session revocation, expiry, or inactivity. A new session requires
-fresh proof even from the same account. The screen renders the terminal as
-bounded plain text and does not support full-screen terminal applications.
+## Enable
 
-## Operator setup
+1. Run Lauren as a non-root Linux account with the permissions you intend to
+   use. The terminal runs as that same OS account and can access anything that
+   account can access, including Lauren files. It is not a sandbox. No
+   additional local user, service or worker socket is required.
+2. Set `LAUREN_PRIVATE_TERMINAL_ENABLED=1` for the loopback portal and enroll
+   the owner authenticator. The standard security audit spool must be active.
+3. Sign in as the owner, then open **Files → Private terminal** and verify
+   the owner password and a fresh authenticator code. Members, model tools
+   and task runners cannot open or drive the terminal.
 
-1. Use two distinct unprivileged Linux users: one for the portal and a
-   dedicated owner of the terminal worker. Keep the portal’s settings, account
-   database, credentials, vault, and notes under permissions that deny the
-   worker UID and group. Do not reuse an operator or application user for the
-   worker.
-2. Install the sample
-   [systemd service](../examples/systemd/lauren-private-terminal.service).
-   Set its final argument to the portal UID. Add the portal user to the
-   terminal group so it can connect to the socket; do not grant access in the
-   other direction. The example denies network sockets, clears child
-   environment variables, bounds resources, and terminates the worker's
-   control group when a session ends. Do not run the worker unsupervised.
-3. In the loopback portal service only, configure
-   `LAUREN_PRIVATE_TERMINAL_ENABLED=1`,
-   `LAUREN_TERMINAL_SOCKET=/run/lauren-terminal/worker.sock`, and
-   `LAUREN_TERMINAL_WORKER_UID` to the numeric terminal UID. Configure the
-   standard Lauren audit directory, and enroll owner TOTP before opening
-   **Files → Private terminal**.
-4. Test on a dedicated host using synthetic files. Verify the different UID,
-   worker access to its own directory, denied access to portal-owned private
-   files and networking, invalid/reused MFA rejection, member denial,
-   and shell termination after close, logout, expiry and restart. Audit
-   records identify open/close outcomes but never contain input or output.
+The shell starts in the service account's home with a cleared environment.
+Commands use normal OS permissions and network access; an installed `ssh`
+client can be used like any other command. Lauren does not manage SSH
+credentials or provide a separate remote-machine connector. The UI shows
+bounded plain text and does not support full-screen terminal programs.
 
-Do not put customer data, production credentials, or the owner’s home in the
-worker workspace. The worker is not a root console or a general-purpose
-multi-tenant sandbox.
+Lauren closes the controlling PTY and shell on close, logout, revocation or
+expiry. Deliberately detached processes have normal OS lifetimes. Audit
+records cover open/close outcomes without storing shell input or output.
+The optional trusted reverse-proxy socket is independent of this feature
+and does not enable it.
