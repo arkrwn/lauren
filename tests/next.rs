@@ -1,3 +1,5 @@
+mod common;
+
 use lauren::{
     stream::{Decoder, Frame},
     vault::Vault,
@@ -5,6 +7,7 @@ use lauren::{
 
 #[test]
 fn fragmented_stream_delivers_text_before_completion() {
+    common::stable_umask();
     let mut s = Decoder::openai();
     assert!(
         s.push(b"data: {\"choices\":[{\"delta\":{\"content\":\"he")
@@ -21,6 +24,7 @@ fn fragmented_stream_delivers_text_before_completion() {
 }
 #[test]
 fn encrypted_vault_roundtrip_and_wrong_password_rejection() {
+    common::stable_umask();
     let mut v = Vault::default();
     v.set("personal", "DEMO_KEY", "dummy-secret-for-test")
         .unwrap();
@@ -37,6 +41,7 @@ fn encrypted_vault_roundtrip_and_wrong_password_rejection() {
 
 #[test]
 fn anthropic_delta_and_terminator() {
+    common::stable_umask();
     let mut decoder = Decoder::anthropic();
     let frames = decoder.push(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"abc\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n").unwrap();
     assert_eq!(frames, vec![Frame::Delta("abc".into()), Frame::Done]);
@@ -44,6 +49,7 @@ fn anthropic_delta_and_terminator() {
 
 #[test]
 fn partial_stream_error_does_not_mark_completion() {
+    common::stable_umask();
     let mut decoder = Decoder::openai();
     assert!(
         decoder
@@ -55,6 +61,7 @@ fn partial_stream_error_does_not_mark_completion() {
 
 #[test]
 fn vault_file_update_preserves_entries_and_detects_tampering() {
+    common::stable_umask();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("secrets.vault");
     let pass = b"sufficient test passphrase";
@@ -85,6 +92,7 @@ fn vault_file_update_preserves_entries_and_detects_tampering() {
 
 #[test]
 fn records_only_reported_tokens_across_provider_stream_dialects() {
+    common::stable_umask();
     let mut openai = Decoder::openai();
     assert_eq!(openai.usage().input_tokens, None);
     openai

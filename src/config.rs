@@ -1096,6 +1096,8 @@ mod tests {
         let chmod = |path, mode| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
         };
+        // tempfile follows the process umask; keep the fixture root trusted.
+        chmod(dir.path(), 0o700);
         chmod(&nested, 0o755);
         chmod(&markdown, 0o644);
 

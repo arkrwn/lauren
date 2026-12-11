@@ -1,3 +1,5 @@
+mod common;
+
 use lauren::config::Config;
 use std::{fs, path::Path};
 
@@ -18,6 +20,7 @@ fn write_settings(root: &Path, fields: &str) -> std::path::PathBuf {
 
 #[test]
 fn persona_files_take_precedence_and_file_prose_never_serializes() {
+    common::stable_umask();
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("persona");
     fs::create_dir(&directory).unwrap();
@@ -59,6 +62,7 @@ rules_file = "persona/RULES.md"
 
 #[test]
 fn legacy_inline_and_file_only_both_load() {
+    common::stable_umask();
     let root = tempfile::tempdir().unwrap();
     let settings = write_settings(root.path(), "soul = \"legacy inline persona\"");
     let cfg = Config::load(&settings).unwrap();
@@ -82,6 +86,7 @@ fn legacy_inline_and_file_only_both_load() {
 
 #[test]
 fn denies_links_escape_invalid_bytes_and_unavailable_files_without_inline_fallback() {
+    common::stable_umask();
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("config");
     let local = root.join("persona");
@@ -121,6 +126,7 @@ fn denies_links_escape_invalid_bytes_and_unavailable_files_without_inline_fallba
 #[cfg(target_os = "linux")]
 #[test]
 fn nonblocking_open_rejects_named_pipe_before_reading_any_instructions() {
+    common::stable_umask();
     use rustix::fs::{Mode, mkfifoat};
 
     let root = tempfile::tempdir().unwrap();
@@ -133,6 +139,7 @@ fn nonblocking_open_rejects_named_pipe_before_reading_any_instructions() {
 
 #[test]
 fn reload_clears_cached_document_after_errors() {
+    common::stable_umask();
     let root = tempfile::tempdir().unwrap();
     let soul = root.path().join("SOUL.md");
     fs::write(&soul, "# First").unwrap();

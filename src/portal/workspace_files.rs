@@ -371,15 +371,29 @@ mod tests {
         p.canonicalize().unwrap()
     }
 
+    // Set modes explicitly: a group-writable umask (for example 0002) would
+    // otherwise make fixture entries invisible to the listing policy.
+    fn public_dir(p: &Path) -> Result<()> {
+        fs::create_dir(p)?;
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    fn public_file(p: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+        fs::write(p, contents)?;
+        fs::set_permissions(p, fs::Permissions::from_mode(0o644))?;
+        Ok(())
+    }
+
     #[test]
     fn files_are_read_only_sorted_and_previews_are_bounded() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let workspace = root(&tmp, "workspace");
         let secrets = root(&tmp, "data");
-        fs::create_dir(workspace.join("source"))?;
-        fs::write(workspace.join("source/lib.rs"), "fn example() {}")?;
-        fs::write(workspace.join("binary.md"), [0, 1])?;
-        fs::write(workspace.join("large.md"), vec![b'a'; MAX_PREVIEW + 1])?;
+        public_dir(&workspace.join("source"))?;
+        public_file(&workspace.join("source/lib.rs"), "fn example() {}")?;
+        public_file(&workspace.join("binary.md"), [0, 1])?;
+        public_file(&workspace.join("large.md"), vec![b'a'; MAX_PREVIEW + 1])?;
         let files = WorkspaceFiles::open(&workspace, &[&secrets])?;
         let listing = files.list("")?;
         assert_eq!(listing.entries[0].name, "source");
@@ -444,7 +458,7 @@ mod tests {
         let data = root(&tmp, "data");
         let files = WorkspaceFiles::open(&workspace, &[&data])?;
         for i in 0..MAX_ITEMS + 3 {
-            fs::write(workspace.join(format!("{i}.txt")), "")?;
+            public_file(&workspace.join(format!("{i}.txt")), "")?;
         }
         let listing = files.list("")?;
         assert_eq!(listing.entries.len(), MAX_ITEMS);
