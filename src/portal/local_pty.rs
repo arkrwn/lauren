@@ -11,7 +11,7 @@ pub(super) struct LocalPty {
 
 impl LocalPty {
     #[cfg(target_os = "linux")]
-    pub(super) fn spawn() -> Result<Self> {
+    pub(super) fn spawn(shell_path: &std::path::Path) -> Result<Self> {
         use anyhow::{Context, ensure};
         use rustix::{
             fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -45,7 +45,7 @@ impl LocalPty {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir())
             .unwrap_or_else(|| PathBuf::from("/"));
-        let mut shell = Command::new("/bin/sh");
+        let mut shell = Command::new(shell_path);
         shell
             .arg("-i")
             .env_clear()
@@ -54,8 +54,10 @@ impl LocalPty {
                 "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
             )
             .env("HOME", &home)
-            .env("SHELL", "/bin/sh")
-            .env("TERM", "dumb")
+            .env("SHELL", shell_path)
+            .env("TERM", "xterm-256color")
+            .env("COLORTERM", "truecolor")
+            .env("LANG", "C.UTF-8")
             .current_dir(home)
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
@@ -78,8 +80,22 @@ impl LocalPty {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn spawn() -> Result<Self> {
+    pub(super) fn spawn(_shell_path: &std::path::Path) -> Result<Self> {
         anyhow::bail!("The local terminal requires Linux.")
+    }
+
+    /// Sets the window size; the kernel signals the foreground job.
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        rustix::termios::tcsetwinsize(
+            self.master.get_ref(),
+            rustix::termios::Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .map_err(Into::into)
     }
 
     pub(super) async fn read(&self, output: &mut [u8]) -> io::Result<usize> {

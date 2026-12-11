@@ -1216,3 +1216,6 @@ body[data-workspace-view="chat"] .page-heading{
   #sections .nav-group{overflow-x:auto;scrollbar-width:thin}
   #sections .nav-group button{flex:none}
 }
+.owner-terminal-screen{height:60vh;min-height:18rem;margin-top:.6rem;padding:.4rem;border:1px solid var(--line);border-radius:8px;background:#0b0d10;overflow:hidden}
+.owner-terminal-screen[hidden],.owner-terminal-tools[hidden]{display:none}
+.owner-terminal-tools{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}

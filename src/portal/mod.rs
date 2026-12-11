@@ -459,7 +459,9 @@ fn spawn_connection<S>(
             .max_buf_size(32768);
         let _ = tokio::time::timeout(
             Duration::from_secs(80),
-            server.serve_connection(TokioIo::new(stream), service),
+            server
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades(),
         )
         .await;
     });
@@ -537,6 +539,35 @@ fn error(code: StatusCode, message: &str) -> Reply {
     data(code, json!({"error":message}))
 }
 impl App {
+    // The owner terminal's WebSocket. It is only offered on the native
+    // loopback portal with the audit spool active, to the exact origin, and
+    // never through a forwarding proxy.
+    async fn terminal_stream(&self, req: Request<Incoming>) -> Reply {
+        let header = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
+        let forwarded = [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "cf-connecting-ip",
+        ]
+        .iter()
+        .any(|name| req.headers().contains_key(*name));
+        let Some(accounts) = &self.accounts else {
+            return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
+        };
+        if !matches!(self.auth, Authorization::Local(_)) || self.audit.is_none() || forwarded {
+            return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
+        }
+        if header("origin") != Some(&*self.origin) {
+            return error(StatusCode::FORBIDDEN, "Use the signed-in Lauren page.");
+        }
+        let session = account_cookie(req.headers()).map(zeroize::Zeroizing::new);
+        self.terminal
+            .stream(Arc::clone(accounts), session, req)
+            .await
+    }
+
     async fn handle(&self, req: Request<Incoming>) -> Reply {
         let Some(sink) = &self.audit else {
             return self.handle_request(req, None).await;
@@ -612,6 +643,11 @@ impl App {
         if proxy && !access::has_assertion(header("cf-access-jwt-assertion")) {
             return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
         }
+        if req.method() == hyper::Method::GET
+            && req.uri().path() == "/api/workspace/terminal/stream"
+        {
+            return self.terminal_stream(req).await;
+        }
         if req.method() == hyper::Method::GET {
             return match req.uri().path() {
                 "/" | "/login" | "/register" => {
@@ -678,6 +714,26 @@ impl App {
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
                     include_str!("workspace-notes.js"),
+                ),
+                "/vendor/xterm.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("vendor/xterm/xterm.js"),
+                ),
+                "/vendor/xterm-fit.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("vendor/xterm/addon-fit.js"),
+                ),
+                "/vendor/xterm.css" => respond(
+                    StatusCode::OK,
+                    "text/css; charset=utf-8",
+                    include_str!("vendor/xterm/xterm.css"),
+                ),
+                "/terminal-style-shim.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("terminal-style-shim.js"),
                 ),
                 "/owner-terminal.js" => respond(
                     StatusCode::OK,
