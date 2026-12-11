@@ -127,8 +127,39 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         status, _, note = request(origin, "/api/workspace/notes",
                                   {**base, "op": "get", "id": created["id"]}, cookie)
         assert status == 200 and markdown in json.dumps(note)
+        status, _, tagged = request(origin, "/api/workspace/notes",
+                                    {**base, "op": "create", "title": "Pinned fixture runbook",
+                                     "markdown": "Rotate the fixture ransomware canary weekly.",
+                                     "tags": ["#Ops", "fixture-tag-71"], "pinned": True}, cookie)
+        assert status == 200 and tagged["content"]["tags"] == ["fixture-tag-71", "ops"], tagged
+        status, _, found = request(origin, "/api/workspace/notes",
+                                   {**base, "op": "search", "query": "RANSOMWARE canary"}, cookie)
+        assert status == 200 and found["total"] == 1, found
+        assert found["notes"][0]["pinned"] is True and "ransomware canary" in found["notes"][0]["snippet"]
+        status, _, found = request(origin, "/api/workspace/notes",
+                                   {**base, "op": "search", "query": ""}, cookie)
+        assert status == 200 and found["notes"][0]["id"] == tagged["id"], "pinned notes list first"
+        assert {"tag": "ops", "count": 1} in found["tags"], found["tags"]
+        status, _, found = request(origin, "/api/workspace/notes",
+                                   {**base, "op": "search", "tag": "fixture-tag-71"}, cookie)
+        assert status == 200 and [n["id"] for n in found["notes"]] == [tagged["id"]]
+        assert request(origin, "/api/workspace/notes",
+                       {**base, "op": "search", "tag": "bad tag"}, cookie)[0] == 400
+        assert request(origin, "/api/workspace/notes",
+                       {**base, "op": "create", "title": "x", "markdown": "", "tags": ["no spaces"]},
+                       cookie)[0] == 400
+        status, _, kept = request(origin, "/api/workspace/notes",
+                                  {**base, "op": "update", "id": tagged["id"], "revision": 1,
+                                   "title": "Pinned fixture runbook", "markdown": "edited"}, cookie)
+        assert status == 200 and kept["content"]["tags"] == ["fixture-tag-71", "ops"]
+        assert kept["content"]["pinned"] is True, "update without tags keeps them"
+        status, _, exported = request(origin, "/api/workspace/notes", {**base, "op": "export"}, cookie)
+        assert status == 200 and {n["content"]["title"] for n in exported["notes"]} == {
+            title, "Pinned fixture runbook"} and "next" not in exported, exported
+        assert request(origin, "/api/workspace/notes", {**base, "op": "export"})[0] == 401
         database = (state / "private-notes" / "notes.sqlite3").read_bytes()
         assert title.encode() not in database and markdown.encode() not in database
+        assert b"fixture-tag-71" not in database and b"ransomware canary" not in database
         assert request(origin, "/api/workspace/terminal/status", {}, cookie)[0] == 404
     finally:
         stop(proc)

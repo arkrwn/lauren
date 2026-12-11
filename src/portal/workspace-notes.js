@@ -292,6 +292,34 @@
     });
     return {toolbar,link,clear(){close();undo.length=redo.length=0;}};
   }
+  const TAG=/^[\p{Ll}\p{Lo}\p{Lm}\p{Nd}\p{Nl}\p{No}_\/.-]{1,32}$/u;
+  function parseTags(value) {
+    const tags=[...new Set(value.split(/[,\s]+/).map(t=>t.trim().replace(/^#/,"").toLowerCase()).filter(Boolean))].sort();
+    if(tags.length>16) throw Error("Use up to 16 tags.");
+    const bad=tags.find(t=>!TAG.test(t));
+    if(bad) throw Error("Tags use up to 32 letters, digits, '-', '_', '/' or '.'.");
+    return tags;
+  }
+  function fileName(title) {
+    const base=title.normalize("NFKC").replace(/[\x00-\x1f\x7f<>:"\/\\|?*]+/g," ").replace(/\s+/g," ").trim().slice(0,80);
+    return (base||"note")+".md";
+  }
+  function noteMarkdown(content) {
+    const lines=["---","title: "+JSON.stringify(content.title)];
+    if(content.tags?.length) lines.push("tags: ["+content.tags.join(", ")+"]");
+    if(content.pinned) lines.push("pinned: true");
+    if(content.knowledge_source) lines.push("source: "+JSON.stringify(content.knowledge_source));
+    lines.push("---","",content.markdown);
+    return lines.join("\n")+(content.markdown.endsWith("\n")?"":"\n");
+  }
+  function download(name,text) {
+    const url=URL.createObjectURL(new Blob([text],{type:"text/markdown;charset=utf-8"}));
+    const link=document.createElement("a");
+    link.href=url;
+    link.download=name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+  }
   function mount(host,request) {
     if(!host)return null;
     const bar=el("div"), status=el("p"), list=el("ul"), frame=el("div"), side=el("aside"), main=el("div");
@@ -300,9 +328,12 @@
     const emptyTitle=el("h3","Your notes live here"), emptyText=el("p"), caption=el("p","Private to your account.");
     const formattingUI=formatting(body);
     const visualUI=visualFormatting(body,text=>{status.textContent=text;});
-    const noteTitle=el("label","Title "), noteBody=el("label","Markdown "), filterLabel=el("label","Find notes ");
+    const noteTitle=el("label","Title "), noteBody=el("label","Markdown "), filterLabel=el("label","Search notes ");
     const filter=el("input"), save=el("button","Save note");
+    const noteTags=el("label","Tags "), tagsInput=el("input"), pinLabel=el("label"), pinBox=el("input");
+    const tagBar=el("div"), pinnedFilter=el("input"), pinnedFilterLabel=el("label"), count=el("p");
     let scope="", generation=0, current=null, notes=[], backlinks=[], editing=false, busy=false, previewing=false, visual=false;
+    let tagFilter="", allTags=[], total=0, searchTimer=null, searchMark=0, loaded=null;
     const button=(label,action)=>{
       const b=el("button",label); b.type="button"; b.onclick=action; return b;
     };
@@ -310,6 +341,11 @@
     const show=button("Preview",togglePreview);
     const visualToggle=button("Edit visually",toggleVisual);
     const remove=button("Delete note",()=>void mutate("delete"));
+    const exportNote=button("Download .md",()=>{
+      if(!loaded) return;
+      download(fileName(loaded.title),noteMarkdown(loaded));
+    });
+    const exportAll=button("Export all",()=>void exportEverything());
     const close=button("Close editor",()=>{visual=false;visualUI.clear();editor.hidden=true;title.value=body.value="";formattingUI.clear();current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();draw();});
     status.setAttribute("role","status");
     status.className="notes-status";
@@ -324,39 +360,63 @@
     title.placeholder="Untitled note";
     body.placeholder="Start writing…";
     provenance.className="note notes-provenance";
-    filter.type="search";filter.maxLength=128;filter.autocomplete="off";filterLabel.append(filter);
-    filter.oninput=draw;
+    filter.type="search";filter.maxLength=256;filter.autocomplete="off";filterLabel.append(filter);
+    filter.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>void refresh(),250);};
+    pinnedFilter.type="checkbox";pinnedFilterLabel.append(pinnedFilter," Pinned only");
+    pinnedFilter.onchange=()=>void refresh();
+    tagBar.className="notes-tags";tagBar.setAttribute("role","group");tagBar.setAttribute("aria-label","Filter by tag");
+    count.className="note notes-count";
+    tagsInput.type="text";tagsInput.maxLength=600;tagsInput.autocomplete="off";tagsInput.spellcheck=false;
+    tagsInput.placeholder="work, ideas";noteTags.append(tagsInput);
+    pinBox.type="checkbox";pinLabel.append(pinBox," Pin to top");pinLabel.className="notes-pin";
     title.required=true; title.maxLength=256; title.autocomplete="off"; noteTitle.append(title);
     body.rows=12; body.maxLength=65536; body.autocomplete="off"; body.spellcheck=false; noteBody.append(body);
     save.type="submit";save.className="primary";create.className="quiet notes-create";
-    show.className=visualToggle.className=close.className="quiet";
+    show.className=visualToggle.className=close.className=exportNote.className=exportAll.className="quiet";
     remove.className="quiet notes-delete";
-    const actions=el("footer");actions.className="notes-actions";actions.append(save,close,remove);
+    const actions=el("footer");actions.className="notes-actions";actions.append(save,close,exportNote,remove);
     modes.className="notes-modes";modes.setAttribute("role","group");modes.setAttribute("aria-label","Note editing modes");
     modes.append(visualToggle,show);
     preview.className="notes-preview";links.className="notes-links";
     editor.append(provenance,form,formattingUI.link);editor.hidden=true;
-    form.append(noteTitle,modes,formattingUI.toolbar,noteBody,visualUI.toolbar,visualUI.root,preview,links,actions);
-    bar.className="notes-library-tools";bar.append(create,filterLabel);
-    side.append(libraryHeader,bar,list);main.append(status,empty,editor);frame.append(side,main);host.replaceChildren(frame);
+    form.append(noteTitle,noteTags,pinLabel,modes,formattingUI.toolbar,noteBody,visualUI.toolbar,visualUI.root,preview,links,actions);
+    bar.className="notes-library-tools";bar.append(create,filterLabel,pinnedFilterLabel,tagBar,exportAll);
+    side.append(libraryHeader,bar,count,list);main.append(status,empty,editor);frame.append(side,main);host.replaceChildren(frame);
+    function filtering() { return Boolean(filter.value.trim()||tagFilter||pinnedFilter.checked); }
     function draw() {
-      const search=filter.value.trim().toLowerCase();
-      list.replaceChildren(...notes.filter(n=>!search||n.title.toLowerCase().includes(search)).map(n=>{
-        const li=el("li"), item=button(n.title,()=>void read(n.id));
+      list.replaceChildren(...notes.map(n=>{
+        const li=el("li"), item=button("",()=>void read(n.id)), name=el("span",n.title);
+        name.className="notes-item-title";
+        item.append(name);
+        if(n.pinned){const mark=el("small","Pinned");mark.className="notes-pinned";item.append(mark);}
+        if(n.tags?.length){const tags=el("small",n.tags.map(t=>"#"+t).join(" "));tags.className="notes-item-tags";item.append(tags);}
+        if(n.snippet){const text=el("small",n.snippet);text.className="notes-snippet";item.append(text);}
         if(current?.id===n.id)item.setAttribute("aria-current","true");
         li.append(item);return li;
       }));
       if(!list.children.length){
-        const message=el("li",search?"No matches.":"No notes yet.");
+        const message=el("li",filtering()?"No matches.":"No notes yet.");
         message.className="note";list.append(message);
       }
+      tagBar.replaceChildren(...allTags.slice(0,40).map(t=>{
+        const chip=button("#"+t.tag+" "+t.count,()=>{tagFilter=tagFilter===t.tag?"":t.tag;void refresh();});
+        chip.className="quiet notes-tag";
+        chip.setAttribute("aria-pressed",String(tagFilter===t.tag));
+        return chip;
+      }));
+      tagBar.hidden=!allTags.length;
+      count.textContent=total>notes.length?"Showing "+notes.length+" of "+total+". Search to narrow the list.":"";
+      exportAll.disabled=!scope||create.disabled||(!notes.length&&!filtering());
+      exportNote.hidden=!current;
       empty.hidden=editing || !scope || create.disabled;
       emptyTitle.textContent=notes.length?"Open a note":"Your notes live here";
       emptyText.textContent=notes.length?"Select one from the library, or start a new draft.":"Draft a note and save it here to come back to later.";
     }
     function clear() {
       generation++; scope=""; current=null; notes=[]; backlinks=[]; editing=false; busy=false; previewing=false; visual=false;
-      title.value=body.value=filter.value=status.textContent=provenance.textContent="";
+      title.value=body.value=filter.value=tagsInput.value=status.textContent=provenance.textContent="";
+      pinBox.checked=pinnedFilter.checked=false;tagFilter="";allTags=[];total=0;loaded=null;clearTimeout(searchTimer);
+      tagBar.replaceChildren();count.textContent="";
       list.replaceChildren(); preview.replaceChildren(); links.replaceChildren();
       formattingUI.clear();
       visualUI.clear();
@@ -368,6 +428,9 @@
       backlinks=note?.backlinks ?? [];
       title.value=note?.content?.title ?? "";
       body.value=note?.content?.markdown ?? "";
+      tagsInput.value=(note?.content?.tags ?? []).join(", ");
+      pinBox.checked=note?.content?.pinned===true;
+      loaded=note?.content ? structuredClone(note.content) : null;
       formattingUI.clear();
       visual=false;visualUI.clear();
       provenance.textContent=note?.content?.knowledge_source ? "Copied from "+note.content.knowledge_source : "";
@@ -416,9 +479,43 @@
     }
     function failed(error){if(error.status===401||error.status===403)clear();status.textContent=error.message;}
     async function load(mark,name) {
-      const result=await request({name,op:"list"});
-      if(mark!==generation)return;
-      notes=result.notes;create.disabled=false;draw();
+      const query={name,op:"search",query:filter.value.trim(),pinned:pinnedFilter.checked};
+      if(tagFilter)query.tag=tagFilter;
+      const ticket=++searchMark;
+      const result=await request(query);
+      if(mark!==generation||ticket!==searchMark)return;
+      notes=result.notes;total=result.total??notes.length;allTags=result.tags??[];
+      if(tagFilter&&!allTags.some(t=>t.tag===tagFilter))tagFilter="";
+      create.disabled=false;draw();
+    }
+    async function refresh() {
+      if(!scope)return;
+      const mark=generation,name=scope;
+      try {await load(mark,name);} catch(error){if(mark===generation)status.textContent=error.message;}
+    }
+    async function exportEverything() {
+      if(!scope||busy)return;
+      const mark=generation,name=scope,parts=[];
+      busy=exportAll.disabled=true;
+      status.textContent="Preparing export…";
+      try {
+        let offset=0;
+        for(let page=0;page<50&&offset!==undefined;page++){
+          const result=await request({name,op:"export",offset});
+          if(mark!==generation)return;
+          for(const note of result.notes){
+            const meta=[];
+            if(note.content.tags?.length)meta.push("Tags: "+note.content.tags.map(t=>"#"+t).join(" "));
+            if(note.content.pinned)meta.push("Pinned");
+            parts.push("# "+note.content.title+"\n\n"+(meta.length?meta.join(" · ")+"\n\n":"")+note.content.markdown.trimEnd()+"\n");
+          }
+          offset=result.next;
+        }
+        const day=new Date().toISOString().slice(0,10);
+        download("lauren-notes-"+name+"-"+day+".md",parts.join("\n\n"));
+        status.textContent="Exported "+parts.length+(parts.length===1?" note.":" notes.");
+      } catch(error){if(mark===generation)failed(error);}
+      finally {if(mark===generation){busy=false;draw();}}
     }
     async function open(name) {
       clear();scope=name;
@@ -437,10 +534,14 @@
       if(!scope||!editing||busy||!form.reportValidity() && op!=="delete")return;
       if(op==="delete" && (!current || !confirm("Delete this note?")))return;
       if(op!=="delete" && visual && !visualUI.sync())return;
+      const payload={name:scope,op:op==="delete"?"delete":current?"update":"create",...current};
+      if(op!=="delete"){
+        try {payload.tags=parseTags(tagsInput.value);}
+        catch(error){status.textContent=error.message;tagsInput.focus();return;}
+        payload.title=title.value;payload.markdown=body.value;payload.pinned=pinBox.checked;
+      }
       const mark=++generation,name=scope;
       busy=save.disabled=remove.disabled=true;
-      const payload={name,op:op==="delete"?"delete":current?"update":"create",...current};
-      if(op!=="delete"){payload.title=title.value;payload.markdown=body.value;}
       try {
         const result=await request(payload);
         if(mark!==generation)return;

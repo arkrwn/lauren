@@ -1216,3 +1216,13 @@ body[data-workspace-view="chat"] .page-heading{
   #sections .nav-group{overflow-x:auto;scrollbar-width:thin}
   #sections .nav-group button{flex:none}
 }
+.notes-tags{display:flex;flex-wrap:wrap;gap:.3rem}
+.notes-tags[hidden]{display:none}
+.notes-tag{min-height:30px;padding:.15rem .55rem;font-size:.78rem;border-radius:999px}
+.notes-tag[aria-pressed="true"]{border-color:var(--accent);background:var(--raised)}
+.notes-list button{display:grid;gap:.15rem;justify-items:start}
+.notes-list button small{font-weight:400;color:var(--muted);font-size:.76rem;overflow-wrap:anywhere}
+.notes-list .notes-pinned{color:var(--accent)}
+.notes-list .notes-snippet{line-height:1.35}
+.notes-count:empty{display:none}
+.notes-pin{display:flex;align-items:center;gap:.4rem}

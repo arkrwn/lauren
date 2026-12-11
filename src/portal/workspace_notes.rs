@@ -24,6 +24,13 @@ const NONCE: usize = 12;
 const TAG: usize = 16;
 const PAGE_LIMIT: i64 = 75;
 const NOTE_LIMIT: i64 = 1_000;
+const TAG_MAX: usize = 32;
+const TAGS_PER_NOTE: usize = 16;
+const QUERY_MAX: usize = 256;
+const QUERY_TERMS: usize = 8;
+const SNIPPET_CHARS: usize = 160;
+const EXPORT_PAGE: i64 = 25;
+const TAG_SUMMARY_LIMIT: usize = 200;
 
 pub(super) struct Notes {
     db: Connection,
@@ -41,6 +48,36 @@ pub(super) struct Content {
     pub markdown: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_source: Option<String>,
+    /// Normalized with `normalize_tags`. Sealed with the rest of the note.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+impl Search<'_> {
+    /// Checks the filters and returns the lowercased terms and tag.
+    pub(super) fn parse(&self) -> Result<(Vec<Zeroizing<String>>, Option<String>)> {
+        ensure!(
+            self.query.len() <= QUERY_MAX && !self.query.chars().any(char::is_control),
+            "Search for up to 256 characters."
+        );
+        let terms: Vec<Zeroizing<String>> = self
+            .query
+            .split_whitespace()
+            .map(|term| Zeroizing::new(term.to_lowercase()))
+            .collect();
+        ensure!(terms.len() <= QUERY_TERMS, "Search for up to 8 words.");
+        let tag = self
+            .tag
+            .map(|tag| {
+                let tag = tag.trim().trim_start_matches('#').to_lowercase();
+                ensure!(tag_valid(&tag), "Invalid tag.");
+                Ok(tag)
+            })
+            .transpose()?;
+        Ok((terms, tag))
+    }
 }
 
 impl Drop for Content {
@@ -50,6 +87,7 @@ impl Drop for Content {
         if let Some(source) = &mut self.knowledge_source {
             source.zeroize();
         }
+        self.tags.zeroize();
     }
 }
 
@@ -65,6 +103,59 @@ pub(super) struct Summary {
     pub id: String,
     pub revision: u64,
     pub title: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+}
+
+impl Summary {
+    fn from_content(id: String, revision: u64, mut content: Content) -> Self {
+        Self {
+            id,
+            revision,
+            title: std::mem::take(&mut content.title),
+            tags: std::mem::take(&mut content.tags),
+            pinned: content.pinned,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct Hit {
+    #[serde(flatten)]
+    pub summary: Summary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TagCount {
+    pub tag: String,
+    pub count: usize,
+}
+
+#[derive(Serialize)]
+pub(super) struct Found {
+    pub notes: Vec<Hit>,
+    /// Matches before the page limit was applied.
+    pub total: usize,
+    /// Every tag in this scope with its note count, most used first.
+    pub tags: Vec<TagCount>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Export {
+    pub notes: Vec<Note>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u32>,
+}
+
+/// Search filters. `query` is matched case-insensitively against the title,
+/// the Markdown and the tags; every whitespace-separated term must match.
+#[derive(Default)]
+pub(super) struct Search<'a> {
+    pub query: &'a str,
+    pub tag: Option<&'a str>,
+    pub pinned_only: bool,
 }
 
 #[derive(Debug)]
@@ -170,6 +261,73 @@ fn note_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+fn tag_valid(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.chars().count() <= TAG_MAX
+        && tag.chars().all(|c| {
+            (c.is_alphanumeric() && !c.is_uppercase()) || matches!(c, '-' | '_' | '/' | '.')
+        })
+}
+
+/// Trims, drops a leading `#`, lowercases, sorts and removes duplicates.
+pub(super) fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>> {
+    ensure!(tags.len() <= TAGS_PER_NOTE * 2, "Use up to 16 tags.");
+    let mut out = std::collections::BTreeSet::new();
+    for tag in tags {
+        let tag = Zeroizing::new(tag);
+        let value = tag.trim().trim_start_matches('#').to_lowercase();
+        ensure!(
+            tag_valid(&value),
+            "Tags use up to 32 letters, digits, '-', '_', '/' or '.'."
+        );
+        out.insert(value);
+    }
+    ensure!(out.len() <= TAGS_PER_NOTE, "Use up to 16 tags.");
+    Ok(out.into_iter().collect())
+}
+
+/// Lowercases `text` and keeps, for each byte of the result, the byte offset
+/// of the original character, so a match can be shown in the original case.
+fn folded(text: &str) -> (Zeroizing<String>, Vec<usize>) {
+    let mut lower = Zeroizing::new(String::with_capacity(text.len()));
+    let mut origin = Vec::with_capacity(text.len());
+    for (index, c) in text.char_indices() {
+        for l in c.to_lowercase() {
+            lower.push(l);
+            origin.extend(std::iter::repeat_n(index, l.len_utf8()));
+        }
+    }
+    (lower, origin)
+}
+
+fn snippet(text: &str, at: usize) -> String {
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .nth(SNIPPET_CHARS / 3)
+        .map_or(0, |(i, _)| i);
+    let mut out: String = text[start..]
+        .split_whitespace()
+        .flat_map(|word| [" ", word])
+        .skip(1)
+        .collect::<String>()
+        .chars()
+        .take(SNIPPET_CHARS)
+        .collect();
+    if start > 0 {
+        out.insert(0, '\u{2026}');
+    }
+    if text[start..]
+        .split_whitespace()
+        .map(|w| w.chars().count() + 1)
+        .sum::<usize>()
+        > SNIPPET_CHARS + 1
+    {
+        out.push('\u{2026}');
+    }
+    out
+}
+
 fn validate(content: &Content) -> Result<()> {
     ensure!(
         !content.title.trim().is_empty()
@@ -189,6 +347,12 @@ fn validate(content: &Content) -> Result<()> {
                 && s.len() <= ORIGIN_MAX
                 && !s.chars().any(char::is_control)),
         "Invalid Knowledge reference."
+    );
+    ensure!(
+        content.tags.len() <= TAGS_PER_NOTE
+            && content.tags.iter().all(|t| tag_valid(t))
+            && content.tags.windows(2).all(|w| w[0] < w[1]),
+        "Invalid note tags."
     );
     Ok(())
 }
@@ -387,13 +551,8 @@ impl Notes {
         rows.map(|row| {
             let (id, revision, sealed) = row?;
             let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
-            let mut content = self.decrypt(&id, revision, sealed)?;
-            let title = std::mem::take(&mut content.title);
-            Ok(Summary {
-                id,
-                revision,
-                title,
-            })
+            let content = self.decrypt(&id, revision, sealed)?;
+            Ok(Summary::from_content(id, revision, content))
         })
         .collect()
     }
@@ -456,15 +615,105 @@ impl Notes {
         rows.map(|row| {
             let (id, revision, sealed) = row?;
             let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
-            let mut content = self.decrypt(&id, revision, sealed)?;
-            let title = std::mem::take(&mut content.title);
-            Ok(Summary {
-                id,
-                revision,
-                title,
-            })
+            let content = self.decrypt(&id, revision, sealed)?;
+            Ok(Summary::from_content(id, revision, content))
         })
         .collect()
+    }
+
+    /// Decrypts every note in this scope for one request; nothing is indexed
+    /// in plaintext on disk. The scope holds at most 1,000 notes.
+    pub(super) fn search(&self, filter: &Search<'_>) -> Result<Found> {
+        let (terms, tag) = filter.parse()?;
+        let mut query = self.db.prepare(
+            "SELECT id,rev,sealed FROM private_notes WHERE scope=?1
+             ORDER BY touched DESC,id LIMIT ?2",
+        )?;
+        let rows = query.query_map(params![self.scope, NOTE_LIMIT], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get(2)?))
+        })?;
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut hits = Vec::new();
+        for row in rows {
+            let (id, revision, sealed) = row?;
+            let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
+            let content = self.decrypt(&id, revision, sealed)?;
+            for t in &content.tags {
+                *counts.entry(t.clone()).or_default() += 1;
+            }
+            if (filter.pinned_only && !content.pinned)
+                || tag.as_ref().is_some_and(|tag| !content.tags.contains(tag))
+            {
+                continue;
+            }
+            let title = Zeroizing::new(content.title.to_lowercase());
+            let (body, origin) = folded(&content.markdown);
+            let mut first_body = None;
+            let matched = terms.iter().all(|term| {
+                let in_body = body.find(term.as_str());
+                if let Some(at) = in_body {
+                    first_body.get_or_insert(at);
+                }
+                title.contains(term.as_str())
+                    || in_body.is_some()
+                    || content.tags.iter().any(|t| t.contains(term.as_str()))
+            });
+            if !matched {
+                continue;
+            }
+            let snippet = first_body.map(|at| snippet(&content.markdown, origin[at]));
+            hits.push(Hit {
+                summary: Summary::from_content(id, revision, content),
+                snippet,
+            });
+        }
+        // Stable: pinned first, then most recently changed.
+        hits.sort_by_key(|hit| !hit.summary.pinned);
+        let total = hits.len();
+        hits.truncate(PAGE_LIMIT as usize);
+        let mut tags: Vec<TagCount> = counts
+            .into_iter()
+            .map(|(tag, count)| TagCount { tag, count })
+            .collect();
+        tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+        tags.truncate(TAG_SUMMARY_LIMIT);
+        Ok(Found {
+            notes: hits,
+            total,
+            tags,
+        })
+    }
+
+    /// One page of full notes for a Markdown export, most recent first.
+    pub(super) fn export(&self, offset: u32) -> Result<Export> {
+        ensure!(i64::from(offset) < NOTE_LIMIT, "Invalid notes offset.");
+        let mut query = self.db.prepare(
+            "SELECT id,rev,sealed FROM private_notes WHERE scope=?1
+             ORDER BY touched DESC,id LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = query.query_map(params![self.scope, EXPORT_PAGE + 1, offset], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get(2)?))
+        })?;
+        let mut notes = Vec::new();
+        let mut more = false;
+        for row in rows {
+            let (id, revision, sealed) = row?;
+            if notes.len() == EXPORT_PAGE as usize {
+                more = true;
+                break;
+            }
+            let revision = u64::try_from(revision).context("Invalid stored note revision.")?;
+            let content = self.decrypt(&id, revision, sealed)?;
+            notes.push(Note {
+                id,
+                revision,
+                content,
+            });
+        }
+        Ok(Export {
+            next: more.then(|| offset + EXPORT_PAGE as u32),
+            notes,
+        })
     }
 
     pub(super) fn update(&self, id: &str, expected: u64, content: Content) -> Result<Note> {
@@ -524,6 +773,8 @@ mod tests {
             title: title.into(),
             markdown: "secret plaintext body 24e81a".into(),
             knowledge_source: Some("secret corpus link 5d8".into()),
+            tags: Vec::new(),
+            pinned: false,
         }
     }
 
@@ -598,6 +849,184 @@ mod tests {
         );
         notes.delete(&id, 2).unwrap();
         assert!(notes.get(&id).unwrap().is_none());
+    }
+
+    fn tagged(title: &str, markdown: &str, tags: &[&str], pinned: bool) -> Content {
+        Content {
+            title: title.into(),
+            markdown: markdown.into(),
+            knowledge_source: None,
+            tags: normalize_tags(tags.iter().map(|t| (*t).to_owned()).collect()).unwrap(),
+            pinned,
+        }
+    }
+
+    #[test]
+    fn tags_are_normalized_and_bounded() {
+        assert_eq!(
+            normalize_tags(vec![" #Work ".into(), "work".into(), "infra/gcp".into()]).unwrap(),
+            ["infra/gcp", "work"]
+        );
+        for bad in ["", "#", "two words", "a\nb", "semi;colon", &"x".repeat(33)] {
+            assert!(normalize_tags(vec![bad.into()]).is_err(), "{bad:?}");
+        }
+        let many = (0..17).map(|i| format!("t{i}")).collect();
+        assert!(normalize_tags(many).is_err());
+        let notes_dir = temp();
+        let notes = Notes::open(notes_dir.path(), "owner", "personal").unwrap();
+        let mut raw = tagged("raw", "body", &[], false);
+        raw.tags = vec!["Upper".into()];
+        assert!(notes.create(raw).is_err());
+        let mut unsorted = tagged("raw", "body", &[], false);
+        unsorted.tags = vec!["b".into(), "a".into()];
+        assert!(notes.create(unsorted).is_err());
+    }
+
+    #[test]
+    fn search_filters_ranks_pinned_and_stays_encrypted() -> Result<()> {
+        let temp = temp();
+        let notes = Notes::open(temp.path(), "owner", "personal")?;
+        let other = Notes::open(temp.path(), "member", "personal")?;
+        // Created first, so only the pin can put it ahead of the runbook.
+        let pinned = notes.create(tagged(
+            "Groceries",
+            "eggs and RANSOMWARE jokes",
+            &["home"],
+            true,
+        ))?;
+        notes
+            .db
+            .execute("UPDATE private_notes SET touched=touched-60", [])?;
+        let runbook = notes.create(tagged(
+            "Wazuh rollout",
+            "Step one.\n\nTune the ruleset for ransomware detections, then restart the manager.",
+            &["security", "wazuh"],
+            false,
+        ))?;
+        notes.create(tagged("Unrelated", "nothing here", &["security"], false))?;
+        other.create(tagged("Other account ransomware", "x", &["security"], true))?;
+
+        let found = notes.search(&Search {
+            query: "Ransomware",
+            ..Search::default()
+        })?;
+        assert_eq!(found.total, 2);
+        assert_eq!(
+            found.notes[0].summary.id, pinned.id,
+            "pinned notes come first"
+        );
+        assert_eq!(found.notes[1].summary.id, runbook.id);
+        let snippet = found.notes[1].snippet.as_deref().unwrap();
+        assert!(snippet.contains("ransomware detections"), "{snippet}");
+        assert_eq!(found.tags.len(), 3);
+        assert_eq!(
+            (found.tags[0].tag.as_str(), found.tags[0].count),
+            ("security", 2)
+        );
+
+        let both = notes.search(&Search {
+            query: "wazuh manager",
+            ..Search::default()
+        })?;
+        assert_eq!(both.total, 1);
+        let none = notes.search(&Search {
+            query: "wazuh groceries",
+            ..Search::default()
+        })?;
+        assert_eq!(none.total, 0);
+        let by_tag = notes.search(&Search {
+            tag: Some("#Security"),
+            ..Search::default()
+        })?;
+        assert_eq!(by_tag.total, 2);
+        let tag_term = notes.search(&Search {
+            query: "home",
+            ..Search::default()
+        })?;
+        assert_eq!(tag_term.notes[0].summary.id, pinned.id);
+        let only_pinned = notes.search(&Search {
+            pinned_only: true,
+            ..Search::default()
+        })?;
+        assert_eq!(only_pinned.total, 1);
+        assert!(
+            notes
+                .search(&Search {
+                    query: &"a ".repeat(9),
+                    ..Search::default()
+                })
+                .is_err()
+        );
+        assert!(
+            notes
+                .search(&Search {
+                    tag: Some("bad tag"),
+                    ..Search::default()
+                })
+                .is_err()
+        );
+
+        let unicode = notes.create(tagged(
+            "Unicode",
+            "\u{130}stanbul İzmir caf\u{e9} ÉCOLE",
+            &[],
+            false,
+        ))?;
+        let hit = notes.search(&Search {
+            query: "école",
+            ..Search::default()
+        })?;
+        assert_eq!(hit.notes[0].summary.id, unicode.id);
+        assert!(hit.notes[0].snippet.as_deref().unwrap().contains("ÉCOLE"));
+
+        let raw = fs::read(temp.path().join(DB))?;
+        for needle in ["wazuh", "security", "ransomware", "Groceries"] {
+            assert!(
+                !raw.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                "{needle}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn export_pages_and_old_rows_still_decrypt() -> Result<()> {
+        let temp = temp();
+        let notes = Notes::open(temp.path(), "owner", "personal")?;
+        for i in 0..30 {
+            notes.create(tagged(&format!("note {i}"), "body", &["bulk"], i == 3))?;
+        }
+        let first = notes.export(0)?;
+        assert_eq!(first.notes.len(), 25);
+        assert_eq!(first.next, Some(25));
+        let rest = notes.export(25)?;
+        assert_eq!(rest.notes.len(), 5);
+        assert!(rest.next.is_none());
+        assert!(notes.export(1000).is_err());
+
+        // A row written before tags existed has neither field in its payload.
+        let id = "0123456789abcdef0123456789abcdef";
+        let legacy = serde_json::json!({"title":"legacy","markdown":"old body"});
+        let mut payload = serde_json::to_vec(&legacy)?;
+        let nonce = [7_u8; NONCE];
+        notes
+            .seal
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(notes.aad(id, 1)),
+                &mut payload,
+            )
+            .unwrap();
+        let sealed = [nonce.as_slice(), &payload].concat();
+        notes.db.execute(
+            "INSERT INTO private_notes(scope,id,rev,touched,sealed) VALUES (?1,?2,1,0,?3)",
+            params![notes.scope, id, sealed],
+        )?;
+        let note = notes.get(id)?.unwrap();
+        assert!(note.content.tags.is_empty() && !note.content.pinned);
+        let json = serde_json::to_value(&note.content)?;
+        assert!(json.get("tags").is_none() && json.get("pinned").is_none());
+        Ok(())
     }
 
     #[test]

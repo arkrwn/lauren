@@ -16,9 +16,16 @@ async function main() {
       await page.evaluate(async ()=>{
         let note;
         const request=async data=>{
-          if(data.op==="list")return {notes:note?[{id:note.id,title:note.content.title}]:[]};
+          if(data.op==="search"){
+            const match=!data.query||note?.content.title.toLowerCase().includes(data.query.toLowerCase());
+            const tags=(note?.content.tags??[]).map(tag=>({tag,count:1}));
+            const hit=note&&match&&(!data.tag||note.content.tags?.includes(data.tag))&&(!data.pinned||note.content.pinned);
+            return {notes:hit?[{id:note.id,revision:note.revision,title:note.content.title,tags:note.content.tags??[],pinned:Boolean(note.content.pinned)}]:[],total:hit?1:0,tags};
+          }
           if(data.op==="get") return structuredClone(note);
-          note={id:"test",revision:1,content:{title:data.title,markdown:data.markdown}};
+          if(data.op==="export") return {notes:note?[structuredClone(note)]:[]};
+          window.lastSaved=structuredClone(data);
+          note={id:"test",revision:1,content:{title:data.title,markdown:data.markdown,tags:data.tags,pinned:data.pinned}};
           return structuredClone(note);
         };
         await window.laurenWorkspaceNotes.mount(document.getElementById("notes"),request).open("personal");
@@ -111,6 +118,29 @@ async function main() {
       await page.getByRole("button",{name:"Save note"}).click();
       await page.getByText("Note saved.",{exact:true}).waitFor();
       assert.equal(await field.inputValue(),exact+" *plain*","Visual formatting saves canonical Markdown");
+      const tagsField=page.getByLabel("Tags",{exact:true});
+      await tagsField.fill("#Work, ideas work");
+      await page.getByLabel("Pin to top").check();
+      await page.getByRole("button",{name:"Save note"}).click();
+      await page.getByText("Note saved.",{exact:true}).waitFor();
+      const saved=await page.evaluate(()=>window.lastSaved);
+      assert.deepEqual(saved.tags,["ideas","work"]);
+      assert.equal(saved.pinned,true);
+      assert.equal(await tagsField.inputValue(),"ideas, work");
+      const library=page.getByRole("list",{name:"Notes"});
+      await library.getByText("Pinned",{exact:true}).waitFor();
+      await page.getByRole("group",{name:"Filter by tag"}).getByRole("button",{name:"#work 1"}).click();
+      await library.getByText("#ideas #work").waitFor();
+      await tagsField.fill("bad tag!");
+      await page.getByRole("button",{name:"Save note"}).click();
+      await page.getByText("Tags use up to 32 letters, digits, '-', '_', '/' or '.'.",{exact:true}).waitFor();
+      await tagsField.fill("ideas, work");
+      const download=page.waitForEvent("download");
+      await page.getByRole("button",{name:"Download .md"}).click();
+      assert.equal((await download).suggestedFilename(),"Fixture formatted note.md");
+      await page.getByLabel("Search notes").fill("no such note");
+      await library.getByText("No matches.",{exact:true}).waitFor();
+      await page.getByLabel("Search notes").fill("");
       const unsupported="Exact\n\n\nblank lines stay as entered.";
       await field.fill(unsupported);
       await visualMode.click();
@@ -118,7 +148,7 @@ async function main() {
       assert.equal(await field.inputValue(),unsupported);
       await page.close();
     }
-    console.log("PASS: visual Notes and source formatting, undo/redo, safe HTTPS paste, exact Markdown round-trip and mobile interaction.");
+    console.log("PASS: visual Notes and source formatting, undo/redo, safe HTTPS paste, exact Markdown round-trip, tags, pin, search, Markdown download and mobile interaction.");
   } finally {await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
