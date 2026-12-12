@@ -1,5 +1,6 @@
 //! Read-only File Explorer. Routes must authorize the actor before calling this
 //! module and obtain the workspace root from trusted host configuration.
+use super::workspace_seal::{self as sealing, Locked, Seal, is_sealed};
 use anyhow::{Context, Result, ensure};
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
@@ -9,6 +10,7 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+use zeroize::Zeroizing;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -42,6 +44,7 @@ pub(super) struct WorkspaceFiles {
     root: OwnedFd,
     id: Stat,
     uid: u32,
+    seal: Option<Seal>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,6 +60,8 @@ pub(super) struct Entry {
     pub kind: Kind,
     pub size: Option<u64>,
     pub previewable: bool,
+    /// An encrypted note; open it through the Notes view.
+    pub sealed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,6 +76,16 @@ pub(super) struct Document {
     pub path: String,
     pub text: String,
     pub revision: String,
+    pub sealed: bool,
+}
+
+/// Markdown notes read by [`WorkspaceFiles::walk_markdown`].
+#[derive(Debug, Default)]
+pub(super) struct Walk {
+    pub documents: Vec<(String, String)>,
+    pub truncated: bool,
+    /// Encrypted notes this server's key cannot open.
+    pub locked: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,8 +144,10 @@ fn public_name(part: &str) -> bool {
     }
     let lower = part.to_ascii_lowercase();
     // Notes are written by the people using the workspace, so a Markdown
-    // title such as "Token leak.md" stays visible. Other names keep the filter.
+    // title such as "Token leak.md" stays visible, encrypted or not. Other
+    // names keep the filter.
     if !is_markdown(part)
+        && !is_sealed(part)
         && lower.split(['.', '-', '_', ' ']).any(|word| {
             matches!(
                 word,
@@ -296,7 +313,22 @@ impl WorkspaceFiles {
         // Probe the descriptor policy at startup; old Linux kernels and
         // restrictive runtimes must leave the feature disabled.
         open_child(&fd, ".", DIR_FLAGS).context("Workspace descriptor policy unavailable.")?;
-        Ok(Self { root: fd, id, uid })
+        Ok(Self {
+            root: fd,
+            id,
+            uid,
+            seal: None,
+        })
+    }
+
+    /// Enables reading and writing encrypted notes with this key.
+    pub fn with_seal(mut self, seal: Option<Seal>) -> Self {
+        self.seal = seal;
+        self
+    }
+
+    fn seal(&self) -> Result<&Seal> {
+        self.seal.as_ref().ok_or_else(|| sealing::MISSING.into())
     }
 
     fn entry_kind(&self, stat: &Stat) -> Option<Kind> {
@@ -351,11 +383,13 @@ impl WorkspaceFiles {
                 continue;
             };
             let size = (kind == Kind::File).then_some(stat.st_size.max(0) as u64);
+            let sealed = size.is_some() && is_sealed(name);
             entries.push(Entry {
                 name: name.to_owned(),
                 kind,
                 size,
                 previewable: size.is_some_and(|n| n <= MAX_PREVIEW as u64) && text_type(name),
+                sealed,
             });
         }
         entries.sort_unstable_by(|a, b| {
@@ -373,9 +407,14 @@ impl WorkspaceFiles {
     }
 
     fn read_at(&self, dir: &OwnedFd, leaf: &str) -> Result<Vec<u8>> {
+        let limit = if is_sealed(leaf) {
+            MAX_PREVIEW + sealing::OVERHEAD
+        } else {
+            MAX_PREVIEW
+        };
         let before = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
         ensure!(
-            self.entry_kind(&before) == Some(Kind::File) && before.st_size <= MAX_PREVIEW as i64,
+            self.entry_kind(&before) == Some(Kind::File) && before.st_size <= limit as i64,
             "Workspace file cannot be opened."
         );
         let fd = open_child(dir, leaf, FILE_FLAGS).context("Workspace file unavailable.")?;
@@ -384,38 +423,81 @@ impl WorkspaceFiles {
             before.st_dev == after.st_dev
                 && before.st_ino == after.st_ino
                 && self.entry_kind(&after) == Some(Kind::File)
-                && after.st_size <= MAX_PREVIEW as i64,
+                && after.st_size <= limit as i64,
             "Workspace file cannot be opened."
         );
         let mut bytes = Vec::new();
         File::from(fd)
-            .take(MAX_PREVIEW as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= MAX_PREVIEW,
-            "Workspace file exceeds 256 KiB."
-        );
+        ensure!(bytes.len() <= limit, "Workspace file exceeds 256 KiB.");
         Ok(bytes)
+    }
+
+    /// Note text from file bytes, decrypting an encrypted note.
+    fn note_text(&self, leaf: &str, bytes: Vec<u8>) -> Result<String> {
+        let plain = if is_sealed(leaf) {
+            self.seal()?.open(&bytes)?.to_vec()
+        } else {
+            bytes
+        };
+        let text = String::from_utf8(plain).context("Workspace preview is not UTF-8.")?;
+        ensure!(plain_text(&text), "Workspace preview is not plain text.");
+        Ok(text)
+    }
+
+    /// Writes new bytes to `leaf`, failing if it already exists.
+    fn create_at(&self, dir: &OwnedFd, leaf: &str, bytes: &[u8], replace: bool) -> Result<()> {
+        let temp = format!(".lauren-{}.tmp", random_hex(8)?);
+        let fd = openat(
+            dir,
+            temp.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .context("Workspace file cannot be written.")?;
+        let written = (|| -> Result<()> {
+            let mut file = File::from(fd);
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            if replace {
+                rustix::fs::renameat(dir, temp.as_str(), dir, leaf)?;
+            } else {
+                rename_no_replace(dir, &temp, dir, leaf)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = written {
+            let _ = rustix::fs::unlinkat(dir, temp.as_str(), AtFlags::empty());
+            return Err(error);
+        }
+        let _ = rustix::fs::fsync(dir);
+        Ok(())
     }
 
     pub fn preview(&self, relative_file: &str) -> Result<Document> {
         let path = parts(relative_file)?;
         let (leaf, parents) = path.split_last().context("Choose a workspace file.")?;
-        ensure!(text_type(leaf), "This file type cannot be previewed.");
+        let sealed = is_sealed(leaf);
+        ensure!(
+            sealed || text_type(leaf),
+            "This file type cannot be previewed."
+        );
         let dir = self.directory(parents)?;
         let bytes = self.read_at(&dir, leaf)?;
         let revision = revision(&bytes);
-        let text = String::from_utf8(bytes).context("Workspace preview is not UTF-8.")?;
-        ensure!(plain_text(&text), "Workspace preview is not plain text.");
+        let text = self.note_text(leaf, bytes)?;
         Ok(Document {
             path: relative_file.to_owned(),
             text,
             revision,
+            sealed,
         })
     }
 
     /// Creates a text file when `expected` is `None`, otherwise replaces the
-    /// file only if its current bytes still hash to `expected`.
+    /// file only if its current bytes still hash to `expected`. An `.md.enc`
+    /// path is written encrypted; new notes in `Private` must use it.
     pub fn write(
         &self,
         relative_file: &str,
@@ -424,9 +506,29 @@ impl WorkspaceFiles {
     ) -> Result<Document> {
         let path = parts(relative_file)?;
         let (leaf, parents) = path.split_last().context("Choose a workspace file.")?;
-        ensure!(text_type(leaf), "This file type cannot be edited.");
+        let sealed = is_sealed(leaf);
+        ensure!(
+            sealed || text_type(leaf),
+            "This file type cannot be edited."
+        );
         ensure!(text.len() <= MAX_PREVIEW, "Workspace file exceeds 256 KiB.");
         ensure!(plain_text(text), "Only plain text can be saved.");
+        if expected.is_none() {
+            let private = sealing::in_private(&path);
+            ensure!(
+                !private || sealed || !is_markdown(leaf),
+                "Notes in Private are saved encrypted. Use a name ending in .md.enc."
+            );
+            ensure!(
+                private || !sealed,
+                "Encrypted notes are kept in the Private folder."
+            );
+        }
+        let bytes = if sealed {
+            self.seal()?.seal(text.as_bytes())?
+        } else {
+            text.as_bytes().to_vec()
+        };
         let dir = self.directory(parents)?;
         match statat(&dir, *leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => {
@@ -442,34 +544,12 @@ impl WorkspaceFiles {
             Err(rustix::io::Errno::NOENT) => return Err(Conflict.into()),
             Err(error) => return Err(error.into()),
         }
-        let temp = format!(".lauren-{}.tmp", random_hex(8)?);
-        let fd = openat(
-            &dir,
-            temp.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .context("Workspace file cannot be written.")?;
-        let written = (|| -> Result<()> {
-            let mut file = File::from(fd);
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            if expected.is_none() {
-                rename_no_replace(&dir, &temp, &dir, leaf)?;
-            } else {
-                rustix::fs::renameat(&dir, temp.as_str(), &dir, *leaf)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = written {
-            let _ = rustix::fs::unlinkat(&dir, temp.as_str(), AtFlags::empty());
-            return Err(error);
-        }
-        let _ = rustix::fs::fsync(&dir);
+        self.create_at(&dir, leaf, &bytes, expected.is_some())?;
         Ok(Document {
             path: relative_file.to_owned(),
             text: text.to_owned(),
-            revision: revision(text.as_bytes()),
+            revision: revision(&bytes),
+            sealed,
         })
     }
 
@@ -483,8 +563,11 @@ impl WorkspaceFiles {
         }
     }
 
-    /// Moves a file or folder without replacing anything at the target.
-    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+    /// Moves a file or folder without replacing anything at the target and
+    /// returns the path it ended at. A note moved into `Private` is encrypted
+    /// and gets the `.md.enc` suffix; one moved out is decrypted. Neither
+    /// leaves the old form behind, so no plaintext copy stays on disk.
+    pub fn rename(&self, from: &str, to: &str) -> Result<String> {
         let source = parts(from)?;
         let target = parts(to)?;
         ensure!(
@@ -495,18 +578,135 @@ impl WorkspaceFiles {
             !to.starts_with(&format!("{from}/")),
             "A folder cannot move into itself."
         );
+        ensure!(
+            source != [sealing::PRIVATE],
+            "The Private folder keeps its name and place."
+        );
         let (old_leaf, old_parents) = source.split_last().context("Choose an entry.")?;
         let (new_leaf, new_parents) = target.split_last().context("Choose a new name.")?;
         let old_dir = self.directory(old_parents)?;
         let new_dir = self.directory(new_parents)?;
         let stat = statat(&old_dir, *old_leaf, AtFlags::SYMLINK_NOFOLLOW)
             .context("Workspace entry unavailable.")?;
+        let kind = self
+            .entry_kind(&stat)
+            .context("Workspace entry cannot be moved.")?;
+        let crossing = sealing::in_private(&source) != sealing::in_private(&target);
+        if kind == Kind::Directory {
+            ensure!(
+                !crossing || !self.holds_notes(from)?,
+                "Move the notes in this folder one at a time, so each is encrypted or decrypted."
+            );
+            rename_no_replace(&old_dir, old_leaf, &new_dir, new_leaf)?;
+            return Ok(to.to_owned());
+        }
+        let old_sealed = is_sealed(old_leaf);
+        let new_private = sealing::in_private(&target);
+        if !old_sealed && (!is_markdown(old_leaf) || (!new_private && !is_sealed(new_leaf))) {
+            rename_no_replace(&old_dir, old_leaf, &new_dir, new_leaf)?;
+            return Ok(to.to_owned());
+        }
+        // A note: pick the form its new folder asks for.
+        let bare = if is_sealed(new_leaf) {
+            &new_leaf[..new_leaf.len() - 4]
+        } else {
+            new_leaf
+        };
         ensure!(
-            self.entry_kind(&stat).is_some(),
-            "Workspace entry cannot be moved."
+            is_markdown(bare),
+            "Notes in Private keep a .md name so they stay encrypted."
         );
-        rename_no_replace(&old_dir, old_leaf, &new_dir, new_leaf)?;
-        Ok(())
+        let new_sealed = new_private;
+        let final_leaf = if new_sealed {
+            format!("{bare}.enc")
+        } else {
+            bare.to_owned()
+        };
+        ensure!(public_name(&final_leaf), "Invalid workspace path.");
+        let final_path = match new_parents {
+            [] => final_leaf.clone(),
+            dirs => format!("{}/{final_leaf}", dirs.join("/")),
+        };
+        ensure!(final_path != from, "Choose a new name.");
+        if old_sealed == new_sealed {
+            rename_no_replace(&old_dir, old_leaf, &new_dir, &final_leaf)?;
+            return Ok(final_path);
+        }
+        let bytes = self.read_at(&old_dir, old_leaf)?;
+        let text = Zeroizing::new(self.note_text(old_leaf, bytes)?);
+        let converted = if new_sealed {
+            self.seal()?.seal(text.as_bytes())?
+        } else {
+            text.as_bytes().to_vec()
+        };
+        self.create_at(&new_dir, &final_leaf, &converted, false)?;
+        // Only remove the source if nobody changed it while it was converted.
+        let now = statat(&old_dir, *old_leaf, AtFlags::SYMLINK_NOFOLLOW);
+        let unchanged = now.as_ref().is_ok_and(|now| {
+            now.st_ino == stat.st_ino
+                && now.st_size == stat.st_size
+                && now.st_mtime == stat.st_mtime
+                && now.st_mtime_nsec == stat.st_mtime_nsec
+        });
+        if !unchanged {
+            let _ = rustix::fs::unlinkat(&new_dir, final_leaf.as_str(), AtFlags::empty());
+            return Err(Conflict.into());
+        }
+        rustix::fs::unlinkat(&old_dir, *old_leaf, AtFlags::empty())?;
+        let _ = rustix::fs::fsync(&old_dir);
+        Ok(final_path)
+    }
+
+    /// True when a folder holds Markdown or encrypted notes at any depth.
+    fn holds_notes(&self, relative_dir: &str) -> Result<bool> {
+        let mut found = false;
+        self.walk(relative_dir, |_, entry| {
+            found |= entry.kind == Kind::File && (is_markdown(&entry.name) || entry.sealed);
+            !found
+        })?;
+        Ok(found)
+    }
+
+    /// True when the workspace holds an encrypted note anywhere.
+    pub fn has_sealed(&self) -> Result<bool> {
+        let mut found = false;
+        self.walk("", |_, entry| {
+            found |= entry.sealed;
+            !found
+        })?;
+        Ok(found)
+    }
+
+    /// Visits entries breadth first. `visit` returns false to stop. Returns
+    /// true when the walk was cut short by the scan limits.
+    fn walk(&self, start: &str, mut visit: impl FnMut(&str, &Entry) -> bool) -> Result<bool> {
+        let mut queue = std::collections::VecDeque::from([start.to_owned()]);
+        let mut truncated = false;
+        let mut folders = 0usize;
+        while let Some(dir) = queue.pop_front() {
+            folders += 1;
+            if folders > MAX_SCAN {
+                return Ok(true);
+            }
+            let Ok(listing) = self.list(&dir) else {
+                continue;
+            };
+            truncated |= listing.truncated;
+            for entry in &listing.entries {
+                let path = if dir.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{dir}/{}", entry.name)
+                };
+                if !visit(&path, entry) {
+                    return Ok(truncated);
+                }
+                if entry.kind == Kind::Directory && !(dir.is_empty() && entry.name == TRASH) {
+                    queue.push_back(path);
+                }
+            }
+        }
+        Ok(truncated)
     }
 
     fn trash_dir(&self, create: bool) -> Result<Option<OwnedFd>> {
@@ -649,54 +849,40 @@ impl WorkspaceFiles {
         Ok(original)
     }
 
-    /// Reads every Markdown file the listing rules allow, breadth first.
-    /// Stops at `max_files` files or `max_bytes` of text and reports that.
-    pub fn walk_markdown(
-        &self,
-        max_files: usize,
-        max_bytes: usize,
-    ) -> Result<(Vec<(String, String)>, bool)> {
-        let mut queue = std::collections::VecDeque::from([String::new()]);
-        let mut found = Vec::new();
+    /// Reads every Markdown note the listing rules allow, breadth first,
+    /// decrypting encrypted notes in memory. Stops at `max_files` notes or
+    /// `max_bytes` of text and reports that.
+    pub fn walk_markdown(&self, max_files: usize, max_bytes: usize) -> Result<Walk> {
+        let mut out = Walk::default();
         let mut bytes = 0usize;
-        let mut truncated = false;
-        let mut folders = 0usize;
-        while let Some(dir) = queue.pop_front() {
-            folders += 1;
-            if folders > MAX_SCAN {
-                truncated = true;
-                break;
+        let mut notes = Vec::new();
+        out.truncated = self.walk("", |path, entry| {
+            let note = entry.kind == Kind::File
+                && ((is_markdown(&entry.name) && entry.previewable)
+                    || (entry.sealed
+                        && entry.size.unwrap_or(u64::MAX)
+                            <= (MAX_PREVIEW + sealing::OVERHEAD) as u64));
+            if note {
+                notes.push((path.to_owned(), entry.size.unwrap_or_default() as usize));
             }
-            let Ok(listing) = self.list(&dir) else {
+            true
+        })?;
+        for (path, size) in notes {
+            if out.documents.len() >= max_files || bytes + size > max_bytes {
+                out.truncated = true;
                 continue;
-            };
-            truncated |= listing.truncated;
-            for entry in listing.entries {
-                let path = if dir.is_empty() {
-                    entry.name.clone()
-                } else {
-                    format!("{dir}/{}", entry.name)
-                };
-                match entry.kind {
-                    Kind::Directory => queue.push_back(path),
-                    Kind::File if is_markdown(&entry.name) && entry.previewable => {
-                        if found.len() >= max_files
-                            || bytes + entry.size.unwrap_or_default() as usize > max_bytes
-                        {
-                            truncated = true;
-                            continue;
-                        }
-                        if let Ok(doc) = self.preview(&path) {
-                            bytes += doc.text.len();
-                            found.push((path, doc.text));
-                        }
-                    }
-                    Kind::File => {}
+            }
+            match self.preview(&path) {
+                Ok(doc) => {
+                    bytes += doc.text.len();
+                    out.documents.push((path, doc.text));
                 }
+                Err(error) if error.is::<Locked>() => out.locked += 1,
+                Err(_) => {}
             }
         }
-        found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        Ok((found, truncated))
+        out.documents.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
     }
 }
 
@@ -1026,18 +1212,151 @@ mod tests {
         files.write("b/Two.md", "2", None)?;
         files.write("One.md", "1", None)?;
         files.write("skip.txt", "x", None)?;
-        let (found, truncated) = files.walk_markdown(10, 1024)?;
-        assert!(!truncated);
+        let walk = files.walk_markdown(10, 1024)?;
+        assert!(!walk.truncated);
         assert_eq!(
-            found,
+            walk.documents,
             [
                 ("One.md".to_owned(), "1".to_owned()),
                 ("b/Two.md".to_owned(), "2".to_owned())
             ]
         );
-        let (found, truncated) = files.walk_markdown(1, 1024)?;
-        assert_eq!(found.len(), 1);
-        assert!(truncated);
+        let walk = files.walk_markdown(1, 1024)?;
+        assert_eq!(walk.documents.len(), 1);
+        assert!(walk.truncated);
+        Ok(())
+    }
+
+    fn sealed_files(tmp: &tempfile::TempDir) -> Result<(PathBuf, WorkspaceFiles)> {
+        let (workspace, files) = opened(tmp)?;
+        let files = files.with_seal(Some(sealing::test_seal("work", 3)));
+        files.mkdir("Private")?;
+        Ok((workspace, files))
+    }
+
+    #[test]
+    fn private_notes_are_encrypted_on_disk_and_readable_here() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        let made = files.write("Private/Token plan.md.enc", "# Launch\nsecret date", None)?;
+        assert!(made.sealed);
+        let raw = fs::read(workspace.join("Private/Token plan.md.enc"))?;
+        assert!(!raw.windows(6).any(|w| w == b"secret"));
+        assert_eq!(made.revision, revision(&raw));
+        let doc = files.preview("Private/Token plan.md.enc")?;
+        assert_eq!(doc.text, "# Launch\nsecret date");
+        assert!(doc.sealed);
+        let saved = files.write("Private/Token plan.md.enc", "v2", Some(&doc.revision))?;
+        assert!(conflict(files.write(
+            "Private/Token plan.md.enc",
+            "v3",
+            Some(&doc.revision)
+        )));
+        assert_eq!(
+            files.preview("Private/Token plan.md.enc")?.revision,
+            saved.revision
+        );
+        let listing = files.list("Private")?;
+        assert!(listing.entries[0].sealed && !listing.entries[0].previewable);
+        // New notes in Private must be encrypted; encrypted ones stay there.
+        assert!(files.write("Private/Plain.md", "x", None).is_err());
+        assert!(files.write("Loose.md.enc", "x", None).is_err());
+        files.write("Private/list.txt", "fine", None)?;
+        Ok(())
+    }
+
+    #[test]
+    fn moving_notes_across_private_encrypts_and_decrypts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        files.write("Idea.md", "plain idea", None)?;
+        assert_eq!(
+            files.rename("Idea.md", "Private/Idea.md")?,
+            "Private/Idea.md.enc"
+        );
+        assert!(!workspace.join("Idea.md").exists());
+        assert!(
+            !fs::read(workspace.join("Private/Idea.md.enc"))?
+                .windows(5)
+                .any(|w| w == b"plain")
+        );
+        assert_eq!(
+            files.rename("Private/Idea.md.enc", "Private/Better.md")?,
+            "Private/Better.md.enc"
+        );
+        assert_eq!(
+            files.rename("Private/Better.md.enc", "Out.md.enc")?,
+            "Out.md"
+        );
+        assert_eq!(fs::read_to_string(workspace.join("Out.md"))?, "plain idea");
+        assert!(!workspace.join("Private/Better.md.enc").exists());
+        // A plaintext note dropped into Private is encrypted in place.
+        public_file(&workspace.join("Private/Dropped.md"), "dropped")?;
+        assert_eq!(
+            files.rename("Private/Dropped.md", "Private/Dropped.md.enc")?,
+            "Private/Dropped.md.enc"
+        );
+        assert_eq!(files.preview("Private/Dropped.md.enc")?.text, "dropped");
+        // The target is never replaced.
+        files.write("Taken.md", "a", None)?;
+        files.write("Private/Taken.md.enc", "b", None)?;
+        assert!(conflict(files.rename("Taken.md", "Private/Taken.md")));
+        assert!(workspace.join("Taken.md").exists());
+        assert!(files.rename("Taken.md", "Private/Taken.txt").is_err());
+        assert_eq!(files.rename("Taken.md", "Taken.txt")?, "Taken.txt");
+        Ok(())
+    }
+
+    #[test]
+    fn private_folder_and_note_folders_keep_the_boundary() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (_, files) = sealed_files(&tmp)?;
+        assert!(files.rename("Private", "Archive").is_err());
+        files.mkdir("Empty")?;
+        assert_eq!(files.rename("Empty", "Private/Empty")?, "Private/Empty");
+        files.mkdir("Work")?;
+        files.mkdir("Work/Deep")?;
+        files.write("Work/Deep/Plan.md", "x", None)?;
+        let refused = files.rename("Work", "Private/Work").unwrap_err();
+        assert!(refused.to_string().contains("one at a time"));
+        assert_eq!(files.rename("Work", "Projects")?, "Projects");
+        Ok(())
+    }
+
+    #[test]
+    fn walk_decrypts_private_notes_and_counts_locked_ones() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        files.write("Open.md", "open", None)?;
+        files.write("Private/Shut.md.enc", "shut", None)?;
+        let walk = files.walk_markdown(10, 1024)?;
+        assert_eq!(
+            walk.documents,
+            [
+                ("Open.md".to_owned(), "open".to_owned()),
+                ("Private/Shut.md.enc".to_owned(), "shut".to_owned())
+            ]
+        );
+        assert_eq!(walk.locked, 0);
+        assert!(files.has_sealed()?);
+        let other = WorkspaceFiles::open(&workspace, &[&tmp.path().join("data")])?
+            .with_seal(Some(sealing::test_seal("work", 4)));
+        let walk = other.walk_markdown(10, 1024)?;
+        assert_eq!(walk.documents.len(), 1);
+        assert_eq!(walk.locked, 1);
+        assert!(
+            other
+                .preview("Private/Shut.md.enc")
+                .unwrap_err()
+                .is::<Locked>()
+        );
+        let keyless = WorkspaceFiles::open(&workspace, &[&tmp.path().join("data")])?;
+        assert!(
+            keyless
+                .write("Private/New.md.enc", "x", None)
+                .unwrap_err()
+                .is::<Locked>()
+        );
         Ok(())
     }
 }
