@@ -1,4 +1,5 @@
 mod access;
+mod access_jwt;
 mod account_auth;
 mod audit;
 mod automatic_memory;
@@ -88,6 +89,7 @@ struct App {
     audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
     mcp_oauth: std::sync::Mutex<crate::mcp_oauth::Flows>,
+    access_jwt: Option<access_jwt::Verifier>,
 }
 struct LocalAuthorization {
     key: hmac::Key,
@@ -109,6 +111,7 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     let mut port = None;
     let mut file = None;
     let (mut access_socket, mut access_origin) = (None, None);
+    let (mut access_team, mut access_aud) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
     let mut owner_passkeys = false;
     let mut team_accounts = false;
@@ -158,6 +161,22 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
                         .context("--access-origin needs an HTTPS URL")?,
                 );
             }
+            Some("--access-team") if access_team.is_none() => {
+                access_team = Some(access_jwt::team(
+                    &args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .context("--access-team needs the Access team domain")?,
+                )?);
+            }
+            Some("--access-aud") if access_aud.is_none() => {
+                access_aud = Some(access_jwt::audience(
+                    &args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .context("--access-aud needs the Access application AUD tag")?,
+                )?);
+            }
             Some("--port") if port.is_none() => {
                 port = Some(
                     args.next()
@@ -177,6 +196,14 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     ensure!(
         access_socket.is_some() == access_origin.is_some(),
         "pass both --access-socket and --access-origin"
+    );
+    ensure!(
+        access_team.is_some() == access_aud.is_some(),
+        "pass both --access-team and --access-aud"
+    );
+    ensure!(
+        access_team.is_none() || (access_socket.is_some() && !native_auth_proxy),
+        "--access-team and --access-aud apply only to the Cloudflare Access socket"
     );
     ensure!(
         access_socket.is_none()
@@ -307,6 +334,10 @@ SHA-256: {}",
         );
         return Ok(());
     }
+    let access_jwt = match (access_team, access_aud) {
+        (Some(team), Some(aud)) => Some(access_jwt::Verifier::connect(&team, &aud).await?),
+        _ => None,
+    };
     let (listener, authority, origin, auth, token) =
         if let (Some(socket), Some((authority, origin))) = (access_socket, access_origin) {
             (
@@ -367,6 +398,7 @@ SHA-256: {}",
         audit: audit::Audit::from_env()?,
         vault_checks: Arc::new(Semaphore::new(2)),
         mcp_oauth: Default::default(),
+        access_jwt,
     });
     if app.accounts.is_some() {
         if let Some(code) = local_claim.take() {
@@ -642,6 +674,14 @@ impl App {
         }
         if proxy && !access::has_assertion(header("cf-access-jwt-assertion")) {
             return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
+        }
+        if proxy && let Some(verifier) = &self.access_jwt {
+            let assertion = header("cf-access-jwt-assertion")
+                .unwrap_or_default()
+                .to_owned();
+            if !verifier.verify(&assertion).await {
+                return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
+            }
         }
         if req.method() == hyper::Method::GET
             && req.uri().path() == "/api/workspace/terminal/stream"

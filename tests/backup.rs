@@ -1,3 +1,5 @@
+mod common;
+
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -11,6 +13,7 @@ fn mode(path: impl AsRef<Path>, bits: u32) {
 
 #[test]
 fn snapshots_restore_private_state_and_reject_changed_payloads() {
+    common::stable_umask();
     let room = tempfile::tempdir().unwrap();
     let source = room.path().join("config");
     fs::create_dir(&source).unwrap();
@@ -82,6 +85,7 @@ fn snapshots_restore_private_state_and_reject_changed_payloads() {
 
 #[test]
 fn bootstrapped_profiles_restore_with_their_assets_and_markdown() {
+    common::stable_umask();
     let room = tempfile::tempdir().unwrap();
     let source = room.path().join("fresh");
     let bin = env!("CARGO_BIN_EXE_lauren");

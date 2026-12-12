@@ -564,8 +564,8 @@ have mode 0700. The socket has mode 0600; only root or the service UID is accept
 Do not proxy this socket from an unauthenticated route or place it in a shared
 runtime directory. Configure the connector to validate the access JWT, including
 its application audience, on every request and forward its assertion and the
-public Host/Origin unchanged. Lauren checks the presence/shape of that assertion
-but delegates signature verification to the trusted connector. There is no public
+public Host/Origin unchanged. By default Lauren checks the presence/shape of that
+assertion and delegates signature verification to the trusted connector. There is no public
 TCP listener in this mode; the local HTTPS and browser bearer defaults are
 unchanged otherwise. Use an ephemeral private runtime directory in your service
 manager so the socket file is cleaned up even after an unclean termination.
@@ -575,6 +575,25 @@ Origin CA certificate authenticates this origin hop; visitors still receive the
 edge's public certificate. Authentication via the connector survives a Lauren
 restart as long as the identity-provider session is valid. Local tab chat
 history and temporary Vault access are separate from the Access session.
+
+To have Lauren verify the Access JWT itself as well, add the team domain and
+the application's Audience (AUD) tag from the Access application overview:
+
+```bash
+  --access-team example.cloudflareaccess.com \
+  --access-aud 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Both flags are required together and apply only to the Access socket, not to
+`--native-auth-proxy`. Lauren then rejects every request whose
+`Cf-Access-Jwt-Assertion` is not an RS256 token signed by a current team key,
+issued by `https://<team domain>`, addressed to that AUD tag and inside its
+`exp`/`nbf` window (60 seconds of clock leeway). Keys come from
+`https://<team domain>/cdn-cgi/access/certs` over direct HTTPS without
+redirects. Startup fails if they cannot be loaded, so the service needs
+outbound HTTPS to that host. Keys refresh hourly and when a token names an
+unknown key, at most once every 30 seconds; a failed refresh keeps the
+previous keys and an unknown key is still rejected. Keep the clock synchronized.
 
 ## Optional owner sign-in
 
