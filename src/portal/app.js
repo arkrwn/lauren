@@ -2259,6 +2259,81 @@ function memoryProof(row, sources) {
   manage.onclick = () => navigate("memory", true, false, manage);
   detail.append(label,note,list,manage); row.append(detail);
 }
+// Saves a chat reply as a Markdown note in the profile workspace: a new
+// note in Chat/, or a section appended to today's Daily/<date>.md.
+const pad2 = n => String(n).padStart(2,"0");
+function noteSafeName(value) {
+  return value.normalize("NFKC").replace(/[\x00-\x1f\x7f\\/:*?"<>|#^[\]]+/g," ")
+    .replace(/\s+/g," ").trim().replace(/^\.+/,"").slice(0,60).trim();
+}
+function quoted(text) {
+  return text.split("\n").map(line => line ? "> " + line : ">").join("\n");
+}
+async function ensureFolder(name, folder) {
+  try { await filesRequest({name,op:"mkdir",path:folder}); }
+  catch (error) { if (error.status !== 409) throw error; }
+}
+async function saveReplyToNote(name, prompt, reply, daily) {
+  const now = new Date();
+  const day = `${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`;
+  const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  if (daily) {
+    await ensureFolder(name,"Daily");
+    const path = `Daily/${day}.md`;
+    let text = `# ${day}\n`, revision;
+    try {
+      const current = await filesRequest({name,op:"preview",path});
+      text = current.text; revision = current.revision;
+    } catch (error) { if (error.status !== 404) throw error; }
+    const section = `## Chat ${time}\n\n${quoted(prompt)}\n\n${reply.trim()}\n`;
+    const next = text.replace(/\s*$/,"") + "\n\n" + section;
+    await filesRequest(revision ? {name,op:"write",path,text:next,revision} : {name,op:"write",path,text:next});
+    return path;
+  }
+  await ensureFolder(name,"Chat");
+  const title = (noteSafeName(prompt) || "Chat reply") + " " + day + " " + time.replace(":","");
+  const text = `---\ntags: [chat]\n---\n# ${title}\n\n${quoted(prompt)}\n\n${reply.trim()}\n`;
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    const path = `Chat/${title}${attempt > 1 ? " " + attempt : ""}.md`;
+    try { await filesRequest({name,op:"write",path,text}); return path; }
+    catch (error) { if (error.status !== 409) throw error; }
+  }
+  throw Error("A note with that name already exists.");
+}
+function saveToNoteActions(row, prompt, reply) {
+  if (!ownerAccounts) return;
+  const actions = row.querySelector(".message-actions");
+  if (!actions) return;
+  const menu = document.createElement("details"), summary = document.createElement("summary");
+  menu.className = "save-note-menu";
+  summary.className = "quiet"; summary.textContent = "Save to note";
+  const panel = document.createElement("div"), feedback = actions.querySelector("[role=status]");
+  panel.className = "save-note-options";
+  const option = (label, daily) => {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "quiet"; button.textContent = label;
+    button.onclick = async () => {
+      menu.open = false;
+      menu.classList.add("is-saving");
+      feedback.textContent = "Saving…";
+      try {
+        const path = await saveReplyToNote(selected,prompt,reply,daily);
+        feedback.replaceChildren("Saved to " + path + ". ");
+        const open = document.createElement("button");
+        open.type = "button"; open.className = "link-button"; open.textContent = "Open";
+        open.onclick = () => { ownerNotePending = path; navigate("notes"); };
+        feedback.append(open);
+      } catch (error) {
+        feedback.textContent = error.status === 404 ? "Notes need File Explorer on this server."
+          : error.status === 403 ? "This account cannot write notes." : error.message;
+      } finally { menu.classList.remove("is-saving"); }
+    };
+    return button;
+  };
+  panel.append(option("New note",false),option("Add to today's note",true));
+  menu.append(summary,panel);
+  actions.insertBefore(menu,feedback);
+}
 function syncNotesFlags() {
   const form = $("chat-form"), on = form.elements.notes.checked;
   form.elements.notesPrivate.disabled = !on;
@@ -2311,6 +2386,7 @@ function renderChat() {
     presentation?.attachToRow(row,presentation.sent(pair));
     if (!thread.pending) addEditAction(row,selected,thread,index);
     const answer = appendRecord(lines,"Lauren",reply,true,true);
+    saveToNoteActions(answer,prompt,reply);
     presentation?.reply(answer,reply,pair);
     if(thread.completedActivity?.pair===pair) decisionActivity(answer,thread.completedActivity.state);
     if (thread.memoryProof?.pair === pair && thread.memoryProof.sources.length) {
