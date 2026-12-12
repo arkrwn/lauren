@@ -119,6 +119,36 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             assert status == 200 and "Readme.txt" in json.dumps(listed), (status, listed)
             status, _, preview = request(origin, "/api/workspace/files", file_preview, cookie)
             assert status == 200 and "Private workspace fixture file." in json.dumps(preview)
+            assert listed.get("writable") is True, listed
+
+            def files(op, **fields):
+                return request(origin, "/api/workspace/files", {**base, "op": op, **fields}, cookie)
+
+            made = files("mkdir", path="Fixture notes"); assert made[0] == 200, made
+            assert files("mkdir", path="Fixture notes")[0] == 409
+            plan = "---\ntags: [launch]\npinned: true\n---\n# Plan\nSee [[Readme]] and #ops.\n"
+            status, _, written = files("write", path="Fixture notes/Plan.md", text=plan)
+            assert status == 200 and written["path"] == "Fixture notes/Plan.md", (status, written)
+            first = written["revision"]
+            assert files("write", path="Fixture notes/Plan.md", text=plan)[0] == 409
+            status, _, updated = files("write", path="Fixture notes/Plan.md", text=plan + "More.\n", revision=first)
+            assert status == 200 and updated["revision"] != first, (status, updated)
+            assert files("write", path="Fixture notes/Plan.md", text=plan, revision=first)[0] == 409
+            status, _, vault = files("vault")
+            assert status == 200, (status, vault)
+            note = next(n for n in vault["notes"] if n["path"] == "Fixture notes/Plan.md")
+            assert note["pinned"] is True and {"launch", "ops"} <= set(note["tags"]), note
+            status, _, found = files("search", query="more")
+            assert status == 200 and found["hits"][0]["path"] == "Fixture notes/Plan.md", found
+            assert files("rename", path="Fixture notes/Plan.md", to="Readme.txt")[0] == 409
+            assert files("rename", path="Fixture notes/Plan.md", to="Fixture notes/Roadmap.md")[0] == 200
+            assert files("trash", path="Fixture notes/Roadmap.md")[0] == 200
+            status, _, trashed = files("trash_list")
+            assert status == 200 and trashed["entries"][0]["original"] == "Fixture notes/Roadmap.md", trashed
+            status, _, restored = files("restore", id=trashed["entries"][0]["id"])
+            assert status == 200 and restored["path"] == "Fixture notes/Roadmap.md", restored
+            assert files("write", path="../escape.md", text="x")[0] in (400, 404)
+            assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",
                                      {**base, "op": "create", "title": title, "markdown": markdown}, cookie)
         assert status == 200, (status, created)

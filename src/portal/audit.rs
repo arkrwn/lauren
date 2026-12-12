@@ -463,6 +463,7 @@ pub(super) fn classify(path: &str) -> Option<&'static str> {
         "/api/chat/sync" => "chat.sync",
         "/api/workspace/terminal/open" => "terminal.open",
         "/api/workspace/terminal/close" => "terminal.close",
+        "/api/workspace/files" => "workspace.files",
         _ => return None,
     })
 }
@@ -472,7 +473,9 @@ impl Event {
         // Match the actual route's discriminator, not a cross-route fallback.
         // Some manually dispatched handlers ignore extra JSON properties.
         let op = match self.action {
-            "rbac.admin" | "member.enroll" | "member.workspace" => body.get("op"),
+            "rbac.admin" | "member.enroll" | "member.workspace" | "workspace.files" => {
+                body.get("op")
+            }
             _ => body.get("action"),
         }
         .and_then(Value::as_str);
@@ -574,6 +577,18 @@ impl Event {
                     op.is_some_and(|o| !matches!(o, "list" | "read" | "status" | "inspect"));
                 self.success = self.required;
             }
+            "workspace.files" => {
+                self.action = match op {
+                    Some("write") => "workspace.file.write",
+                    Some("mkdir") => "workspace.file.mkdir",
+                    Some("rename") => "workspace.file.rename",
+                    Some("trash") => "workspace.file.trash",
+                    Some("restore") => "workspace.file.restore",
+                    _ => "workspace.files",
+                };
+                self.required = self.action != "workspace.files";
+                self.success = self.required;
+            }
             "auth.login"
             | "auth.passkey.login_begin"
             | "auth.passkey.login_finish"
@@ -617,6 +632,22 @@ mod tests {
         memory.read_body(&audit, &json!({"correct":{"id":1}}));
         assert!(memory.required);
         assert_eq!(Audit::open(dir.path()).unwrap().instance, audit.instance);
+        for (op, action) in [
+            ("write", "workspace.file.write"),
+            ("mkdir", "workspace.file.mkdir"),
+            ("rename", "workspace.file.rename"),
+            ("trash", "workspace.file.trash"),
+            ("restore", "workspace.file.restore"),
+            ("list", "workspace.files"),
+            ("vault", "workspace.files"),
+        ] {
+            let mut files = audit
+                .event(classify("/api/workspace/files").unwrap())
+                .unwrap();
+            files.read_body(&audit, &json!({"op":op,"path":"Secret plan.md","text":"x"}));
+            assert_eq!(files.action, action);
+            assert_eq!(files.required, action != "workspace.files");
+        }
     }
 
     #[test]
