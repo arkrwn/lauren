@@ -734,8 +734,59 @@ Environment=LAUREN_FILES_ROOT=/var/lib/lauren-workspace
 Create one mode-`0700` directory per profile (for example
 `/var/lib/lauren-workspace/personal`), owned by the unprivileged Lauren service
 user. Do not link, mount, or copy credentials into that folder. Restart Lauren
-and select **Retry** in Files. View-only support is limited to text previews;
-team members require the explicit Files permission.
+and select **Retry** in Files.
+
+Files shows the workspace as a folder tree. Text files open with line numbers
+and Markdown files render. The owner can create, edit, rename, move and delete
+anywhere in the profile workspace. Team members need the **Files** permission
+to read and the separate **Edit files** permission to change anything. Other
+rules for these changes:
+
+- Only text files up to 256 KiB can be edited. Other files stay view only, and
+  there is no upload.
+- A save carries the revision that was opened. If the file changed in the
+  meantime, the save is refused and nothing is overwritten.
+- Writes go to a temporary file that replaces the target in one step. New
+  files are created with mode `0600` and folders with `0700`.
+- Delete moves the item to a hidden `.trash` folder in the same workspace,
+  from where **Trash** in Files can restore it. Lauren does not empty the trash;
+  remove items there on the host when you no longer need them.
+- Hidden names, links, hard links and names that look like credentials stay
+  out of reach, as before. A Markdown note may use any of those words in its
+  name, such as `Token rotation.md`.
+- Every change is recorded in the audit log as `workspace.file.write`,
+  `workspace.file.mkdir`, `workspace.file.rename`, `workspace.file.trash` or
+  `workspace.file.restore`, without the path or contents.
+
+Workspace files are plain files on disk and are not encrypted by Lauren. Use
+full disk or volume encryption on the host if the workspace holds anything
+sensitive.
+
+### Notes vault
+
+**Notes** works on the Markdown files (`.md` and `.markdown`) in the same
+workspace, in the style of a desktop notes app. The vault is shared by
+everyone who can open that profile's workspace. It offers:
+
+- A folder tree, pinned notes, tags and full text search.
+- Tabs, Source, Visual and Preview modes (Ctrl+E switches to Preview), and
+  autosave about a second after you stop typing (Ctrl+S saves at once).
+- `[[Note name]]` links with suggestions as you type, links that open the note
+  or create it, backlinks, outgoing links and an outline of headings.
+- Quick switcher on Ctrl+O to open or create a note by name.
+- Tags and pins kept in YAML front matter (`tags: [a, b]`, `pinned: true`).
+  Other front matter keys are kept as they are.
+
+Because the notes are ordinary files, other editors such as Obsidian can open
+the same folder. Links resolve the way those editors do: by path or by file
+name, preferring the note in the same folder, then the shortest path. The index
+reads at most 2000 notes, 16 folders deep and 32 MiB in total.
+
+Notes saved by earlier versions stay encrypted and private to the person who
+wrote them. Find them under **Private notes (encrypted)** in the Notes sidebar.
+**Move to vault** writes the note as a Markdown file first and removes the
+encrypted copy only after that succeeds. Once moved, the note is plaintext and
+visible to everyone with access to the workspace.
 
 **Terminal** has its own dock entry for the owner. The host must explicitly set
 `LAUREN_PRIVATE_TERMINAL_ENABLED=1` for a private loopback Linux installation.

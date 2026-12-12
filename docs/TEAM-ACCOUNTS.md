@@ -97,6 +97,13 @@ member sign-out does not sign out of the edge.
 - Passwords are salted and hashed, session tokens are stored as digests,
   authenticator seeds are sealed with an installation key, and cookies use
   Secure, HttpOnly and SameSite=Strict.
+- Workspace permissions are Notes, Files, Edit files and Tasks. Edit files
+  lets a member create, change, move and delete files in the profile
+  workspace and in the Notes vault; without it Files and the vault are read
+  only. Notes shows the shared Markdown vault to members with Files, and their
+  own encrypted private notes to members with Notes. Blocking Edit files for one
+  user works like the other per-user blocks. Changing any of these revokes the
+  affected sessions.
 - Enrollment sessions last 15 minutes and cannot use workspace APIs. The final
   session lasts up to eight hours. Authenticator codes cannot be replayed in
   the same or an earlier step. A lost authenticator is not reset anonymously.
