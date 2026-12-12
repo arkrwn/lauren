@@ -94,7 +94,7 @@ async fn ask(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     io::stdin().take(16_385).read_to_string(&mut prompt)?;
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 16_384,
-        "prompt must be 1–16384 bytes"
+        "prompt must be 1 to 16384 bytes"
     );
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

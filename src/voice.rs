@@ -103,7 +103,7 @@ impl Speech<'_> {
     async fn synthesize_wav(&self, text: &str) -> Result<Vec<u8>> {
         ensure!(
             !text.trim().is_empty() && text.len() <= MAX_TEXT,
-            "speech input must be 1–16384 bytes"
+            "speech input must be 1 to 16384 bytes"
         );
         let response = self
             .post("audio/speech")

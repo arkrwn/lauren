@@ -29,9 +29,9 @@
     };
   };
   const timeText = value => {
-    if (value === null) return "—";
+    if (value === null) return "-";
     const date = new Date(value * 1000);
-    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString();
   };
   function mount(host, {cancel} = {}) {
     const metrics = make("section", undefined, "button-row task-workspace-metrics");

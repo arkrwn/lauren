@@ -329,7 +329,7 @@ async fn conversation(
                         Ok(id) => writeln!(output, "Saved memory #{id} in {name}.")?,
                         Err(_) => writeln!(
                             output,
-                            "Could not save memory. Use 1–1600 bytes and check that profile state is available."
+                            "Could not save memory. Use 1 to 1600 bytes and check that profile state is available."
                         )?,
                     }
                 }

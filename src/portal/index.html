@@ -217,14 +217,14 @@
         <div class="button-row"><button type="button" class="primary" id="get-started">Get started</button><button type="button" data-panel="chat" class="with-icon">Open Chat <svg class="ui-icon " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg></button></div>
       </div>
       <div class="snapshot-grid" aria-label="Saved configuration">
-        <div class="snapshot"><span>Model route</span><strong id="overview-model">—</strong><small id="overview-provider"></small></div>
-        <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">—</strong><small></small></div>
-        <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">—</strong><small></small></div>
+        <div class="snapshot"><span>Model route</span><strong id="overview-model">-</strong><small id="overview-provider"></small></div>
+        <div class="snapshot"><span>Encrypted vault</span><strong id="overview-vault">-</strong><small></small></div>
+        <div class="snapshot"><span>Configured channels</span><strong id="overview-channels">-</strong><small></small></div>
       </div>
       <div class="snapshot-grid dashboard-usage" aria-label="Usage and activity">
-        <div class="snapshot"><span>Chat replies</span><strong id="overview-replies">—</strong><small id="overview-threads">This profile · last 7 days</small><div id="overview-trend" class="usage-trend" aria-label="Daily chat replies, oldest first"></div></div>
-        <div class="snapshot"><span>Reported tokens</span><strong id="overview-tokens">—</strong><small id="overview-token-detail">Provider-reported · not billing</small></div>
-        <div class="snapshot"><span>Task activity</span><strong id="overview-task-count">—</strong><small id="overview-task-detail">Current portal run</small></div>
+        <div class="snapshot"><span>Chat replies</span><strong id="overview-replies">-</strong><small id="overview-threads">This profile · last 7 days</small><div id="overview-trend" class="usage-trend" aria-label="Daily chat replies, oldest first"></div></div>
+        <div class="snapshot"><span>Reported tokens</span><strong id="overview-tokens">-</strong><small id="overview-token-detail">Provider-reported · not billing</small></div>
+        <div class="snapshot"><span>Task activity</span><strong id="overview-task-count">-</strong><small id="overview-task-detail">Current portal run</small></div>
       </div>
       <details class="surface setup-card" id="overview-setup" open hidden>
         <summary><strong>Setup checklist</strong></summary>
@@ -655,7 +655,7 @@
       <p class="note">Local to this server. Starting the webhook does not publish it, change access rules, or enable tools.</p>
       <form id="webhook-form">
         <label>Local port <input id="webhook-port" name="port" type="number" min="0" max="65535" step="1" required></label>
-        <p class="note">Enter 1024–65535, or 0 to choose a free port when starting. Stop before changing the port.</p>
+        <p class="note">Enter 1024 to 65535, or 0 to choose a free port when starting. Stop before changing the port.</p>
         <div class="button-row webhook-actions">
           <button type="button" data-webhook-action="create_key">Create signing key</button>
           <button type="button" data-webhook-action="save">Save port</button>

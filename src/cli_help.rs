@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 
-const MAIN: &str = r#"Lauren — a self-hosted assistant for terminal and messaging apps
+const MAIN: &str = r#"Lauren: a self-hosted assistant for terminal and messaging apps
 
 Usage: lauren <COMMAND> [OPTIONS]
 

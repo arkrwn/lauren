@@ -651,7 +651,7 @@ pub async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                     .read_to_string(&mut prompt)?;
                 ensure!(
                     !prompt.trim().is_empty() && prompt.len() <= CAP,
-                    "Provide a prompt on stdin (1–65536 bytes)."
+                    "Provide a prompt on stdin (1 to 65536 bytes)."
                 );
                 ask(&client, &session, model, &prompt, &mut io::stdout().lock()).await
             } else {

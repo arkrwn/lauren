@@ -20,7 +20,7 @@ the authority of a profile.
 
 In the portal, turn on **Chat options → Check next reply format** before
 sending. The first line can be `JSON only`, `Hanya JSON`,
-`Exactly 3 numbered items`, or `Tepat 3 poin bernomor` (1–20 items).
+`Exactly 3 numbered items`, or `Tepat 3 poin bernomor` (1 to 20 items).
 Put the actual task on the lines below. This opt-in resets on send.
 
 The portal checks the completed reply locally and shows an advisory note.

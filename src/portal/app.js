@@ -607,7 +607,7 @@ mcpForm.onsubmit = async event => {
   const token = mcpFields.auth.value === "bearer" ? mcpFields.token.value.trim() : "";
   const passphrase = oauth ? "" : mcpFields.passphrase.value, confirm = oauth ? "" : mcpFields.confirm.value;
   if (!validId.test(id) || !tools.length || tools.length > 64 || tools.some(tool=>!validId.test(tool))) {
-    mcpStatus("Enter a server ID and 1–64 tool names using letters, numbers, dots, dashes, or underscores.", true);
+    mcpStatus("Enter a server ID and 1 to 64 tool names using letters, numbers, dots, dashes, or underscores.", true);
     return;
   }
   if (mcpSnapshot.servers.some(server=>server.id === id)) {
@@ -992,7 +992,7 @@ $("profile-import-apply").onclick = async () => {
 };
 async function refreshOverview() {
   const name = selected, epoch = ++overviewEpoch;
-  $("overview-replies").textContent = $("overview-tokens").textContent = "—";
+  $("overview-replies").textContent = $("overview-tokens").textContent = "-";
   $("overview-threads").textContent = "This profile · last 7 days (UTC)";
   $("overview-token-detail").textContent = "Provider-reported · not billing";
   $("overview-trend").replaceChildren();
@@ -1018,7 +1018,7 @@ async function refreshOverview() {
   }).catch(()=>{
     if (epoch === overviewEpoch && name === selected && panel === "overview") $("overview-threads").textContent = "Usage unavailable.";
   });
-  $("overview-task-count").textContent = "—";
+  $("overview-task-count").textContent = "-";
   $("overview-task-detail").textContent = "Current portal run";
   try {
     const {jobs} = await api("chat/jobs",{name});
@@ -1624,7 +1624,7 @@ const systemOne = $("system-one");
 function renderSkills(entries) {
   const table = $("skill-rows");
   table.replaceChildren();
-  if (!entries.length) addRow(table,["No skills","—","—"]);
+  if (!entries.length) addRow(table,["No skills","-","-"]);
   for (const item of entries) {
     addRow(table,[item.id,item.enabled?"Enabled":"Disabled",""]);
     const controls = table.lastElementChild.lastElementChild;
@@ -3526,7 +3526,7 @@ async function updateIndexedKnowledge(rebuild = false, models) {
     modelStatus.textContent = models
       ? "Saved. Rebuild the index after changing embeddings." : "";
     for (const hit of result.hits) {
-      const row = appendRecord(results, hit.source + ":" + hit.start_line + "–" + hit.end_line, hit.excerpt);
+      const row = appendRecord(results, hit.source + ":" + hit.start_line + "-" + hit.end_line, hit.excerpt);
       if (hit.source.startsWith("/portal/")) row.append(studioButton("Open document", () => studioRead(hit.source.slice(8))));
     }
   } catch (error) {
@@ -3829,7 +3829,7 @@ function universeDetail(node, graphNode, links) {
       " · "+node.memory.source+" · "+node.memory.reason;
     body.textContent = node.memory.text;
   } else {
-    caption.textContent = node.hit.source+":"+node.hit.start_line+"–"+node.hit.end_line;
+    caption.textContent = node.hit.source+":"+node.hit.start_line+"-"+node.hit.end_line;
     body.textContent = node.hit.excerpt;
   }
   details.append(caption,body);
@@ -3973,7 +3973,7 @@ async function refreshReferences(page = referencePage) {
     referencePage = result.page;
     const pages = Math.max(1,Math.ceil(result.total/result.page_size));
     const start = (result.page-1)*result.page_size+1;
-    $("reference-total").textContent = result.total ? start + "–" + (start+result.records.length-1) + " of " + result.total + " records" : "";
+    $("reference-total").textContent = result.total ? start + " to " + (start+result.records.length-1) + " of " + result.total + " records" : "";
     $("reference-page").textContent = "Page " + result.page + " of " + pages;
     $("reference-prev").disabled = result.page === 1;
     $("reference-next").disabled = result.page === pages;

@@ -50,7 +50,7 @@ reuse the browser portal's login or publish the portal.
 
 Send `POST /v1/agent/message` with `Content-Type: application/json` and a body
 like `{"prompt":"Hello"}`. Send Unix seconds as `X-Lauren-Timestamp`, a unique
-random 16–64 character ID (ASCII letters, digits, hyphen or underscore) as
+random 16 to 64 character ID (ASCII letters, digits, hyphen or underscore) as
 `X-Lauren-Delivery`, and `X-Lauren-Signature: v1=<hex HMAC-SHA256>`.
 The HMAC input is the UTF-8 bytes of `v1:<timestamp>:<delivery>:` followed by
 the exact raw request body bytes. Timestamp skew is limited to five minutes.

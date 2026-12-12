@@ -329,7 +329,7 @@ fn apply_vault(path: &Path, body: &mut Value) -> Result<()> {
     let rev = field(body, "revision")?;
     ensure!(
         (12..=4096).contains(&pass.len()),
-        "Vault passphrase must be 12–4096 bytes."
+        "Vault passphrase must be 12 to 4096 bytes."
     );
     ensure!(secret.len() <= 16_384, "Credential too long.");
     store::update(path, Some(rev), |cfg| {
@@ -479,7 +479,7 @@ fn setup_model(path: &Path, body: &mut Value) -> Result<Value> {
         );
         ensure!(
             (12..=4096).contains(&pass.len()),
-            "Vault passphrase must be 12–4096 bytes."
+            "Vault passphrase must be 12 to 4096 bytes."
         );
         let random = ring::rand::SystemRandom::new();
         let mut bytes = [0_u8; 16];
@@ -607,7 +607,7 @@ pub(super) fn save_mcp_with_expiry(
     if !secrets.is_empty() {
         ensure!(
             (12..=4096).contains(&pass.len()),
-            "Enter your Vault passphrase (12–4096 bytes)."
+            "Enter your Vault passphrase (12 to 4096 bytes)."
         );
     }
     let profile_name = name(body)?;
