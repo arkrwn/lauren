@@ -1425,6 +1425,30 @@ div.workspace-tree-file{color:var(--muted)}
 .workspace-history-item[aria-pressed=true],.vault-history-item[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
 .workspace-history-view .workspace-viewer-actions{margin-bottom:.5rem}
 .vault-history{width:min(860px,calc(100vw - 28px))}
+.vault-graph{width:min(920px,calc(100vw - 28px))}
+.vault-graph-tools{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;font-size:.88rem}
+.vault-graph-tools label{margin:0}
+.vault-graph-stage{margin-top:.6rem;border:1px solid var(--line);border-radius:12px;background:var(--canvas);overflow:hidden}
+.vault-graph-stage>.note{margin:0;padding:2rem 1rem;text-align:center}
+.vault-graph-svg{display:block;width:100%;height:auto;max-height:min(68vh,760px);aspect-ratio:1;margin:auto;cursor:grab;touch-action:none;user-select:none}
+.vault-graph-svg.is-panning{cursor:grabbing}
+.vault-graph-edges line{stroke:var(--line);stroke-width:1.2}
+.vault-graph-edges line.is-near{stroke:var(--accent);stroke-width:2}
+.vault-graph-node{cursor:pointer;outline:none}
+.vault-graph-node circle{fill:var(--dim);stroke:var(--canvas);stroke-width:2}
+.vault-graph-node.is-sealed circle{fill:var(--muted)}
+.vault-graph-node.is-current circle{fill:var(--accent)}
+.vault-graph-node:hover circle,.vault-graph-node.is-hover circle{fill:var(--accent)}
+.vault-graph-node:focus-visible circle{stroke:var(--accent);stroke-width:4}
+.vault-graph-node text{fill:var(--muted);font-size:13px;paint-order:stroke;stroke:var(--canvas);stroke-width:3px;pointer-events:none}
+.vault-graph-node text.is-quiet{opacity:0}
+.vault-graph-node.is-hover text,.vault-graph-node:focus-visible text{opacity:1;fill:currentColor}
+@media(prefers-reduced-motion:no-preference){
+  .vault-graph-svg{animation:vault-graph-in .25s ease-out}
+  .vault-graph-node text{transition:opacity .15s}
+  .vault-graph-node circle{transition:fill .15s}
+}
+@keyframes vault-graph-in{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
 .vault-history-body{display:grid;grid-template-columns:minmax(11rem,15rem) minmax(0,1fr);gap:.8rem;min-height:14rem;max-height:62dvh;margin:.5rem 0 .8rem}
 .vault-history-list{list-style:none;margin:0;padding:0 .2rem 0 0;overflow:auto;display:grid;align-content:start;gap:.25rem}
 .vault-history-item{display:grid;width:100%;text-align:left;padding:.45rem .6rem;border-radius:10px;border:1px solid transparent;background:transparent}

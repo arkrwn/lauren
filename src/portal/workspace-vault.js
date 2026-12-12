@@ -138,6 +138,7 @@
     const newPrivate=button("",()=>void createNote("Untitled","",PRIVATE),"vault-new-private");
     newPrivate.append(lockIcon(),el("span","Private note"));newPrivate.title="New note in the Private folder, encrypted on disk";
     switcherOpen.setAttribute("aria-keyshortcuts","Control+O");
+    const graphOpen=button("Graph",()=>openGraph(),"vault-graph-open");graphOpen.title="See how notes link to each other";
     const todayOpen=button("Today",()=>void openDaily(),"vault-today"), templateOpen=button("From template",()=>void openTemplates());
     todayOpen.title="Open today's note in the Daily folder";templateOpen.title="New note from a note in the Templates folder";
     const search=el("input");search.type="search";search.placeholder="Search notes";search.maxLength=256;search.setAttribute("aria-label","Search notes");
@@ -147,7 +148,7 @@
     const legacyOpen=button("Private notes (encrypted)",()=>void showLegacy(),"vault-legacy-open");
     results.setAttribute("aria-label","Search results");tree.setAttribute("aria-label","Notes by folder");
     tagBar.setAttribute("role","group");tagBar.setAttribute("aria-label","Filter by tag");
-    sideTools.append(newNote,newPrivate,todayOpen,templateOpen,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
+    sideTools.append(newNote,newPrivate,todayOpen,templateOpen,switcherOpen,graphOpen);sideHead.append(el("h2","Notes"),sideTools);
     side.append(sideHead,search,results,pinnedHead,pinnedList,tagsHead,tagBar,treeHead,truncatedNote,lockedNote,tree,legacyOpen);
     // Center: tabs, note header, properties, editor
     const tabs=el("div",null,"vault-tabs");tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Open notes");
@@ -216,8 +217,19 @@
     const templateRow=el("div",null,"button-row");templateRow.append(button("Cancel",()=>templateDialog.close()),templateCreate);
     templateForm.append(templateList,templateNameLabel,el("p","{{date}}, {{time}}, {{weekday}} and {{title}} in a template are filled in.","note"),templateRow);
     templateDialog.append(templateTitle,templateForm);
+    // Graph view
+    const graphDialog=el("dialog",null,"action-dialog vault-graph");graphDialog.setAttribute("aria-labelledby","vault-graph-title");
+    const graphTitle=el("h4","Graph");graphTitle.id="vault-graph-title";
+    const graphTools=el("div",null,"vault-graph-tools"), graphLocal=el("input"), graphOrphans=el("input");
+    graphLocal.type=graphOrphans.type="checkbox";
+    const graphLocalLabel=el("label"), graphOrphansLabel=el("label");
+    graphLocalLabel.append(graphLocal," Only the open note and its neighbours");graphOrphansLabel.append(graphOrphans," Show notes with no links");
+    graphTools.append(graphLocalLabel,graphOrphansLabel);
+    const graphStage=el("div",null,"vault-graph-stage"), graphInfo=el("p",null,"note");graphInfo.setAttribute("aria-live","polite");
+    const graphRow=el("div",null,"button-row");graphRow.append(button("Close",()=>graphDialog.close()));
+    graphDialog.append(graphTitle,graphTools,graphStage,graphInfo,graphRow);
     frame.append(side,center,context);
-    host.replaceChildren(frame,switcher,historyDialog,templateDialog);
+    host.replaceChildren(frame,switcher,historyDialog,templateDialog,graphDialog);
 
     let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
     let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
@@ -240,6 +252,7 @@
       if(switcher.open)switcher.close();
       if(historyDialog.open)historyDialog.close();
       if(templateDialog.open)templateDialog.close();
+      if(graphDialog.open)graphDialog.close();
       draw();
     }
     async function boot(name,path=null){
@@ -288,7 +301,7 @@
       b.title=info.path;return b;
     }
     function drawSide(){
-      newNote.hidden=newPrivate.hidden=templateOpen.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
+      newNote.hidden=newPrivate.hidden=templateOpen.hidden=!writable;switcherOpen.hidden=search.hidden=graphOpen.hidden=!vaultOn;
       todayOpen.hidden=!vaultOn||(!writable&&!notes.some(n=>n.path===DAILY+"/"+dayName()+".md"));
       legacyOpen.hidden=!legacyOn;legacyOpen.setAttribute("aria-pressed",String(!legacyHost.hidden));
       const pinned=notes.filter(n=>n.pinned);
@@ -961,6 +974,118 @@
       const offset=body.value.split("\n").slice(0,h.line).join("\n").length+(h.line?1:0);
       body.focus();body.setSelectionRange(offset,offset);
     }
+
+    // Graph view: notes are dots, [[links]] are lines. The layout is a small
+    // force simulation run to rest before drawing, so nothing moves on screen.
+    const SVG="http://www.w3.org/2000/svg", GRAPH_MAX=300;
+    const svgEl=(tag,attrs={},cls)=>{const node=document.createElementNS(SVG,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));if(cls)node.setAttribute("class",cls);return node;};
+    function graphData(){
+      const byPath=new Map(notes.map(n=>[n.path,n])), edges=new Map();
+      for(const n of notes)for(const l of n.links??[]){
+        if(!l.resolved||l.resolved===n.path||!byPath.has(l.resolved))continue;
+        const key=[n.path,l.resolved].sort().join("\n");edges.set(key,[n.path,l.resolved]);
+      }
+      const degree=new Map();for(const [a,b] of edges.values()){degree.set(a,(degree.get(a)??0)+1);degree.set(b,(degree.get(b)??0)+1);}
+      let keep=new Set(notes.map(n=>n.path));
+      const here=active()?.path;
+      if(graphLocal.checked&&here&&byPath.has(here)){
+        keep=new Set([here]);
+        for(const [a,b] of edges.values()){if(a===here)keep.add(b);if(b===here)keep.add(a);}
+      }else if(!graphOrphans.checked)keep=new Set([...keep].filter(p=>degree.get(p)||p===here));
+      let paths=[...keep];
+      const total=paths.length;
+      if(paths.length>GRAPH_MAX){paths.sort((a,b)=>(degree.get(b)??0)-(degree.get(a)??0)||(a===here?-1:b===here?1:0));paths=paths.slice(0,GRAPH_MAX);if(here&&keep.has(here)&&!paths.includes(here))paths[GRAPH_MAX-1]=here;}
+      const shown=new Set(paths);
+      return {nodes:paths.map(p=>({path:p,title:byPath.get(p).title||stem(p),degree:degree.get(p)??0})),
+        edges:[...edges.values()].filter(([a,b])=>shown.has(a)&&shown.has(b)),total,here};
+    }
+    function layout(nodes,edges,size){
+      const index=new Map(nodes.map((n,i)=>[n.path,i])), count=nodes.length;
+      // Start on a circle in a fixed order so the same vault looks the same each time.
+      nodes.forEach((n,i)=>{const a=i/Math.max(count,1)*Math.PI*2, r=size*.35;n.x=size/2+Math.cos(a)*r;n.y=size/2+Math.sin(a)*r;});
+      const k=Math.sqrt(size*size/Math.max(count,1))*.75, pairs=edges.map(([a,b])=>[index.get(a),index.get(b)]);
+      let heat=size/8;
+      for(let step=0;step<160;step++){
+        const dx=new Float64Array(count), dy=new Float64Array(count);
+        for(let i=0;i<count;i++)for(let j=i+1;j<count;j++){
+          let x=nodes[i].x-nodes[j].x, y=nodes[i].y-nodes[j].y, d=Math.hypot(x,y)||.01;
+          if(d>k*4)continue;
+          const f=k*k/d;x=x/d*f;y=y/d*f;dx[i]+=x;dy[i]+=y;dx[j]-=x;dy[j]-=y;
+        }
+        for(const [i,j] of pairs){
+          let x=nodes[i].x-nodes[j].x, y=nodes[i].y-nodes[j].y, d=Math.hypot(x,y)||.01;
+          const f=d*d/k;x=x/d*f;y=y/d*f;dx[i]-=x;dy[i]-=y;dx[j]+=x;dy[j]+=y;
+        }
+        for(let i=0;i<count;i++){
+          // A weak pull to the middle keeps separate groups on screen.
+          dx[i]+=(size/2-nodes[i].x)*.02*k/10;dy[i]+=(size/2-nodes[i].y)*.02*k/10;
+          const d=Math.hypot(dx[i],dy[i])||.01, move=Math.min(d,heat);
+          nodes[i].x=Math.min(size-20,Math.max(20,nodes[i].x+dx[i]/d*move));
+          nodes[i].y=Math.min(size-20,Math.max(20,nodes[i].y+dy[i]/d*move));
+        }
+        heat=Math.max(heat*.96,1);
+      }
+    }
+    function drawGraph(){
+      const {nodes,edges,total,here}=graphData(), size=1000;
+      graphStage.replaceChildren();
+      if(!nodes.length){graphStage.append(el("p",graphLocal.checked?"Open a note to see its neighbours.":"No linked notes yet. Link notes with [[Note name]].","note"));graphInfo.textContent="";return;}
+      layout(nodes,edges,size);
+      const svg=svgEl("svg",{viewBox:`0 0 ${size} ${size}`,role:"group","aria-label":"Note graph"},"vault-graph-svg");
+      const view=svgEl("g");svg.append(view);
+      const at=new Map(nodes.map(n=>[n.path,n]));
+      const lines=svgEl("g",{"aria-hidden":"true"},"vault-graph-edges");
+      for(const [a,b] of edges){const p=at.get(a),q=at.get(b);lines.append(svgEl("line",{x1:p.x.toFixed(1),y1:p.y.toFixed(1),x2:q.x.toFixed(1),y2:q.y.toFixed(1),"data-a":a,"data-b":b}));}
+      view.append(lines);
+      const dots=svgEl("g",{},"vault-graph-nodes");
+      const labelAll=nodes.length<=40;
+      for(const n of nodes){
+        const g=svgEl("g",{tabindex:0,role:"button","aria-label":"Open "+n.title+(n.degree?`, ${n.degree} link${n.degree===1?"":"s"}`:", no links")},"vault-graph-node"+(n.path===here?" is-current":"")+(isSealed(n.path)?" is-sealed":""));
+        g.setAttribute("transform",`translate(${n.x.toFixed(1)} ${n.y.toFixed(1)})`);
+        const r=Math.min(5+Math.sqrt(n.degree)*2.5,16);
+        g.append(svgEl("circle",{r:r.toFixed(1)}));
+        const label=svgEl("text",{y:(r+14).toFixed(1),"text-anchor":"middle"},labelAll||n.degree>=3||n.path===here?"":"is-quiet");
+        label.textContent=n.title.length>32?n.title.slice(0,31)+"…":n.title;g.append(label);
+        const title=svgEl("title");title.textContent=n.path;g.append(title);
+        const go=()=>{graphDialog.close();void openNote(n.path);};
+        g.addEventListener("click",()=>{if(!panned)go();});
+        g.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();go();}});
+        const focusOn=on=>{g.classList.toggle("is-hover",on);for(const line of lines.children)if(line.dataset.a===n.path||line.dataset.b===n.path)line.classList.toggle("is-near",on);};
+        g.addEventListener("pointerenter",()=>focusOn(true));g.addEventListener("pointerleave",()=>focusOn(false));
+        g.addEventListener("focus",()=>focusOn(true));g.addEventListener("blur",()=>focusOn(false));
+        dots.append(g);
+      }
+      view.append(dots);
+      // Drag to pan, wheel or pinch to zoom.
+      let scale=1,ox=0,oy=0,drag=null,panned=false;
+      const apply=()=>view.setAttribute("transform",`translate(${ox} ${oy}) scale(${scale})`);
+      const toSvg=(cx,cy)=>{const box=svg.getBoundingClientRect();return [(cx-box.left)/box.width*size,(cy-box.top)/box.height*size];};
+      svg.addEventListener("wheel",event=>{
+        event.preventDefault();
+        const [x,y]=toSvg(event.clientX,event.clientY), next=Math.min(4,Math.max(.4,scale*(event.deltaY<0?1.15:1/1.15)));
+        ox=x-(x-ox)*next/scale;oy=y-(y-oy)*next/scale;scale=next;apply();
+      },{passive:false});
+      svg.addEventListener("pointerdown",event=>{if(event.button!==0)return;drag={x:event.clientX,y:event.clientY,ox,oy};panned=false;});
+      svg.addEventListener("pointermove",event=>{
+        if(!drag)return;
+        const box=svg.getBoundingClientRect(), mx=(event.clientX-drag.x)/box.width*size, my=(event.clientY-drag.y)/box.height*size;
+        if(!panned&&Math.hypot(mx,my)<6)return;
+        if(!panned){panned=true;svg.setPointerCapture(event.pointerId);svg.classList.add("is-panning");}
+        ox=drag.ox+mx;oy=drag.oy+my;apply();
+      });
+      const end=()=>{drag=null;svg.classList.remove("is-panning");setTimeout(()=>{panned=false;},0);};
+      svg.addEventListener("pointerup",end);svg.addEventListener("pointercancel",end);
+      graphStage.append(svg);
+      graphInfo.textContent=`${nodes.length} note${nodes.length===1?"":"s"}, ${edges.length} link${edges.length===1?"":"s"}`+(total>nodes.length?`. Showing the ${nodes.length} most linked of ${total}.`:".");
+    }
+    function openGraph(){
+      if(!vaultOn)return;
+      graphLocal.disabled=!active();if(!active())graphLocal.checked=false;
+      drawGraph();
+      if(!graphDialog.open)graphDialog.showModal();
+      (graphStage.querySelector(".vault-graph-node.is-current")??graphStage.querySelector(".vault-graph-node"))?.focus();
+    }
+    graphLocal.onchange=graphOrphans.onchange=()=>drawGraph();
 
     // Quick switcher
     function openSwitcher(){
