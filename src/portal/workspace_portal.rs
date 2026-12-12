@@ -31,9 +31,25 @@ enum Action {
     Get {
         id: String,
     },
+    Search {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        pinned: bool,
+    },
+    Export {
+        #[serde(default)]
+        offset: u32,
+    },
     Create {
         title: String,
         markdown: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        pinned: bool,
     },
     CopyKnowledge {
         title: String,
@@ -44,6 +60,12 @@ enum Action {
         revision: u64,
         title: String,
         markdown: String,
+        /// Left out, the note keeps its current tags.
+        #[serde(default)]
+        tags: Option<Vec<String>>,
+        /// Left out, the note keeps its pin.
+        #[serde(default)]
+        pinned: Option<bool>,
     },
     Delete {
         id: String,
@@ -85,14 +107,40 @@ fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
             }
             None => error(StatusCode::NOT_FOUND, "Note not found."),
         },
-        Action::Create { title, markdown } => data(
-            StatusCode::OK,
-            json!(store.create(workspace_notes::Content {
-                title,
-                markdown,
-                knowledge_source: None
-            })?),
-        ),
+        Action::Search { query, tag, pinned } => {
+            let query = Zeroizing::new(query);
+            let filter = workspace_notes::Search {
+                query: &query,
+                tag: tag.as_deref(),
+                pinned_only: pinned,
+            };
+            if let Err(e) = filter.parse() {
+                return Ok(error(StatusCode::BAD_REQUEST, &e.to_string()));
+            }
+            data(StatusCode::OK, json!(store.search(&filter)?))
+        }
+        Action::Export { offset } => data(StatusCode::OK, json!(store.export(offset)?)),
+        Action::Create {
+            title,
+            markdown,
+            tags,
+            pinned,
+        } => {
+            let tags = match workspace_notes::normalize_tags(tags) {
+                Ok(tags) => tags,
+                Err(e) => return Ok(error(StatusCode::BAD_REQUEST, &e.to_string())),
+            };
+            data(
+                StatusCode::OK,
+                json!(store.create(workspace_notes::Content {
+                    title,
+                    markdown,
+                    knowledge_source: None,
+                    tags,
+                    pinned,
+                })?),
+            )
+        }
         Action::CopyKnowledge { title, revision } => {
             let request = serde_json::from_value(
                 json!({"name":name,"document":{"action":"read","title":title}}),
@@ -122,7 +170,9 @@ fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
                 json!(store.create(workspace_notes::Content {
                     title,
                     markdown,
-                    knowledge_source: Some(origin)
+                    knowledge_source: Some(origin),
+                    tags: Vec::new(),
+                    pinned: false,
                 })?),
             )
         }
@@ -131,10 +181,16 @@ fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
             revision,
             title,
             markdown,
+            tags,
+            pinned,
         } => {
-            let original = store
-                .get(&id)?
-                .and_then(|note| note.content.knowledge_source.clone());
+            let tags = match tags.map(workspace_notes::normalize_tags).transpose() {
+                Ok(tags) => tags,
+                Err(e) => return Ok(error(StatusCode::BAD_REQUEST, &e.to_string())),
+            };
+            let Some(mut original) = store.get(&id)? else {
+                return Err(workspace_notes::Conflict.into());
+            };
             data(
                 StatusCode::OK,
                 json!(store.update(
@@ -143,7 +199,9 @@ fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
                     workspace_notes::Content {
                         title,
                         markdown,
-                        knowledge_source: original
+                        knowledge_source: original.content.knowledge_source.take(),
+                        tags: tags.unwrap_or_else(|| std::mem::take(&mut original.content.tags)),
+                        pinned: pinned.unwrap_or(original.content.pinned),
                     }
                 )?),
             )

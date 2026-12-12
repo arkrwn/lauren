@@ -92,6 +92,8 @@ fn content(title: String, task: &Task) -> Result<Content> {
         title,
         markdown: serde_json::to_string(task)?,
         knowledge_source: None,
+        tags: Vec::new(),
+        pinned: false,
     })
 }
 
