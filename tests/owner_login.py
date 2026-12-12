@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         assert st == 200 and all(marker in html for marker in [
             b'data-owner-accounts="true"', b'data-panel="terminal" aria-label="Terminal"',
             b'id="settings-search"',
-            b'/workspace-files.js', b'/workspace-notes.js',
+            b'/workspace-files.js', b'/workspace-notes.js', b'/workspace-vault.js',
         ]), "Owner portal must serve all workspace entry points"
         for route, body in [("files", file_list), ("notes", notes_list)]:
             assert request(origin, "/api/workspace/" + route, body)[0] == 401

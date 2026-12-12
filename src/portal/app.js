@@ -1095,7 +1095,8 @@ const commandPalette = window.mountCommandPalette({
     if(member?.phase!==2) return [];
     return memberPageTargets.filter(([key,,id])=>!$(id).hidden && (
       key==="chat" ? member.chat : key==="knowledge" ? member.knowledge :
-        key==="tools" ? member.tools?.length : member.workspace?.includes(key)
+        key==="tools" ? member.tools?.length :
+        key==="notes" ? member.workspace?.some(entry=>entry==="notes"||entry==="files") : member.workspace?.includes(key)
     )).map(([,title,id])=>({id,title,group:"Shared workspace"}));
   },
   navigate(id,mode,opener){
@@ -3020,9 +3021,9 @@ const taskWorkspace=window.laurenTaskWorkspace?.mount($("task-workspace"),{cance
   if(profile===selected && panel==="tasks" && taskView==="runs") await refreshTasks();
 }});
 const notesRequest=body=>api("workspace/notes",body);
-const ownerNotes=window.laurenWorkspaceNotes?.mount($("owner-notes"),notesRequest);
-const memberNotes=window.laurenWorkspaceNotes?.mount($("member-notes"),notesRequest);
 const filesRequest=body=>api("workspace/files",body);
+const ownerNotes=window.laurenWorkspaceVault?.mount($("owner-notes"),{files:filesRequest,notes:notesRequest});
+const memberNotes=window.laurenWorkspaceVault?.mount($("member-notes"),{files:filesRequest,notes:notesRequest});
 const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest);
 const ownerTerminal=window.laurenOwnerTerminal?.mount($("owner-terminal"),(op,body)=>api("workspace/terminal/"+op,body));
 const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest);
@@ -4314,7 +4315,7 @@ function showTeamEntry(info) {
     if(first) await teamChatOpen(first.id);
   });
   $("team-knowledge").hidden=phase!==2 || !member?.knowledge;
-  $("member-notes").hidden=phase!==2 || !member?.workspace?.includes("notes");
+  $("member-notes").hidden=phase!==2 || !(member?.workspace?.includes("notes") || member?.workspace?.includes("files"));
   if(!$("member-notes").hidden) memberNotes?.open(member.profile);
   else memberNotes?.clear();
   $("member-files").hidden=phase!==2 || !member?.workspace?.includes("files");

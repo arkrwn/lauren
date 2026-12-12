@@ -680,6 +680,11 @@ impl App {
                     "text/javascript; charset=utf-8",
                     include_str!("workspace-notes.js"),
                 ),
+                "/workspace-vault.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("workspace-vault.js"),
+                ),
                 "/owner-terminal.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",

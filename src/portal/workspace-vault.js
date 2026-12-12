@@ -1,0 +1,643 @@
+(() => {
+  "use strict";
+  // Notes vault: Markdown files in the profile workspace, laid out like a
+  // desktop notes app. Files stay plain .md so other editors can open them.
+  const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=text;if(cls)node.className=cls;return node;};
+  const button=(label,click,cls)=>{const b=el("button",label,cls);b.type="button";b.onclick=click;return b;};
+  const join=(...parts)=>parts.filter(Boolean).join("/");
+  const parent=path=>path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
+  const stem=path=>path.split("/").at(-1).replace(/\.(md|markdown)$/i,"");
+  const MAX_TABS=8, SAVE_DELAY=1000, INDEX_DELAY=2500, MAX_CHARS=200000;
+  const TAG=/^[\p{L}\p{N}_\/-]{1,64}$/u;
+
+  function safeName(value){
+    return value.normalize("NFKC").replace(/[\x00-\x1f\x7f\\/:*?"<>|]+/g," ").replace(/\s+/g," ").trim().replace(/^\.+/,"").slice(0,120);
+  }
+  function splitNote(text){
+    const lines=text.split("\n");
+    if(lines[0]!=="---")return {front:null,body:text};
+    const end=lines.findIndex((line,i)=>i>0&&(line.trim()==="---"||line.trim()==="..."));
+    if(end<0)return {front:null,body:text};
+    return {front:lines.slice(1,end),body:lines.slice(end+1).join("\n")};
+  }
+  const compose=tab=>tab.front?"---\n"+(tab.front.length?tab.front.join("\n")+"\n":"")+"---\n"+tab.body:tab.body;
+  const clean=value=>value.trim().replace(/^["']|["']$/g,"").replace(/^#/,"").trim().toLowerCase();
+  function readProps(front){
+    const props={tags:[],pinned:false};
+    if(!front)return props;
+    front.forEach((line,i)=>{
+      const tags=/^tags:\s*(.*)$/i.exec(line);
+      if(tags){
+        const value=tags[1].trim();
+        if(value.startsWith("["))props.tags=value.replace(/^\[|\]$/g,"").split(",").map(clean).filter(Boolean);
+        else if(value)props.tags=value.split(",").map(clean).filter(Boolean);
+        else for(const next of front.slice(i+1)){const item=/^\s+-\s*(.+)$/.exec(next);if(!item)break;props.tags.push(clean(item[1]));}
+      }
+      if(/^pinned:\s*(true|yes)\s*$/i.test(line))props.pinned=true;
+    });
+    props.tags=[...new Set(props.tags)];
+    return props;
+  }
+  function writeProps(front,tags,pinned){
+    const out=[];let at=-1,skipping=false;
+    for(const line of front??[]){
+      if(skipping&&/^\s+-\s*/.test(line))continue;
+      skipping=false;
+      if(/^tags:/i.test(line)){if(at<0)at=out.length;skipping=true;continue;}
+      if(/^pinned:/i.test(line)){if(at<0)at=out.length;continue;}
+      out.push(line);
+    }
+    const added=[];
+    if(tags.length)added.push("tags: ["+tags.join(", ")+"]");
+    if(pinned)added.push("pinned: true");
+    out.splice(at<0?out.length:at,0,...added);
+    return out.length||front?.length?out:null;
+  }
+  function parseTags(value){
+    const tags=[...new Set(value.split(/[,\s]+/).map(clean).filter(Boolean))];
+    if(tags.length>32)throw Error("Use up to 32 tags.");
+    if(tags.some(tag=>!TAG.test(tag)||/^\d+$/.test(tag)))throw Error("Tags use letters, digits, '-', '_' or '/', and are not only digits.");
+    return tags;
+  }
+  function headings(body){
+    const out=[];let fenced=false;
+    for(const [index,line] of body.split("\n").entries()){
+      if(/^\s{0,3}(```|~~~)/.test(line)){fenced=!fenced;continue;}
+      const match=!fenced&&/^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*\s*$/.exec(line);
+      if(match)out.push({level:match[1].length,text:match[2],line:index});
+    }
+    return out;
+  }
+
+  function mount(host,requests){
+    if(!host)return null;
+    const editing=window.laurenNoteEditing;
+    const frame=el("div",null,"vault"), side=el("aside",null,"vault-side"), center=el("section",null,"vault-center"), context=el("aside",null,"vault-context");
+    const status=el("p",null,"vault-status");status.setAttribute("role","status");
+    // Sidebar
+    const sideHead=el("header",null,"vault-side-head"), sideTools=el("div",null,"vault-side-tools");
+    const newNote=button("New note",()=>void createNote()), switcherOpen=button("Quick switcher",()=>openSwitcher());
+    switcherOpen.setAttribute("aria-keyshortcuts","Control+O");
+    const search=el("input");search.type="search";search.placeholder="Search notes";search.maxLength=256;search.setAttribute("aria-label","Search notes");
+    const results=el("ul",null,"vault-results"), pinnedList=el("ul",null,"vault-pinned"), tagBar=el("div",null,"vault-tags"), tree=el("ul",null,"vault-tree");
+    const pinnedHead=el("h3","Pinned"), tagsHead=el("h3","Tags"), treeHead=el("h3","Notes"), truncatedNote=el("p",null,"note");
+    const legacyOpen=button("Private notes (encrypted)",()=>void showLegacy(),"vault-legacy-open");
+    results.setAttribute("aria-label","Search results");tree.setAttribute("aria-label","Notes by folder");
+    tagBar.setAttribute("role","group");tagBar.setAttribute("aria-label","Filter by tag");
+    sideTools.append(newNote,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
+    side.append(sideHead,search,results,pinnedHead,pinnedList,tagsHead,tagBar,treeHead,truncatedNote,tree,legacyOpen);
+    // Center: tabs, note header, properties, editor
+    const tabs=el("div",null,"vault-tabs");tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Open notes");
+    const noteView=el("div",null,"vault-note"), empty=el("div",null,"vault-empty");
+    const titleInput=el("input",null,"vault-title");titleInput.setAttribute("aria-label","Note title");titleInput.maxLength=120;
+    const pathLine=el("small",null,"vault-path"), modes=el("div",null,"vault-modes"), noteActions=el("div",null,"vault-actions");
+    modes.setAttribute("role","group");modes.setAttribute("aria-label","Editing mode");
+    const sourceMode=button("Source",()=>setMode("source")), visualMode=button("Visual",()=>setMode("visual")), previewMode=button("Preview",()=>setMode("preview"));
+    previewMode.setAttribute("aria-keyshortcuts","Control+E");
+    modes.append(sourceMode,visualMode,previewMode);
+    const copyPath=button("Copy path",()=>{const tab=active();if(tab)navigator.clipboard?.writeText(tab.path).then(()=>say("Path copied."),()=>say("Copy is not available in this browser."));});
+    const moveNote=button("Move",()=>moveForm()), trashNote=button("Move to trash",()=>void trashActive());
+    noteActions.append(copyPath,moveNote,trashNote);
+    const head=el("header",null,"vault-note-head"), titles=el("div");titles.append(titleInput,pathLine);head.append(titles,modes,noteActions);
+    const props=el("div",null,"vault-props"), tagsLabel=el("label","Tags "), tagsInput=el("input"), pinLabel=el("label"), pinBox=el("input");
+    tagsInput.placeholder="work, ideas";tagsInput.autocomplete="off";tagsInput.spellcheck=false;tagsInput.maxLength=600;tagsLabel.append(tagsInput);
+    pinBox.type="checkbox";pinLabel.append(pinBox," Pinned");props.append(tagsLabel,pinLabel);
+    const conflict=el("div",null,"workspace-conflict");conflict.hidden=true;conflict.setAttribute("role","alert");
+    const body=el("textarea",null,"vault-source");body.maxLength=MAX_CHARS;body.spellcheck=true;body.setAttribute("aria-label","Note text");
+    const suggest=el("ul",null,"vault-suggest");suggest.setAttribute("role","listbox");suggest.setAttribute("aria-label","Link suggestions");suggest.hidden=true;
+    const preview=el("div",null,"vault-preview workspace-markdown");preview.setAttribute("aria-label","Note preview");
+    const saveState=el("small",null,"vault-save-state");saveState.setAttribute("aria-live","polite");
+    const formattingUI=editing?.formatting?editing.formatting(body):null;
+    const visualUI=editing?.visualFormatting?editing.visualFormatting(body,message=>{if(message)say(message);else changed();}):null;
+    const formForm=el("form",null,"workspace-form vault-move");formForm.hidden=true;
+    noteView.append(head,props,conflict,formForm);
+    if(formattingUI)noteView.append(formattingUI.toolbar,formattingUI.link);
+    noteView.append(body,suggest);
+    if(visualUI)noteView.append(visualUI.toolbar,visualUI.root);
+    noteView.append(preview,saveState);
+    const legacyHost=el("div",null,"vault-legacy");legacyHost.hidden=true;
+    center.append(status,tabs,empty,noteView,legacyHost);
+    // Context panel
+    const outline=el("ul",null,"vault-outline"), outgoing=el("ul",null,"vault-links"), backlinks=el("ul",null,"vault-links");
+    context.append(el("h3","Outline"),outline,el("h3","Links"),outgoing,el("h3","Backlinks"),backlinks);
+    context.setAttribute("aria-label","Note details");
+    // Quick switcher
+    const switcher=el("dialog",null,"action-dialog vault-switcher"), switchInput=el("input"), switchList=el("ul");
+    switcher.setAttribute("aria-label","Open a note");switchInput.setAttribute("aria-label","Note name");switchInput.placeholder="Type a note name";
+    switchList.setAttribute("role","listbox");switchList.setAttribute("aria-label","Matching notes");
+    switcher.append(el("h4","Open a note"),switchInput,switchList,button("Close",()=>switcher.close()));
+    frame.append(side,center,context);
+    host.replaceChildren(frame,switcher);
+
+    let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
+    let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
+    const active=()=>open[current]??null;
+    const say=message=>{status.textContent=message||"";};
+    const dirty=tab=>compose(tab)!==tab.saved;
+
+    function clear(){
+      epoch++;clearTimeout(saveTimer);clearTimeout(indexTimer);clearTimeout(searchTimer);
+      scope="";writable=vaultOn=legacyOn=false;notes=[];tagCounts=[];open=[];current=-1;folderTarget="";collapsed=new Set();
+      search.value="";say("");legacyUI?.clear();legacyUI=null;legacyHost.replaceChildren();legacyHost.hidden=true;
+      formattingUI?.clear();visualUI?.clear();closeSuggest();
+      if(switcher.open)switcher.close();
+      draw();
+    }
+    async function boot(name){
+      clear();scope=name;const token=epoch;say("Loading notes…");
+      const [listing,legacy]=await Promise.allSettled([requests.files({name,op:"list",path:""}),
+        requests.notes?requests.notes({name,op:"search",query:""}):Promise.reject(Error("Private notes unavailable."))]);
+      if(token!==epoch)return;
+      vaultOn=listing.status==="fulfilled";legacyOn=legacy.status==="fulfilled";
+      writable=vaultOn&&listing.value.writable===true;
+      if(legacyOn)legacyOpen.textContent=`Private notes (encrypted, ${legacy.value.total??legacy.value.notes.length})`;
+      if(!vaultOn&&!legacyOn){say((listing.reason??legacy.reason).message);draw();return;}
+      say("");
+      if(vaultOn)await loadIndex(token);
+      draw();
+      if(!vaultOn&&legacyOn)await showLegacy();
+    }
+    async function loadIndex(token=epoch){
+      try{
+        const vault=await requests.files({name:scope,op:"vault"});
+        if(token!==epoch)return;
+        notes=vault.notes;tagCounts=vault.tags;truncatedNote.textContent=vault.truncated?"Showing part of a large vault. Search still covers the notes shown.":"";
+        drawSide();drawContext();
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    function scheduleIndex(){clearTimeout(indexTimer);indexTimer=setTimeout(()=>void loadIndex(),INDEX_DELAY);}
+    function fail(error){
+      if(error.status===401||error.status===403){const name=scope;say(error.message);if(error.status===401)clear();else if(name)void boot(name);return;}
+      say(error.message);
+    }
+
+    // Sidebar
+    function noteButton(info){
+      const b=button("",()=>void openNote(info.path),"vault-note-link");
+      b.append(el("span",info.title||stem(info.path)));
+      if(current>=0&&active()?.path===info.path)b.setAttribute("aria-current","page");
+      b.title=info.path;return b;
+    }
+    function drawSide(){
+      newNote.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
+      legacyOpen.hidden=!legacyOn;legacyOpen.setAttribute("aria-pressed",String(!legacyHost.hidden));
+      const pinned=notes.filter(n=>n.pinned);
+      pinnedHead.hidden=pinnedList.hidden=!pinned.length;
+      pinnedList.replaceChildren(...pinned.map(n=>{const li=el("li");li.append(noteButton(n));return li;}));
+      tagsHead.hidden=tagBar.hidden=!tagCounts.length;
+      tagBar.replaceChildren(...tagCounts.slice(0,60).map(t=>{
+        const chip=button("#"+t.tag+" "+t.count,()=>{search.value="#"+t.tag;void runSearch();},"quiet vault-tag");
+        return chip;
+      }));
+      treeHead.hidden=tree.hidden=!vaultOn;
+      const root={folders:new Map(),notes:[]};
+      for(const n of notes){
+        let node=root;
+        for(const part of n.folder?n.folder.split("/"):[]){
+          if(!node.folders.has(part))node.folders.set(part,{folders:new Map(),notes:[]});
+          node=node.folders.get(part);
+        }
+        node.notes.push(n);
+      }
+      const build=(node,prefix)=>[
+        ...[...node.folders].sort(([a],[b])=>a.localeCompare(b)).map(([name,child])=>{
+          const path=join(prefix,name), li=el("li"), ul=el("ul"), shut=collapsed.has(path);
+          const toggle=button(name,()=>{folderTarget=path;if(collapsed.has(path))collapsed.delete(path);else collapsed.add(path);drawSide();},"vault-folder");
+          toggle.setAttribute("aria-expanded",String(!shut));
+          if(folderTarget===path)toggle.setAttribute("aria-current","true");
+          ul.hidden=shut;ul.append(...build(child,path));li.append(toggle,ul);return li;
+        }),
+        ...node.notes.sort((a,b)=>stem(a.path).localeCompare(stem(b.path))).map(n=>{const li=el("li");li.append(noteButton(n));return li;}),
+      ];
+      tree.replaceChildren(...build(root,""));
+      if(vaultOn&&!notes.length)tree.append(el("li",writable?"No notes yet. Start one with New note.":"No notes yet.","note"));
+    }
+    async function runSearch(){
+      const text=search.value.trim(), token=epoch;
+      if(!text){results.replaceChildren();results.hidden=true;return;}
+      const words=text.split(/\s+/), tag=words.find(w=>w.startsWith("#")&&w.length>1);
+      const query=words.filter(w=>w!==tag).join(" ");
+      try{
+        const found=await requests.files({name:scope,op:"search",query,...(tag?{tag:clean(tag)}:{})});
+        if(token!==epoch||search.value.trim()!==text)return;
+        results.hidden=false;
+        results.replaceChildren(...found.hits.map(hit=>{
+          const li=el("li"), b=noteButton(hit);
+          if(hit.snippet)b.append(el("small",hit.snippet,"vault-snippet"));
+          li.append(b);return li;
+        }));
+        if(!found.hits.length)results.append(el("li","No matches.","note"));
+        else if(found.total>found.hits.length)results.append(el("li",`Showing ${found.hits.length} of ${found.total}.`,"note"));
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    search.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>void runSearch(),250);};
+
+    // Tabs and editor
+    function drawTabs(){
+      tabs.replaceChildren(...open.map((tab,index)=>{
+        const wrap=el("div",null,"vault-tab"), pick=button(stem(tab.path)+(dirty(tab)?" •":""),()=>activate(index));
+        pick.setAttribute("role","tab");pick.setAttribute("aria-selected",String(index===current));pick.title=tab.path;
+        const close=button("×",()=>void closeTab(index),"quiet vault-tab-close");close.setAttribute("aria-label","Close "+stem(tab.path));
+        wrap.append(pick,close);return wrap;
+      }));
+      tabs.hidden=!open.length||!legacyHost.hidden;
+    }
+    function draw(){
+      drawSide();drawTabs();
+      const tab=active(), showLegacy=!legacyHost.hidden;
+      noteView.hidden=!tab||showLegacy;context.hidden=!tab||showLegacy;
+      empty.hidden=Boolean(tab)||showLegacy||!scope;
+      empty.replaceChildren(el("h3",notes.length?"Open a note":"Your notes live here"),
+        el("p",!vaultOn?"":writable?"Notes are Markdown files in this workspace. Open one from the list, press Ctrl+O, or start a new note.":"Open a note from the list or press Ctrl+O."));
+      if(!tab)return;
+      titleInput.value=stem(tab.path);titleInput.readOnly=!writable;
+      pathLine.textContent=tab.path;
+      const p=readProps(tab.front);tagsInput.value=p.tags.join(", ");pinBox.checked=p.pinned;
+      tagsInput.disabled=pinBox.disabled=!writable;moveNote.hidden=trashNote.hidden=!writable;
+      visualMode.hidden=!writable||!visualUI;sourceMode.hidden=!writable;
+      if(!writable&&mode!=="preview")mode="preview";
+      if(body.value!==tab.body)body.value=tab.body;
+      body.readOnly=!writable;
+      renderMode();drawConflict();drawSaveState();drawContext();
+    }
+    function renderMode(){
+      for(const [b,m] of [[sourceMode,"source"],[visualMode,"visual"],[previewMode,"preview"]])b.setAttribute("aria-pressed",String(mode===m));
+      body.hidden=mode!=="source";if(formattingUI)formattingUI.toolbar.hidden=mode!=="source";
+      if(visualUI){visualUI.root.hidden=visualUI.toolbar.hidden=mode!=="visual";}
+      preview.hidden=mode!=="preview";closeSuggest();
+      if(mode==="preview")renderPreview();
+    }
+    function setMode(next){
+      const tab=active();if(!tab||next===mode)return;
+      if(mode==="visual"&&visualUI){if(!visualUI.sync())return;visualUI.clear();}
+      if(next==="visual"){
+        if(!visualUI?.enter()){say("This note has Markdown that must be edited in Source mode.");return;}
+        say("");
+      }
+      mode=next;renderMode();
+      if(mode==="source")body.focus();else if(mode==="visual")visualUI.root.focus();
+    }
+    function renderPreview(){
+      const tab=active();preview.replaceChildren();if(!tab)return;
+      if(typeof window.renderChatMarkdown==="function")window.renderChatMarkdown(preview,tab.body);
+      else preview.textContent=tab.body;
+      decorate(preview,tab);
+    }
+    // Turn [[links]] and #tags in rendered prose into controls. Code stays literal.
+    function decorate(root,tab){
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:node=>node.parentElement.closest("code,pre,a,button")?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+      const texts=[];while(walker.nextNode())texts.push(walker.currentNode);
+      const pattern=/\[\[([^\[\]\n|#]{1,256})(?:#[^\[\]\n|]*)?(?:\|([^\[\]\n]{1,256}))?\]\]|(^|\s)#([\p{L}\p{N}_\/-]{1,64})/gu;
+      for(const node of texts){
+        const value=node.data;let left=0,changed=false;const frag=document.createDocumentFragment();
+        for(const match of value.matchAll(pattern)){
+          if(match[4]&&/^\d+$/.test(match[4]))continue;
+          changed=true;
+          const start=match.index+(match[3]?.length??0);
+          frag.append(value.slice(left,start));
+          if(match[1]){
+            const target=match[1].trim(), resolved=resolve(target,tab.path);
+            const link=button(match[2]??target,()=>void followLink(target,tab.path),"vault-wikilink");
+            if(!resolved){link.classList.add("unresolved");link.title="Create "+target;}
+            frag.append(link);
+          }else{
+            const tag=match[4].toLowerCase();
+            frag.append(button("#"+match[4],()=>{search.value="#"+tag;void runSearch();},"vault-inline-tag"));
+          }
+          left=match.index+match[0].length;
+        }
+        if(changed){frag.append(value.slice(left));node.replaceWith(frag);}
+      }
+    }
+    function resolve(target,from){
+      const info=notes.find(n=>n.path===from);
+      const known=info?.links.find(l=>l.target.toLowerCase()===target.toLowerCase());
+      if(known?.resolved)return known.resolved;
+      const want=target.toLowerCase().replace(/\.(md|markdown)$/,"");
+      const matches=notes.filter(n=>{const p=n.path.toLowerCase().replace(/\.(md|markdown)$/,"");return p===want||p.split("/").at(-1)===want;});
+      matches.sort((a,b)=>{
+        const exact=x=>x.path.toLowerCase().replace(/\.(md|markdown)$/,"")===want?0:1, near=x=>parent(x.path)===parent(from)?0:1;
+        return exact(a)-exact(b)||near(a)-near(b)||a.path.length-b.path.length||a.path.localeCompare(b.path);
+      });
+      return matches[0]?.path??null;
+    }
+    async function followLink(target,from){
+      const found=resolve(target,from);
+      if(found)return openNote(found);
+      if(!writable){say("No note named "+target+" yet.");return;}
+      const parts=target.split("/").map(safeName).filter(Boolean);
+      if(!parts.length)return;
+      const token=epoch;
+      try{
+        for(let i=1;i<parts.length;i++){
+          try{await requests.files({name:scope,op:"mkdir",path:parts.slice(0,i).join("/")});}
+          catch(error){if(error.status!==409)throw error;}
+        }
+        const path=parts.join("/")+".md";
+        await requests.files({name:scope,op:"write",path,text:""});
+        if(token!==epoch)return;
+        await loadIndex(token);await openNote(path);say("Created "+path+".");
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    async function openNote(path){
+      if(!scope)return;
+      if(!legacyHost.hidden)hideLegacy();
+      const existing=open.findIndex(tab=>tab.path===path);
+      if(existing>=0){activate(existing);return;}
+      const token=epoch;
+      try{
+        const reply=await requests.files({name:scope,op:"preview",path});
+        if(token!==epoch)return;
+        const parts=splitNote(reply.text);
+        const tab={path:reply.path,front:parts.front,body:parts.body,revision:reply.revision,saved:reply.text,conflict:false,saving:false,again:false};
+        tab.saved=compose(tab)===reply.text?reply.text:compose(tab);
+        if(open.length>=MAX_TABS){
+          const spare=open.findIndex((t,i)=>i!==current&&!dirty(t));
+          if(spare<0){say("Close a tab with unsaved changes first.");return;}
+          open.splice(spare,1);if(spare<current)current--;
+        }
+        flush();
+        open.push(tab);current=open.length-1;formattingUI?.clear();
+        if(mode==="visual"){visualUI?.clear();mode="source";}
+        say("");draw();
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    function activate(index){
+      if(index===current||!open[index])return;
+      if(mode==="visual"&&visualUI){visualUI.sync();visualUI.clear();mode="source";}
+      flush();current=index;formattingUI?.clear();draw();
+    }
+    async function closeTab(index){
+      const tab=open[index];if(!tab)return;
+      if(dirty(tab)){await save(tab);if(dirty(tab)&&!window.confirm("Close without saving the latest changes?"))return;}
+      open.splice(index,1);
+      if(current>=open.length||index<current)current=Math.max(0,current-1);
+      if(!open.length)current=-1;
+      if(mode==="visual"){visualUI?.clear();mode="source";}
+      draw();
+    }
+    function changed(){
+      const tab=active();if(!tab||!writable)return;
+      tab.body=body.value;drawTabs();drawSaveState();
+      clearTimeout(saveTimer);saveTimer=setTimeout(()=>void save(tab),SAVE_DELAY);
+    }
+    function flush(){const tab=active();if(tab&&dirty(tab)){clearTimeout(saveTimer);void save(tab);}}
+    async function save(tab){
+      if(!writable||tab.conflict||!dirty(tab))return;
+      if(tab.saving){tab.again=true;return;}
+      tab.saving=true;tab.again=false;drawSaveState();
+      const text=compose(tab), token=epoch;
+      try{
+        const reply=await requests.files({name:scope,op:"write",path:tab.path,text,revision:tab.revision});
+        if(token!==epoch)return;
+        tab.revision=reply.revision;tab.saved=text;scheduleIndex();
+      }catch(error){
+        if(token!==epoch)return;
+        if(error.status===409)tab.conflict=true;else fail(error);
+      }finally{
+        tab.saving=false;
+        if(token===epoch){
+          if(tab.again&&!tab.conflict)void save(tab);
+          if(tab===active()){drawConflict();drawSaveState();}
+          drawTabs();
+        }
+      }
+    }
+    function drawSaveState(){
+      const tab=active();if(!tab)return;
+      saveState.textContent=!writable?"Read only":tab.conflict?"Not saved":tab.saving?"Saving…":dirty(tab)?"Unsaved changes":"Saved";
+    }
+    function drawConflict(){
+      const tab=active();conflict.hidden=!tab?.conflict;if(!tab?.conflict)return;
+      conflict.replaceChildren(el("p","This note changed somewhere else since you opened it. Autosave is paused."),
+        button("Load the newer version",()=>void reloadTab(tab,false)),button("Keep my version",()=>void reloadTab(tab,true)));
+    }
+    async function reloadTab(tab,keepMine){
+      const token=epoch;
+      try{
+        const reply=await requests.files({name:scope,op:"preview",path:tab.path});
+        if(token!==epoch)return;
+        tab.revision=reply.revision;tab.conflict=false;
+        if(keepMine){tab.saved=reply.text;await save(tab);}
+        else{const parts=splitNote(reply.text);Object.assign(tab,{front:parts.front,body:parts.body,saved:reply.text});}
+        if(tab===active())draw();
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    body.addEventListener("input",()=>{changed();updateSuggest();});
+    body.addEventListener("click",updateSuggest);
+    body.addEventListener("blur",()=>setTimeout(closeSuggest,150));
+    function propsChanged(){
+      const tab=active();if(!tab||!writable)return;
+      let tags;
+      try{tags=parseTags(tagsInput.value);}catch(error){say(error.message);return;}
+      say("");tab.front=writeProps(tab.front,tags,pinBox.checked);changed();
+    }
+    tagsInput.onchange=propsChanged;pinBox.onchange=propsChanged;
+
+    // Rename by title, move to a folder, trash
+    titleInput.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();titleInput.blur();}if(event.key==="Escape"){titleInput.value=stem(active()?.path??"");titleInput.blur();}};
+    titleInput.onchange=()=>{
+      const tab=active(), name=safeName(titleInput.value);
+      if(!tab||!writable)return;
+      if(!name){titleInput.value=stem(tab.path);return;}
+      const ext=/\.markdown$/i.test(tab.path)?".markdown":".md";
+      void movePath(tab,join(parent(tab.path),name+ext));
+    };
+    async function movePath(tab,to){
+      if(to===tab.path)return;
+      await save(tab);
+      const token=epoch;
+      try{
+        await requests.files({name:scope,op:"rename",path:tab.path,to});
+        if(token!==epoch)return;
+        tab.path=to;say("Moved to "+to+".");await loadIndex(token);draw();
+      }catch(error){if(token!==epoch)return;titleInput.value=stem(tab.path);fail(error);}
+    }
+    function moveForm(){
+      const tab=active();if(!tab)return;
+      const input=el("input"), label=el("label","New path from the workspace root ");input.value=tab.path;input.maxLength=1024;label.append(input);
+      const go=el("button","Move","primary");go.type="submit";
+      formForm.replaceChildren(label,go,button("Cancel",()=>{formForm.hidden=true;}));
+      formForm.onsubmit=event=>{event.preventDefault();formForm.hidden=true;const to=input.value.trim();if(to)void movePath(tab,to);};
+      formForm.hidden=false;input.focus();input.select();
+    }
+    async function trashActive(){
+      const tab=active();if(!tab)return;
+      clearTimeout(saveTimer);
+      const token=epoch;
+      try{
+        const reply=await requests.files({name:scope,op:"trash",path:tab.path});
+        if(token!==epoch)return;
+        open.splice(current,1);current=open.length?Math.min(current,open.length-1):-1;
+        await loadIndex(token);draw();
+        say(stem(tab.path)+" moved to trash.");
+        const undo=button("Undo",async()=>{
+          undo.remove();
+          try{const back=await requests.files({name:scope,op:"restore",id:reply.id});await loadIndex();await openNote(back.path);say("Restored "+back.path+".");}
+          catch(error){fail(error);}
+        });
+        status.append(" ",undo);
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    async function createNote(name="Untitled",text=""){
+      if(!writable)return null;
+      const folder=folderTarget||parent(active()?.path??""), token=epoch, base=safeName(name)||"Untitled";
+      try{
+        for(let i=0;i<50;i++){
+          const path=join(folder,(i?`${base} ${i+1}`:base)+".md");
+          try{await requests.files({name:scope,op:"write",path,text});}
+          catch(error){if(error.status===409)continue;throw error;}
+          if(token!==epoch)return null;
+          await loadIndex(token);await openNote(path);
+          if(!text&&writable){mode="source";renderMode();titleInput.focus();titleInput.select();}
+          return path;
+        }
+        say("Pick another name, that one is taken.");
+      }catch(error){if(token===epoch)fail(error);}
+      return null;
+    }
+
+    // [[ link autocomplete in Source mode
+    function closeSuggest(){suggest.hidden=true;suggest.replaceChildren();suggestion=null;body.removeAttribute("aria-activedescendant");}
+    function updateSuggest(){
+      if(mode!=="source"||body.readOnly){closeSuggest();return;}
+      const before=body.value.slice(0,body.selectionStart), match=/\[\[([^\[\]\n|#]{0,80})$/.exec(before);
+      if(!match){closeSuggest();return;}
+      const want=match[1].toLowerCase();
+      const hits=notes.filter(n=>stem(n.path).toLowerCase().includes(want)||n.path.toLowerCase().includes(want)).slice(0,8);
+      if(!hits.length){closeSuggest();return;}
+      suggestion={start:before.length-match[1].length,hits,index:0};
+      suggest.replaceChildren(...hits.map((n,i)=>{
+        const li=el("li",stem(n.path));li.id="vault-suggest-"+i;li.setAttribute("role","option");
+        if(n.folder)li.append(el("small"," "+n.folder));
+        li.onpointerdown=event=>{event.preventDefault();pick(i);};
+        return li;
+      }));
+      suggest.hidden=false;markSuggest();
+    }
+    function markSuggest(){
+      [...suggest.children].forEach((li,i)=>li.setAttribute("aria-selected",String(i===suggestion.index)));
+      body.setAttribute("aria-activedescendant","vault-suggest-"+suggestion.index);
+    }
+    function pick(index){
+      const s=suggestion;if(!s)return;
+      const n=s.hits[index], unique=notes.filter(x=>stem(x.path).toLowerCase()===stem(n.path).toLowerCase()).length===1;
+      const label=unique?stem(n.path):n.path.replace(/\.(md|markdown)$/i,"");
+      const end=body.selectionStart, after=body.value.slice(end).startsWith("]]")?"":"]]";
+      body.setRangeText(label+after,s.start,end,"end");
+      if(!after)body.setSelectionRange(s.start+label.length+2,s.start+label.length+2);
+      closeSuggest();changed();body.focus();
+    }
+    body.addEventListener("keydown",event=>{
+      if(!suggestion)return;
+      if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+        event.preventDefault();
+        suggestion.index=(suggestion.index+(event.key==="ArrowDown"?1:-1)+suggestion.hits.length)%suggestion.hits.length;markSuggest();
+      }else if(event.key==="Enter"||event.key==="Tab"){event.preventDefault();pick(suggestion.index);}
+      else if(event.key==="Escape"){event.preventDefault();closeSuggest();}
+    });
+
+    // Outline, outgoing links and backlinks for the open note
+    function drawContext(){
+      const tab=active();if(!tab)return;
+      outline.replaceChildren(...headings(tab.body).slice(0,60).map(h=>{
+        const li=el("li");li.style.setProperty("--depth",String(h.level-1));
+        li.append(button(h.text,()=>jumpTo(h)));return li;
+      }));
+      if(!outline.children.length)outline.append(el("li","No headings.","note"));
+      const info=notes.find(n=>n.path===tab.path);
+      outgoing.replaceChildren(...(info?.links??[]).slice(0,80).map(l=>{
+        const li=el("li");
+        li.append(button(l.resolved?stem(l.resolved):l.target+" (new)",()=>void followLink(l.target,tab.path),l.resolved?"":"unresolved"));
+        return li;
+      }));
+      if(!outgoing.children.length)outgoing.append(el("li","No links.","note"));
+      const incoming=notes.filter(n=>n.path!==tab.path&&n.links.some(l=>l.resolved===tab.path));
+      backlinks.replaceChildren(...incoming.slice(0,80).map(n=>{const li=el("li");li.append(noteButton(n));return li;}));
+      if(!backlinks.children.length)backlinks.append(el("li","No notes link here yet.","note"));
+    }
+    function jumpTo(h){
+      if(mode==="preview"){
+        const index=headings(active().body).findIndex(x=>x.line===h.line);
+        preview.querySelectorAll("h1,h2,h3,h4,h5,h6")[index]?.scrollIntoView({block:"start"});
+        return;
+      }
+      if(mode==="visual")setMode("source");
+      const offset=body.value.split("\n").slice(0,h.line).join("\n").length+(h.line?1:0);
+      body.focus();body.setSelectionRange(offset,offset);
+    }
+
+    // Quick switcher
+    function openSwitcher(){
+      if(!vaultOn||switcher.open)return;
+      switchInput.value="";drawSwitcher();switcher.showModal();switchInput.focus();
+    }
+    let switchIndex=0,switchItems=[];
+    function drawSwitcher(){
+      const words=switchInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const hits=notes.filter(n=>words.every(w=>n.path.toLowerCase().includes(w))).slice(0,12);
+      switchItems=hits.map(n=>({label:stem(n.path),hint:n.folder,run:()=>openNote(n.path)}));
+      const typed=safeName(switchInput.value);
+      if(writable&&typed&&!notes.some(n=>stem(n.path).toLowerCase()===typed.toLowerCase()))
+        switchItems.push({label:"Create "+typed,hint:"",run:()=>createNote(typed)});
+      switchIndex=Math.min(switchIndex,Math.max(0,switchItems.length-1));
+      switchList.replaceChildren(...switchItems.map((item,i)=>{
+        const li=el("li"), b=button(item.label,()=>choose(i));
+        b.setAttribute("role","option");b.setAttribute("aria-selected",String(i===switchIndex));
+        if(item.hint)b.append(el("small",item.hint));
+        li.append(b);return li;
+      }));
+      if(!switchItems.length)switchList.append(el("li","No matching notes.","note"));
+    }
+    function choose(i){const item=switchItems[i];if(!item)return;switcher.close();void item.run();}
+    switchInput.oninput=()=>{switchIndex=0;drawSwitcher();};
+    switchInput.onkeydown=event=>{
+      if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+        event.preventDefault();if(!switchItems.length)return;
+        switchIndex=(switchIndex+(event.key==="ArrowDown"?1:-1)+switchItems.length)%switchItems.length;drawSwitcher();
+      }else if(event.key==="Enter"){event.preventDefault();choose(switchIndex);}
+    };
+
+    // Private encrypted notes from earlier versions
+    async function showLegacy(){
+      if(!legacyOn||!window.laurenWorkspaceNotes)return;
+      flush();
+      legacyHost.hidden=false;
+      legacyUI=window.laurenWorkspaceNotes.mount(legacyHost,requests.notes,writable?{moveToVault}:{});
+      await legacyUI.open(scope);
+      draw();
+    }
+    function hideLegacy(){legacyUI?.clear();legacyUI=null;legacyHost.replaceChildren();legacyHost.hidden=true;draw();}
+    legacyOpen.onclick=()=>{if(legacyHost.hidden)void showLegacy();else hideLegacy();};
+    async function moveToVault(content){
+      const name=safeName(content.title)||"Untitled", front=[];
+      if(content.tags?.length)front.push("tags: ["+content.tags.join(", ")+"]");
+      if(content.pinned)front.push("pinned: true");
+      if(content.knowledge_source)front.push("source: "+JSON.stringify(content.knowledge_source));
+      const heading=name===content.title?"":"# "+content.title+"\n\n";
+      const text=(front.length?"---\n"+front.join("\n")+"\n---\n":"")+heading+content.markdown.replace(/\s*$/,"\n");
+      const saved=folderTarget;folderTarget="";
+      try{
+        for(let i=0;i<50;i++){
+          const path=(i?`${name} ${i+1}`:name)+".md";
+          try{await requests.files({name:scope,op:"write",path,text});}
+          catch(error){if(error.status===409)continue;throw error;}
+          scheduleIndex();return path;
+        }
+        throw Error("Pick another title, that one is taken in the vault.");
+      }finally{folderTarget=saved;}
+    }
+
+    host.addEventListener("keydown",event=>{
+      if(!(event.ctrlKey||event.metaKey)||event.altKey||!scope)return;
+      const key=event.key.toLowerCase();
+      if(key==="o"&&vaultOn){event.preventDefault();openSwitcher();}
+      else if(key==="e"&&active()&&legacyHost.hidden){event.preventDefault();setMode(mode==="preview"?(writable?"source":"preview"):"preview");}
+      else if(key==="s"&&active()&&legacyHost.hidden){event.preventDefault();clearTimeout(saveTimer);void save(active());}
+    });
+    window.addEventListener("beforeunload",event=>{if(open.some(dirty)){event.preventDefault();}});
+    clear();
+    return {open:name=>void boot(name).catch(fail),clear};
+  }
+  window.laurenWorkspaceVault={mount};
+})();

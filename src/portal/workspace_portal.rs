@@ -438,7 +438,11 @@ fn file_reply(
             StatusCode::CONFLICT,
             "That entry changed or already exists. Reload and try again.",
         ),
-        Err(e) if request.op.writes() && e.downcast_ref::<rustix::io::Errno>().is_none() => {
+        Err(e)
+            if (request.op.writes() || matches!(request.op, FilesAction::Search))
+                && e.downcast_ref::<rustix::io::Errno>().is_none()
+                && e.downcast_ref::<std::io::Error>().is_none() =>
+        {
             error(StatusCode::BAD_REQUEST, &e.to_string())
         }
         Err(_) => error(

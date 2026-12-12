@@ -69,8 +69,9 @@
     const call=body=>request({name:scope,...body});
     function crumbs(){
       const parts=folder.split("/").filter(Boolean);
-      bar.replaceChildren(button("Files",()=>selectFolder("")));
-      parts.forEach((part,i)=>bar.append(button(part,()=>selectFolder(parts.slice(0,i+1).join("/")))));
+      const go=path=>{if(!leave())return;selectFolder(path);if(path)showFolder(path);else blank();};
+      bar.replaceChildren(button("Files",()=>go("")));
+      parts.forEach((part,i)=>bar.append(button(part,()=>go(parts.slice(0,i+1).join("/")))));
       bar.lastElementChild.setAttribute("aria-current","location");
     }
     function selectFolder(path){
