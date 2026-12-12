@@ -265,12 +265,72 @@ struct FilesRequest {
     op: FilesAction,
     #[serde(default)]
     path: String,
+    text: Option<String>,
+    revision: Option<String>,
+    to: Option<String>,
+    id: Option<String>,
+    query: Option<String>,
+    tag: Option<String>,
+    #[serde(default)]
+    pinned: bool,
 }
-#[derive(Deserialize)]
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum FilesAction {
     List,
     Preview,
+    Vault,
+    Search,
+    TrashList,
+    Write,
+    Mkdir,
+    Rename,
+    Trash,
+    Restore,
+}
+
+impl FilesAction {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::Write | Self::Mkdir | Self::Rename | Self::Trash | Self::Restore
+        )
+    }
+}
+
+type Roots = std::result::Result<(PathBuf, Vec<PathBuf>), Reply>;
+
+fn files_root(accounts: &PortalAccounts, path: &Path, name: &str) -> Result<Roots> {
+    let Some(root) = std::env::var_os("LAUREN_FILES_ROOT").map(PathBuf::from) else {
+        return Ok(Err(error(
+            StatusCode::NOT_FOUND,
+            "File Explorer is not enabled by the server operator.",
+        )));
+    };
+    let (_, cfg) = settings_store::snapshot(path)?;
+    if !cfg.profiles.contains_key(name) {
+        return Ok(Err(error(StatusCode::NOT_FOUND, "Profile not found.")));
+    }
+    let config = path.parent().context("Workspace unavailable.")?;
+    let vault = cfg.vault_path(path);
+    let exe = std::env::current_exe()?;
+    let mut protected = vec![
+        config.to_path_buf(),
+        accounts.store.workspace_protected_directory().to_path_buf(),
+    ];
+    if let Some(dir) = vault.as_deref().and_then(Path::parent) {
+        protected.push(dir.to_path_buf());
+    }
+    if let Some(dir) = exe.parent() {
+        protected.push(dir.to_path_buf());
+    }
+    // Do not add HOME as a path supplied by the browser. It is only an extra
+    // exclusion around the process's private host data.
+    if let Some(dir) = std::env::var_os("HOME").filter(|x| !x.is_empty()) {
+        protected.push(PathBuf::from(dir));
+    }
+    Ok(Ok((root.join(name), protected)))
 }
 
 pub(super) async fn files(
@@ -282,53 +342,34 @@ pub(super) async fn files(
     let Some(session) = session else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to Lauren.");
     };
-    let Ok(FilesRequest {
-        name,
-        op,
-        path: relative,
-    }) = serde_json::from_value(body)
-    else {
+    let Ok(request) = serde_json::from_value::<FilesRequest>(body) else {
         return error(StatusCode::BAD_REQUEST, "Invalid Files request.");
     };
-    if !lauren::config::profile_name_valid(&name) {
+    if !lauren::config::profile_name_valid(&request.name) {
         return error(StatusCode::BAD_REQUEST, "Choose a valid profile.");
     }
-    match tokio::task::spawn_blocking(move || {
+    match tokio::task::spawn_blocking(move || -> Result<Option<Reply>> {
+        let name = request.name.clone();
+        let probe = |permission| {
+            accounts
+                .store
+                .with_workspace(&session, &name, permission, false, |_| Ok(()))
+                .map(|granted| granted.is_some())
+        };
+        let writable = request.op.writes() || request.op == FilesAction::List;
+        let writable = writable && probe(Permission::FilesWrite)?;
+        if request.op.writes() && !writable {
+            return Ok(None);
+        }
         accounts
             .store
             .with_workspace(&session, &name, Permission::Files, false, |_| {
-                let Some(root) = std::env::var_os("LAUREN_FILES_ROOT").map(PathBuf::from) else {
-                    return Ok(error(
-                        StatusCode::NOT_FOUND,
-                        "File Explorer is not enabled by the server operator.",
-                    ));
+                let (root, protected) = match files_root(&accounts, &path, &name)? {
+                    Ok(found) => found,
+                    Err(reply) => return Ok(reply),
                 };
-                let (_, cfg) = settings_store::snapshot(&path)?;
-                if !cfg.profiles.contains_key(&name) {
-                    return Ok(error(StatusCode::NOT_FOUND, "Profile not found."));
-                }
-                let config = path.parent().context("Workspace unavailable.")?;
-                let vault = cfg.vault_path(&path);
-                let exe = std::env::current_exe()?;
-                let mut protected = vec![config, accounts.store.workspace_protected_directory()];
-                if let Some(dir) = vault.as_deref().and_then(Path::parent) {
-                    protected.push(dir);
-                }
-                if let Some(dir) = exe.parent() {
-                    protected.push(dir);
-                }
-                if let Some(dir) = std::env::var_os("HOME")
-                    .filter(|x| !x.is_empty())
-                    .map(PathBuf::from)
-                    .as_deref()
-                {
-                    // Do not add HOME as a path supplied by the browser. It is only
-                    // an extra exclusion around the process's private host data.
-                    let mut guarded = protected.clone();
-                    guarded.push(dir);
-                    return file_reply(&root.join(&name), &guarded, op, &relative);
-                }
-                file_reply(&root.join(&name), &protected, op, &relative)
+                let protected = protected.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                file_reply(&root, &protected, request, writable)
             })
     })
     .await
@@ -345,19 +386,74 @@ pub(super) async fn files(
     }
 }
 
-fn file_reply(root: &Path, protected: &[&Path], op: FilesAction, path: &str) -> Result<Reply> {
+fn file_reply(
+    root: &Path,
+    protected: &[&Path],
+    request: FilesRequest,
+    writable: bool,
+) -> Result<Reply> {
+    use super::{workspace_files::Conflict, workspace_vault};
     let explorer = super::workspace_files::WorkspaceFiles::open(root, protected)?;
-    Ok(match op {
-        FilesAction::List => match explorer.list(path) {
-            Ok(result) => data(StatusCode::OK, json!(result)),
-            Err(_) => error(StatusCode::NOT_FOUND, "Directory unavailable."),
+    let path = request.path.as_str();
+    let outcome = match request.op {
+        FilesAction::List => explorer.list(path).map(|listing| {
+            let mut value = json!(listing);
+            value["writable"] = json!(writable);
+            value
+        }),
+        FilesAction::Preview => explorer.preview(path).map(|doc| json!(doc)),
+        FilesAction::Vault => workspace_vault::index(&explorer).map(|vault| json!(vault)),
+        FilesAction::Search => workspace_vault::search(
+            &explorer,
+            request.query.as_deref().unwrap_or_default(),
+            request.tag.as_deref(),
+            request.pinned,
+        )
+        .map(|found| json!(found)),
+        FilesAction::TrashList => explorer
+            .trash_list()
+            .map(|entries| json!({"entries":entries})),
+        FilesAction::Write => match request.text.as_deref() {
+            Some(text) => explorer
+                .write(path, text, request.revision.as_deref())
+                .map(|doc| json!({"path":doc.path,"revision":doc.revision})),
+            None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
-        FilesAction::Preview => match explorer.preview(path) {
-            Ok(result) => data(StatusCode::OK, json!(result)),
-            Err(_) => error(
-                StatusCode::NOT_FOUND,
-                "File is unavailable or cannot be previewed.",
-            ),
+        FilesAction::Mkdir => explorer.mkdir(path).map(|()| json!({"path":path})),
+        FilesAction::Rename => match request.to.as_deref() {
+            Some(to) => explorer.rename(path, to).map(|()| json!({"path":to})),
+            None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
+        FilesAction::Trash => explorer.trash(path).map(|id| json!({"id":id})),
+        FilesAction::Restore => match request.id.as_deref() {
+            Some(id) => explorer
+                .restore(id)
+                .map(|restored| json!({"path":restored})),
+            None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
+        },
+    };
+    Ok(match outcome {
+        Ok(value) => data(StatusCode::OK, value),
+        Err(e) if e.is::<Conflict>() => error(
+            StatusCode::CONFLICT,
+            "That entry changed or already exists. Reload and try again.",
+        ),
+        Err(e)
+            if (request.op.writes() || matches!(request.op, FilesAction::Search))
+                && e.downcast_ref::<rustix::io::Errno>().is_none()
+                && e.downcast_ref::<std::io::Error>().is_none() =>
+        {
+            error(StatusCode::BAD_REQUEST, &e.to_string())
+        }
+        Err(_) => error(
+            StatusCode::NOT_FOUND,
+            match request.op {
+                FilesAction::List => "Directory unavailable.",
+                FilesAction::Preview => "File is unavailable or cannot be previewed.",
+                FilesAction::Vault | FilesAction::Search => "Notes vault unavailable.",
+                FilesAction::TrashList | FilesAction::Restore => "Trash unavailable.",
+                _ => "That change could not be made.",
+            },
+        ),
     })
 }

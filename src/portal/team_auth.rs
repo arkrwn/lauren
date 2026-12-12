@@ -96,6 +96,13 @@ pub(super) fn ensure_workspace_permissions(tx: &Transaction<'_>) -> Result<()> {
          CREATE TABLE IF NOT EXISTS workspace_member_denial (
              username TEXT PRIMARY KEY REFERENCES members(username) ON DELETE CASCADE,
              deny_mask INTEGER NOT NULL CHECK(deny_mask BETWEEN 0 AND 7)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS workspace_write_access (
+             group_name TEXT PRIMARY KEY REFERENCES account_groups(name) ON DELETE CASCADE,
+             profile TEXT NOT NULL
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS workspace_write_denial (
+             username TEXT PRIMARY KEY REFERENCES members(username) ON DELETE CASCADE
          ) STRICT;",
     )?;
     Ok(())
@@ -202,11 +209,14 @@ fn issue(tx: &Transaction<'_>, username: &str, phase: i64, now: i64) -> Result<S
 fn live(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<MemberAccess>> {
     conn.query_row(
         "SELECT members.username,members.phase,g.allow_chat,g.allow_knowledge,g.profile,members.mfa_required,g.tool_mask & ~members.denied_tools,g.knowledge_sources,
-              coalesce(w.allow_mask,0) & ~coalesce(d.deny_mask,0)
+              (coalesce(w.allow_mask,0) | iif(ww.group_name IS NULL,0,8))
+                & ~(coalesce(d.deny_mask,0) | iif(wd.username IS NULL,0,8))
          FROM member_sessions s JOIN members ON members.username=s.username
          JOIN account_groups g ON g.name=members.group_name
          LEFT JOIN workspace_group_access w ON w.group_name=g.name AND w.profile=g.profile
+         LEFT JOIN workspace_write_access ww ON ww.group_name=g.name AND ww.profile=g.profile
          LEFT JOIN workspace_member_denial d ON d.username=members.username
+         LEFT JOIN workspace_write_denial wd ON wd.username=members.username
          WHERE s.digest=?1 AND s.expires>?2 AND members.enabled=1 AND s.phase=members.phase
           AND (members.phase<>0 OR members.temporary_expires>?2)",
         params![hash,now],
@@ -389,8 +399,9 @@ impl AccountStore {
         let reject = || Some(json!({"error":"Check the username, group, and account state."}));
         let result = match action {
             AdminAction::List => {
-                let mut statement=tx.prepare("SELECT g.name,g.profile,g.allow_chat,g.allow_knowledge,g.tool_mask,g.knowledge_sources,coalesce(w.allow_mask,0)
-                    FROM account_groups g LEFT JOIN workspace_group_access w ON w.group_name=g.name AND w.profile=g.profile ORDER BY g.name")?;
+                let mut statement=tx.prepare("SELECT g.name,g.profile,g.allow_chat,g.allow_knowledge,g.tool_mask,g.knowledge_sources,coalesce(w.allow_mask,0) | iif(ww.group_name IS NULL,0,8)
+                    FROM account_groups g LEFT JOIN workspace_group_access w ON w.group_name=g.name AND w.profile=g.profile
+                    LEFT JOIN workspace_write_access ww ON ww.group_name=g.name AND ww.profile=g.profile ORDER BY g.name")?;
                 let groups=statement.query_map([],|r|{
                     let sources: String=r.get(5)?;
                     let sources=serde_json::from_str::<Vec<String>>(&sources).ok().filter(|paths|valid_sources(paths)).unwrap_or_default();
@@ -399,8 +410,9 @@ impl AccountStore {
                         "workspace":Permission::from_mask(r.get(6)?)}))
                 })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                let mut statement=tx.prepare("SELECT m.username,m.group_name,m.enabled,m.phase,m.mfa_required,m.denied_tools,coalesce(d.deny_mask,0)
-                    FROM members m LEFT JOIN workspace_member_denial d ON d.username=m.username ORDER BY m.username")?;
+                let mut statement=tx.prepare("SELECT m.username,m.group_name,m.enabled,m.phase,m.mfa_required,m.denied_tools,coalesce(d.deny_mask,0) | iif(wd.username IS NULL,0,8)
+                    FROM members m LEFT JOIN workspace_member_denial d ON d.username=m.username
+                    LEFT JOIN workspace_write_denial wd ON wd.username=m.username ORDER BY m.username")?;
                 let members=statement.query_map([],|r|Ok(json!({"username":r.get::<_,String>(0)?,"group":r.get::<_,String>(1)?,"enabled":r.get::<_,bool>(2)?,"phase":r.get::<_,i64>(3)?,"mfa_required":r.get::<_,bool>(4)?,"denied_tools":Tool::from_mask(r.get(5)?),"denied_workspace":Permission::from_mask(r.get(6)?)})))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"groups":groups,"members":members})
@@ -521,7 +533,20 @@ impl AccountStore {
                 if tx.execute("INSERT INTO workspace_group_access(group_name,profile,allow_mask)
                     SELECT name,profile,?2 FROM account_groups WHERE name=?1
                     ON CONFLICT(group_name) DO UPDATE SET profile=excluded.profile,allow_mask=excluded.allow_mask",
-                    params![group,mask])?!=1 { return Ok(reject()); }
+                    params![group,mask & 7])?!=1 { return Ok(reject()); }
+                if mask & 8 != 0 {
+                    tx.execute(
+                        "INSERT INTO workspace_write_access(group_name,profile)
+                        SELECT name,profile FROM account_groups WHERE name=?1
+                        ON CONFLICT(group_name) DO UPDATE SET profile=excluded.profile",
+                        [&group],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM workspace_write_access WHERE group_name=?1",
+                        [&group],
+                    )?;
+                }
                 tx.execute("DELETE FROM member_sessions WHERE username IN (SELECT username FROM members WHERE group_name=?1)",[&group])?;
                 json!({"ok":true})
             }
@@ -535,10 +560,21 @@ impl AccountStore {
                     "INSERT INTO workspace_member_denial(username,deny_mask)
                     SELECT username,?2 FROM members WHERE username=?1
                     ON CONFLICT(username) DO UPDATE SET deny_mask=excluded.deny_mask",
-                    params![username, mask],
+                    params![username, mask & 7],
                 )? != 1
                 {
                     return Ok(reject());
+                }
+                if mask & 8 != 0 {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO workspace_write_denial(username) VALUES (?1)",
+                        [&username],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM workspace_write_denial WHERE username=?1",
+                        [&username],
+                    )?;
                 }
                 tx.execute("DELETE FROM member_sessions WHERE username=?1", [&username])?;
                 json!({"ok":true})
@@ -812,5 +848,50 @@ impl AccountStore {
         let result = work(&stable)?;
         tx.commit()?;
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_write_is_granted_and_denied_through_side_tables() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE account_groups (name TEXT PRIMARY KEY, allow_chat INTEGER, allow_knowledge INTEGER,
+                 profile TEXT, tool_mask INTEGER, knowledge_sources TEXT);
+             CREATE TABLE members (username TEXT PRIMARY KEY, phase INTEGER, mfa_required INTEGER,
+                 denied_tools INTEGER, group_name TEXT, enabled INTEGER, temporary_expires INTEGER);
+             CREATE TABLE member_sessions (digest BLOB, expires INTEGER, username TEXT, phase INTEGER);
+             INSERT INTO account_groups VALUES ('team',0,0,'personal',0,'[]');
+             INSERT INTO members VALUES ('ana',1,0,0,'team',1,0);
+             INSERT INTO member_sessions VALUES (x'01',100,'ana',1);",
+        )?;
+        let tx = conn.transaction()?;
+        ensure_workspace_permissions(&tx)?;
+        tx.commit()?;
+        let granted = |conn: &Connection| -> Result<Vec<Permission>> {
+            Ok(live(conn, &[1], 10)?.expect("live session").workspace)
+        };
+        conn.execute(
+            "INSERT INTO workspace_group_access VALUES ('team','personal',2)",
+            [],
+        )?;
+        assert_eq!(granted(&conn)?, vec![Permission::Files]);
+        conn.execute(
+            "INSERT INTO workspace_write_access VALUES ('team','personal')",
+            [],
+        )?;
+        assert_eq!(
+            granted(&conn)?,
+            vec![Permission::Files, Permission::FilesWrite]
+        );
+        conn.execute("UPDATE workspace_write_access SET profile='other'", [])?;
+        assert_eq!(granted(&conn)?, vec![Permission::Files]);
+        conn.execute("UPDATE workspace_write_access SET profile='personal'", [])?;
+        conn.execute("INSERT INTO workspace_write_denial VALUES ('ana')", [])?;
+        assert_eq!(granted(&conn)?, vec![Permission::Files]);
+        Ok(())
     }
 }

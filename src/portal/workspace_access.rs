@@ -8,6 +8,10 @@ pub(super) enum Permission {
     Notes,
     Files,
     Tasks,
+    /// Create, edit, move and trash files in the profile workspace. Stored
+    /// apart from the original three bits so older builds keep reading the
+    /// group masks they know.
+    FilesWrite,
 }
 
 impl Permission {
@@ -16,6 +20,7 @@ impl Permission {
             Self::Notes => 1,
             Self::Files => 2,
             Self::Tasks => 4,
+            Self::FilesWrite => 8,
         }
     }
 
@@ -32,7 +37,7 @@ impl Permission {
     }
 
     pub(super) fn from_mask(mask: i64) -> Vec<Self> {
-        [Self::Notes, Self::Files, Self::Tasks]
+        [Self::Notes, Self::Files, Self::Tasks, Self::FilesWrite]
             .into_iter()
             .filter(|entry| mask & entry.bit() != 0)
             .collect()
@@ -59,6 +64,15 @@ mod tests {
             [Notes, Tasks]
         );
         assert_eq!(Permission::mask(&[Notes, Notes]), None);
+        assert_eq!(Permission::mask(&[Files, FilesWrite]), Some(10));
+        assert_eq!(
+            Permission::effective(Files.bit() | FilesWrite.bit(), FilesWrite.bit()),
+            [Files]
+        );
+        assert_eq!(
+            serde_json::to_string(&FilesWrite).unwrap(),
+            "\"files_write\""
+        );
         assert!(serde_json::from_str::<Permission>("\"terminal\"").is_err());
     }
 }

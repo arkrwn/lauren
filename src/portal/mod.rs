@@ -32,6 +32,7 @@ mod workspace_access;
 mod workspace_files;
 mod workspace_notes;
 mod workspace_portal;
+mod workspace_vault;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
@@ -774,6 +775,11 @@ impl App {
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
                     include_str!("terminal-style-shim.js"),
+                ),
+                "/workspace-vault.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("workspace-vault.js"),
                 ),
                 "/owner-terminal.js" => respond(
                     StatusCode::OK,

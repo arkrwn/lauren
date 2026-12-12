@@ -320,7 +320,7 @@
     link.click();
     setTimeout(()=>URL.revokeObjectURL(url),5000);
   }
-  function mount(host,request) {
+  function mount(host,request,options={}) {
     if(!host)return null;
     const bar=el("div"), status=el("p"), list=el("ul"), frame=el("div"), side=el("aside"), main=el("div");
     const form=el("form"), title=el("input"), body=el("textarea"), editor=el("div"), preview=el("div"), links=el("div");
@@ -346,6 +346,7 @@
       download(fileName(loaded.title),noteMarkdown(loaded));
     });
     const exportAll=button("Export all",()=>void exportEverything());
+    const moveNote=button("Move to vault",()=>void moveToVault());
     const close=button("Close editor",()=>{visual=false;visualUI.clear();editor.hidden=true;title.value=body.value="";formattingUI.clear();current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();draw();});
     status.setAttribute("role","status");
     status.className="notes-status";
@@ -372,9 +373,9 @@
     title.required=true; title.maxLength=256; title.autocomplete="off"; noteTitle.append(title);
     body.rows=12; body.maxLength=65536; body.autocomplete="off"; body.spellcheck=false; noteBody.append(body);
     save.type="submit";save.className="primary";create.className="quiet notes-create";
-    show.className=visualToggle.className=close.className=exportNote.className=exportAll.className="quiet";
+    show.className=visualToggle.className=close.className=exportNote.className=exportAll.className=moveNote.className="quiet";
     remove.className="quiet notes-delete";
-    const actions=el("footer");actions.className="notes-actions";actions.append(save,close,exportNote,remove);
+    const actions=el("footer");actions.className="notes-actions";actions.append(save,close,exportNote,moveNote,remove);
     modes.className="notes-modes";modes.setAttribute("role","group");modes.setAttribute("aria-label","Note editing modes");
     modes.append(visualToggle,show);
     preview.className="notes-preview";links.className="notes-links";
@@ -408,6 +409,7 @@
       count.textContent=total>notes.length?"Showing "+notes.length+" of "+total+". Search to narrow the list.":"";
       exportAll.disabled=!scope||create.disabled||(!notes.length&&!filtering());
       exportNote.hidden=!current;
+      moveNote.hidden=!current||typeof options.moveToVault!=="function";
       empty.hidden=editing || !scope || create.disabled;
       emptyTitle.textContent=notes.length?"Open a note":"Your notes live here";
       emptyText.textContent=notes.length?"Select one from the library, or start a new draft.":"Draft a note and save it here to come back to later.";
@@ -552,9 +554,33 @@
       }catch(error){if(mark===generation)failed(error);}
       finally {if(mark===generation)busy=save.disabled=remove.disabled=false;}
     }
+    // The vault keeps notes as plain Markdown files; this copies the saved
+    // version there first and removes the encrypted copy only after that works.
+    async function moveToVault() {
+      if(!scope||!current||!loaded||busy||typeof options.moveToVault!=="function")return;
+      if(title.value!==loaded.title||body.value!==loaded.markdown){status.textContent="Save the note before moving it.";return;}
+      if(!confirm("Move this note to the vault? It will be stored as a plain Markdown file in the workspace."))return;
+      const mark=++generation,name=scope,target={...current};
+      busy=save.disabled=remove.disabled=moveNote.disabled=true;
+      status.textContent="Moving note…";
+      let path=null;
+      try {
+        path=await options.moveToVault(structuredClone(loaded));
+        if(mark!==generation)return;
+        await request({name,op:"delete",...target});
+        if(mark!==generation)return;
+        busy=false;close.click();status.textContent="Moved to "+path+" in the vault.";
+        await load(mark,name);
+      } catch(error) {
+        if(mark!==generation)return;
+        failed(error);
+        if(path)status.textContent="Copied to "+path+", but the private note could not be removed: "+error.message;
+      } finally {if(mark===generation)busy=save.disabled=remove.disabled=moveNote.disabled=false;}
+    }
     form.onsubmit=event=>{event.preventDefault();void mutate("save");};
     clear();
     return {open,clear};
   }
   window.laurenWorkspaceNotes={mount};
+  window.laurenNoteEditing={formatting,visualFormatting};
 })();
