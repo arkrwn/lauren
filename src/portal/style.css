@@ -1527,3 +1527,22 @@ div.workspace-tree-file{color:var(--muted)}
   .save-note-menu[open] .save-note-options{animation:save-note-in 140ms ease-out}
 }
 @keyframes save-note-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+/* Read-only shared note page */
+.shared-page{min-height:100dvh}
+.shared-page main.shared-note{max-width:760px;padding:clamp(28px,6vw,64px) clamp(16px,5vw,40px) 64px}
+.shared-kicker{display:flex;align-items:center;gap:.6rem;margin:0 0 1.4rem;color:var(--muted);font-size:.9rem}
+.shared-kicker .brand-mark{width:28px;height:28px;border-radius:9px;font-size:.9rem;box-shadow:none}
+.shared-note h1#shared-title{margin:0 0 .3rem;font-size:clamp(1.7rem,4vw,2.3rem);line-height:1.2;overflow-wrap:anywhere}
+.shared-body{margin-top:1.4rem;padding-top:1.2rem;border-top:1px solid var(--line);line-height:1.7;overflow-wrap:anywhere}
+.shared-footer{margin-top:2.4rem}
+.shared-note[aria-busy="true"] .shared-footer{visibility:hidden}
+@media(prefers-reduced-motion:no-preference){.shared-note.is-ready .shared-body{animation:vault-picture-in .25s ease-out}}
+/* Share dialog in Notes */
+.vault-share{width:min(560px,calc(100vw - 28px))}
+.vault-share fieldset{display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;margin:.6rem 0;padding:0;border:0}
+.vault-share legend{margin-bottom:.3rem;font-weight:600}
+.vault-share fieldset label{margin:0}
+.vault-share-link{display:flex;gap:.5rem;margin:.6rem 0}
+.vault-share-link input{flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:.85rem}
+.vault-share-list{list-style:none;margin:.4rem 0 0;padding:0;display:grid;gap:.35rem}
+.vault-share-list li{display:flex;align-items:center;justify-content:space-between;gap:.8rem;padding:.45rem .6rem;border:1px solid var(--line);border-radius:10px;font-size:.88rem}

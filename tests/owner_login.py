@@ -313,6 +313,35 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             assert [s["path"] for s in lines[-1]["note_sources"]] == ["Private/Launch.md.enc"], lines
             status, lines = stream("Who has the Wazuh oncall rotation?")
             assert "note_sources" in lines[-1] and lines[-1]["note_sources"] == []
+            # Read-only share links for plain notes outside Private.
+            def share(**fields):
+                return api("workspace/share", {**base, **fields})
+
+            shared_text = "---\ntags: [fixture-hidden-tag]\n---\n# Shared\n\nFixture shared body with [[Oncall]].\n"
+            assert files("write", path="Fixture notes/Shared.md", text=shared_text)[0] == 200
+            assert share(op="create", path="Private/Launch.md.enc", hours=24)[0] == 400
+            assert share(op="create", path="Fixture notes/Shared.md", hours=5)[0] == 400
+            assert share(op="create", path="Fixture notes/Missing.md", hours=1)[0] == 404
+            status, _, made = share(op="create", path="Fixture notes/Shared.md", hours=24)
+            assert status == 200 and made["url_path"].startswith("/s/") and len(made["url_path"]) == 46, made
+            token = made["url_path"][3:]
+            status, headers, page = request(origin, made["url_path"])
+            assert status == 200 and b"/share.js" in page and "noindex" in headers["x-robots-tag"]
+            assert "script-src 'self'" in headers["content-security-policy"]
+            status, headers, raw = request(origin, "/api/share/" + token)
+            got = json.loads(raw)
+            assert status == 200 and got["title"] == "Shared" and got["text"].startswith("# Shared"), got
+            assert "fixture-hidden-tag" not in raw.decode() and got["expires_at"] == made["expires_at"]
+            assert request(origin, "/api/share/" + token + "?x=1")[0] == 403
+            assert request(origin, "/api/share/" + token[:-1] + ("A" if token[-1] != "A" else "B"))[0] == 404
+            assert request(origin, "/s/not-a-token")[0] == 404
+            status, _, listed = share(op="list", path="Fixture notes/Shared.md")
+            assert status == 200 and [s["id"] for s in listed["shares"]] == [made["id"]], listed
+            assert token not in json.dumps(listed)
+            assert request(origin, "/api/workspace/share", {**base, "op": "list"})[0] == 401
+            assert share(op="revoke", id=made["id"])[0] == 200
+            assert request(origin, "/api/share/" + token)[0] == 404
+            assert share(op="revoke", id=made["id"])[0] == 404
             assert files("write", path="../escape.md", text="x")[0] in (400, 404)
             assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",

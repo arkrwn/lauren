@@ -168,7 +168,8 @@
     const pathRow=el("div",null,"vault-path-row");pathRow.append(sealBadge,pathLine);
     const moveNote=button("Move",()=>moveForm()), trashNote=button("Move to trash",()=>void trashActive());
     const historyNote=button("History",()=>void showHistory());historyNote.title="Earlier versions of this note";
-    noteActions.append(copyPath,historyNote,moveNote,trashNote);
+    const shareNote=button("Share",()=>void openShare());shareNote.title="Make a read-only link to this note";shareNote.hidden=true;
+    noteActions.append(copyPath,historyNote,shareNote,moveNote,trashNote);
     const head=el("header",null,"vault-note-head"), titles=el("div");titles.append(titleInput,pathRow);head.append(titles,modes,noteActions);
     const props=el("div",null,"vault-props"), tagsLabel=el("label","Tags "), tagsInput=el("input"), pinLabel=el("label"), pinBox=el("input");
     tagsInput.placeholder="work, ideas";tagsInput.autocomplete="off";tagsInput.spellcheck=false;tagsInput.maxLength=600;tagsLabel.append(tagsInput);
@@ -228,8 +229,28 @@
     const graphStage=el("div",null,"vault-graph-stage"), graphInfo=el("p",null,"note");graphInfo.setAttribute("aria-live","polite");
     const graphRow=el("div",null,"button-row");graphRow.append(button("Close",()=>graphDialog.close()));
     graphDialog.append(graphTitle,graphTools,graphStage,graphInfo,graphRow);
+    // Share links
+    const shareDialog=el("dialog",null,"action-dialog vault-share");shareDialog.setAttribute("aria-labelledby","vault-share-title");
+    const shareTitle=el("h4","Share a read-only link");shareTitle.id="vault-share-title";
+    const shareIntro=el("p",null,"note");
+    const shareForm=el("form"), shareTimes=el("fieldset");shareTimes.append(el("legend","Link works for"));
+    for(const [hours,label] of [[1,"1 hour"],[24,"1 day"],[168,"7 days"]]){
+      const option=el("label"), radio=el("input");radio.type="radio";radio.name="vault-share-hours";radio.value=String(hours);radio.checked=hours===24;
+      option.append(radio," "+label);shareTimes.append(option);
+    }
+    const shareCreate=el("button","Create link","primary");shareCreate.type="submit";
+    const shareRow=el("div",null,"button-row");shareRow.append(button("Close",()=>shareDialog.close()),shareCreate);
+    shareForm.append(shareTimes,shareRow);
+    const shareResult=el("div");shareResult.hidden=true;
+    const shareUrl=el("input");shareUrl.readOnly=true;shareUrl.setAttribute("aria-label","Shared link");
+    const shareCopy=button("Copy",()=>{navigator.clipboard?.writeText(shareUrl.value).then(()=>shareStatus.textContent="Link copied.",()=>{shareUrl.select();shareStatus.textContent="Select the link and copy it.";});},"primary");
+    const shareUrlRow=el("div",null,"vault-share-link");shareUrlRow.append(shareUrl,shareCopy);
+    shareResult.append(shareUrlRow,el("p","Copy the link now. Lauren keeps only a fingerprint of it and can't show it again.","note"));
+    const shareStatus=el("p",null,"note");shareStatus.setAttribute("role","status");
+    const shareListHead=el("h5","Links to this note"), shareList=el("ul",null,"vault-share-list");
+    shareDialog.append(shareTitle,shareIntro,shareForm,shareResult,shareStatus,shareListHead,shareList);
     frame.append(side,center,context);
-    host.replaceChildren(frame,switcher,historyDialog,templateDialog,graphDialog);
+    host.replaceChildren(frame,switcher,historyDialog,templateDialog,graphDialog,shareDialog);
 
     let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
     let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
@@ -253,6 +274,7 @@
       if(historyDialog.open)historyDialog.close();
       if(templateDialog.open)templateDialog.close();
       if(graphDialog.open)graphDialog.close();
+      if(shareDialog.open)shareDialog.close();
       draw();
     }
     async function boot(name,path=null){
@@ -390,6 +412,7 @@
       const p=readProps(tab.front);tagsInput.value=p.tags.join(", ");pinBox.checked=p.pinned;
       tagsInput.disabled=pinBox.disabled=!writable;moveNote.hidden=trashNote.hidden=!writable;
       historyNote.hidden=!vaultOn;
+      shareNote.hidden=!vaultOn||!requests.share||!canShare(tab.path);
       visualMode.hidden=!writable||!visualUI;sourceMode.hidden=!writable;
       if(!writable&&mode!=="preview")mode="preview";
       if(body.value!==tab.body)body.value=tab.body;
@@ -1086,6 +1109,55 @@
       (graphStage.querySelector(".vault-graph-node.is-current")??graphStage.querySelector(".vault-graph-node"))?.focus();
     }
     graphLocal.onchange=graphOrphans.onchange=()=>drawGraph();
+
+    // Read-only links. Only plain Markdown outside Private can be shared, and
+    // the page shows the last saved text.
+    function canShare(path){return !isPrivate(path)&&!isSealed(path)&&/\.(md|markdown)$/i.test(path);}
+    const untilText=seconds=>new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"}).format(new Date(seconds*1000));
+    let sharePath="";
+    async function drawShares(){
+      const path=sharePath, token=epoch;
+      try{
+        const listed=await requests.share({name:scope,op:"list",path});
+        if(token!==epoch||path!==sharePath)return;
+        shareListHead.hidden=!listed.shares.length;
+        shareList.replaceChildren(...listed.shares.map(item=>{
+          const li=el("li");li.append(el("span","Works until "+untilText(item.expires_at)));
+          li.append(button("Remove",async()=>{
+            try{await requests.share({name:scope,op:"revoke",id:item.id});shareStatus.textContent="Link removed. It no longer opens the note.";shareResult.hidden=true;}
+            catch(error){shareStatus.textContent=error.message;}
+            void drawShares();
+          },"quiet"));
+          return li;
+        }));
+      }catch(error){if(token===epoch)shareStatus.textContent=error.message;}
+    }
+    async function openShare(){
+      const tab=active();if(!tab||!requests.share||!canShare(tab.path))return;
+      sharePath=tab.path;shareResult.hidden=true;shareUrl.value="";shareStatus.textContent="";
+      shareListHead.hidden=true;shareList.replaceChildren();
+      const access=document.documentElement.dataset.accessProxy==="true";
+      shareIntro.textContent=`Anyone with the link can read ${stem(tab.path)} until it expires. They see the last saved text, without pictures or front matter.`+(access?" They still have to sign in through Cloudflare Access.":"");
+      if(dirty(tab))shareStatus.textContent="This note has unsaved changes. The link shows the saved version.";
+      if(!shareDialog.open)shareDialog.showModal();
+      shareCreate.focus();
+      await drawShares();
+    }
+    shareForm.addEventListener("submit",async event=>{
+      event.preventDefault();
+      const hours=Number(shareTimes.querySelector("input:checked")?.value||24), path=sharePath;
+      shareCreate.disabled=true;shareStatus.textContent="Creating link…";
+      try{
+        const made=await requests.share({name:scope,op:"create",path,hours});
+        if(path!==sharePath)return;
+        shareUrl.value=location.origin+made.url_path;shareResult.hidden=false;
+        shareStatus.textContent="Link ready. It works until "+untilText(made.expires_at)+".";
+        shareUrl.focus();shareUrl.select();
+        void drawShares();
+      }catch(error){shareStatus.textContent=error.message;}
+      finally{shareCreate.disabled=false;}
+    });
+    shareDialog.addEventListener("close",()=>{shareUrl.value="";shareResult.hidden=true;sharePath="";});
 
     // Quick switcher
     function openSwitcher(){

@@ -820,6 +820,29 @@ everyone who can open that profile's workspace. It offers:
 - **History** lists earlier versions of the open note and restores one.
 - Tags and pins kept in YAML front matter (`tags: [a, b]`, `pinned: true`).
   Other front matter keys are kept as they are.
+- Pictures pasted or dropped into a note (PNG, JPEG, GIF or WebP, up to
+  4 MiB each) are saved in the top level `Attachments` folder and embedded as
+  `![[Attachments/name.png]]`. Preview shows them, and `![[name.png|300]]` sets
+  a width. Pictures are not encrypted, so notes in `Private` don't accept them.
+- **Graph** draws notes as dots and `[[links]]` as lines. Click a dot or press
+  Enter on it to open the note. It can show only the open note and its
+  neighbours. Large vaults show the 300 most linked notes.
+- **Share** (owner only) makes a read-only link to a plain Markdown note
+  outside `Private`, working for 1 hour, 1 day or 7 days. The link is shown
+  once; Lauren stores only a SHA-256 hash of its random 256-bit token in
+  `note-shares.json` next to the configuration file (mode 0600). The page shows
+  the last saved text without front matter, pictures or links to other notes,
+  and stops working when the link expires, is removed, or the note is moved,
+  renamed or encrypted. Creating and removing links is in the audit log.
+  Shared pages pass the same gates as the rest of the portal. Behind
+  Cloudflare Access, the person opening the link must still sign in through
+  Access; Lauren does not add a bypass. On the private 127.0.0.1 URL the link
+  only works on that machine.
+- **Chat** can search Notes for one turn when **Search Notes for this turn** is
+  ticked. The matching lines go to the model as untrusted data and the reply
+  lists the notes it used. Private notes are searched only when that option is
+  ticked too. **Save to note** on a reply saves it as a new note in `Chat` or
+  adds it to today's daily note.
 
 Because the notes are ordinary files, other editors such as Obsidian can open
 the same folder. Links resolve the way those editors do: by path or by file

@@ -464,6 +464,7 @@ pub(super) fn classify(path: &str) -> Option<&'static str> {
         "/api/workspace/terminal/open" => "terminal.open",
         "/api/workspace/terminal/close" => "terminal.close",
         "/api/workspace/files" => "workspace.files",
+        "/api/workspace/share" => "workspace.share",
         _ => return None,
     })
 }
@@ -473,9 +474,8 @@ impl Event {
         // Match the actual route's discriminator, not a cross-route fallback.
         // Some manually dispatched handlers ignore extra JSON properties.
         let op = match self.action {
-            "rbac.admin" | "member.enroll" | "member.workspace" | "workspace.files" => {
-                body.get("op")
-            }
+            "rbac.admin" | "member.enroll" | "member.workspace" | "workspace.files"
+            | "workspace.share" => body.get("op"),
             _ => body.get("action"),
         }
         .and_then(Value::as_str);
@@ -590,6 +590,15 @@ impl Event {
                 self.required = self.action != "workspace.files";
                 self.success = self.required;
             }
+            "workspace.share" => {
+                self.action = match op {
+                    Some("create") => "workspace.share.create",
+                    Some("revoke") => "workspace.share.revoke",
+                    _ => "workspace.share",
+                };
+                self.required = self.action != "workspace.share";
+                self.success = self.required;
+            }
             "auth.login"
             | "auth.passkey.login_begin"
             | "auth.passkey.login_finish"
@@ -654,6 +663,18 @@ mod tests {
             files.read_body(&audit, &json!({"op":op,"path":"Secret plan.md","text":"x"}));
             assert_eq!(files.action, action);
             assert_eq!(files.required, action != "workspace.files");
+        }
+        for (op, action) in [
+            ("create", "workspace.share.create"),
+            ("revoke", "workspace.share.revoke"),
+            ("list", "workspace.share"),
+        ] {
+            let mut share = audit
+                .event(classify("/api/workspace/share").unwrap())
+                .unwrap();
+            share.read_body(&audit, &json!({"op":op,"path":"Plan.md","hours":24}));
+            assert_eq!(share.action, action);
+            assert_eq!(share.required, action != "workspace.share");
         }
     }
 

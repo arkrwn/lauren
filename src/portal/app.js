@@ -3140,7 +3140,7 @@ const taskWorkspace=window.laurenTaskWorkspace?.mount($("task-workspace"),{cance
 }});
 const notesRequest=body=>api("workspace/notes",body);
 const filesRequest=body=>api("workspace/files",body);
-const ownerNotes=window.laurenWorkspaceVault?.mount($("owner-notes"),{files:filesRequest,notes:notesRequest});
+const ownerNotes=window.laurenWorkspaceVault?.mount($("owner-notes"),{files:filesRequest,notes:notesRequest,share:body=>api("workspace/share",body)});
 const memberNotes=window.laurenWorkspaceVault?.mount($("member-notes"),{files:filesRequest,notes:notesRequest});
 const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest,{openNote:path=>{ownerNotePending=path;navigate("notes");}});
 const ownerTerminal=window.laurenOwnerTerminal?.mount($("owner-terminal"),(op,body)=>api("workspace/terminal/"+op,body));

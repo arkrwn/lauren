@@ -13,6 +13,7 @@ mod local_pty;
 mod mcp_connect;
 mod member_tasks;
 mod models;
+mod note_share;
 mod owner_passkey;
 mod pairing;
 pub(crate) mod private_sql;
@@ -712,7 +713,32 @@ impl App {
             return self.terminal_stream(req).await;
         }
         if req.method() == hyper::Method::GET {
-            return match req.uri().path() {
+            let path = req.uri().path();
+            // Read-only note links. The token is the whole secret, so only a
+            // well formed one reaches the share list.
+            if let Some(token) = path.strip_prefix("/s/") {
+                return match &self.accounts {
+                    Some(_) if note_share::token_valid(token) => note_share::shared_reply(
+                        StatusCode::OK,
+                        "text/html; charset=utf-8",
+                        include_str!("share.html").to_owned(),
+                    ),
+                    _ => error(StatusCode::NOT_FOUND, "Not found"),
+                };
+            }
+            if let Some(token) = path.strip_prefix("/api/share/") {
+                return match &self.accounts {
+                    Some(accounts) if note_share::token_valid(token) => {
+                        note_share::read(Arc::clone(accounts), self.path.clone(), token.to_owned())
+                            .await
+                    }
+                    _ => error(
+                        StatusCode::NOT_FOUND,
+                        "This link has expired or was removed.",
+                    ),
+                };
+            }
+            return match path {
                 "/" | "/login" | "/register" => {
                     let root = match (proxy, self.accounts.is_some()) {
                         (true, true) => {
@@ -818,6 +844,11 @@ impl App {
                     "text/javascript; charset=utf-8",
                     include_str!("task_workspace.js"),
                 ),
+                "/share.js" if self.accounts.is_some() => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("share.js"),
+                ),
                 "/app.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
@@ -894,6 +925,7 @@ impl App {
                 | "/api/team/workspace"
                 | "/api/workspace/notes"
                 | "/api/workspace/files"
+                | "/api/workspace/share"
                 | "/api/workspace/tasks"
         ) || terminal_route;
         let passkey_route = route.starts_with("/api/account/passkey/");
@@ -1084,6 +1116,9 @@ impl App {
                 Some(accounts) if route == "/api/workspace/files" => {
                     workspace_portal::files(Arc::clone(accounts), self.path.clone(), session, body)
                         .await
+                }
+                Some(accounts) if route == "/api/workspace/share" => {
+                    note_share::handle(Arc::clone(accounts), self.path.clone(), session, body).await
                 }
                 Some(accounts) if route == "/api/workspace/tasks" => {
                     member_tasks::handle(Arc::clone(accounts), self.path.clone(), session, body)
