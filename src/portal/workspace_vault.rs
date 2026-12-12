@@ -380,7 +380,7 @@ pub(super) fn find(
             snippet: snippet(body, at),
         });
     }
-    hits.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    hits.sort_by_key(|a| a.title.to_lowercase());
     Ok(Found {
         hits,
         total,
