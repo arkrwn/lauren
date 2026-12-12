@@ -213,6 +213,9 @@ mod tests {
     fn accepts_only_private_dedicated_storage_and_can_revoke_it() -> Result<()> {
         let root = tempfile::tempdir()?;
         let root = root.path().canonicalize()?;
+        // tempfile creates the directory under the process umask; pin a
+        // trusted mode so a group-writable umask does not fail the parent check.
+        fs::set_permissions(&root, Permissions::from_mode(0o700))?;
         let state = root.join("settings");
         let outside = root.join("server");
         fs::create_dir_all(&state)?;

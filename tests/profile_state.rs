@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -73,6 +75,7 @@ const CHAT: &str = "slack:C1:100.001";
 
 #[test]
 fn isolated_recall_revision_and_local_recovery() {
+    common::stable_umask();
     let d = tempdir().unwrap();
     let f = Fixture::new(d.path(), "lauren.toml");
     let second = Fixture::new(d.path(), "other.toml");
@@ -134,6 +137,7 @@ fn isolated_recall_revision_and_local_recovery() {
 
 #[test]
 fn promotion_requires_independent_tests_and_operator_review() {
+    common::stable_umask();
     let d = tempdir().unwrap();
     let f = Fixture::new(d.path(), "settings.toml");
     let record = |op: &str, question: &str, answer: Value| {
@@ -209,6 +213,7 @@ fn promotion_requires_independent_tests_and_operator_review() {
 
 #[test]
 fn retiring_approval_withdraws_the_answer_from_recall_and_evaluation() {
+    common::stable_umask();
     let dir = tempdir().unwrap();
     let f = Fixture::new(dir.path(), "settings.toml");
     let pair = r#"{"question":"Which clock?","answer":"UTC"}"#;
@@ -239,6 +244,7 @@ fn retiring_approval_withdraws_the_answer_from_recall_and_evaluation() {
 
 #[test]
 fn forgetting_one_memory_preserves_other_records_and_old_backups() {
+    common::stable_umask();
     let dir = tempdir().unwrap();
     let f = Fixture::new(dir.path(), "settings.toml");
     let forgotten = f.ok(&["put", "curated", ACTOR, CHAT, "old-note"], "old plum");

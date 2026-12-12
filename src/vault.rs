@@ -262,6 +262,8 @@ mod tests {
     #[test]
     fn vault_rejects_unsafe_files_without_altering_them() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        // tempfile follows the process umask; keep the fixture root trusted.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
         let path = dir.path().join("secrets.vault");
         let pass = b"synthetic test passphrase";
         Vault::update(&path, pass, |v| v.set("personal", "FIXTURE", "sample"))?;
