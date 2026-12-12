@@ -4638,7 +4638,7 @@ $("team-add-group").onclick=()=>{
   $("team-group-editor").open=true;
   form.elements.namedItem("name").focus();
 };
-const workspaceLabels=Object.freeze({notes:"Notes",files:"Files",tasks:"Tasks"});
+const workspaceLabels=Object.freeze({notes:"Notes",files:"Files",files_write:"Edit files",tasks:"Tasks"});
 function workspaceChecks(parent,current,legend) {
   const section=document.createElement("fieldset"), heading=document.createElement("legend"), fields=new Map();
   heading.textContent=legend;section.append(heading);

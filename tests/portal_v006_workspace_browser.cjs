@@ -130,6 +130,19 @@ async function run() {
   await files.getByText("Fixture document from the allowed workspace.").waitFor();
   assert.equal(await files.getByText(".env",{exact:true}).count(),0);
   assert.equal(await files.getByText("private-link",{exact:true}).count(),0);
+  await files.getByRole("button",{name:"New file",exact:true}).click();
+  await files.getByLabel("Name, in Files").fill("Browser plan");
+  await files.getByRole("button",{name:"Create file",exact:true}).click();
+  const fileEditor=files.getByLabel("Edit Browser plan.md");
+  await fileEditor.fill("# Browser plan\nSaved from the explorer.");
+  await fileEditor.press("Control+s");
+  await files.getByText("Saved.",{exact:true}).waitFor();
+  await files.locator(".workspace-markdown").getByText("Saved from the explorer.").waitFor();
+  const staleWrite=await request(page,"workspace/files",{...base,op:"write",path:"Browser plan.md",text:"stale",revision:"0".repeat(64)});
+  assert.equal(staleWrite.status,409);
+  await files.getByRole("button",{name:"Move to trash",exact:true}).click();
+  await files.getByRole("button",{name:"Undo",exact:true}).click();
+  await files.getByRole("button",{name:"Browser plan.md",exact:true}).waitFor();
   assert.notEqual((await request(page,"workspace/files",{...base,op:"preview",path:"../readme.txt"})).status,200);
   await page.goto(origin+"/#memory");
   await page.getByRole("button",{name:"Knowledge",exact:true}).click();
@@ -188,7 +201,12 @@ async function run() {
   assert.equal((await action("workspace/notes",{...base,op:"get",id:note.id})).status,404);
   assert.equal((await action("workspace/notes",{name:"elsewhere",op:"list"})).status,403);
   assert.equal((await action("workspace/notes",{...base,op:"copy_knowledge",title:knowledgeName,revision:"fixture"})).status,403);
-  assert.equal((await action("workspace/files",{...base,op:"list"})).status,200);
+  const memberListing=await action("workspace/files",{...base,op:"list"});
+  assert.equal(memberListing.status,200);
+  assert.equal(memberListing.value.writable,false);
+  assert.equal((await action("workspace/files",{...base,op:"write",path:"Member.md",text:"x"})).status,403);
+  assert.equal((await action("workspace/files",{...base,op:"trash",path:"readme.txt"})).status,403);
+  assert.equal(await member.locator("#member-files").getByRole("button",{name:"New file",exact:true}).count(),0);
   assert.notEqual((await action("workspace/terminal/status",{})).status,200);
   const memberTask=await action("workspace/tasks",{...base,op:"create",
     title:"Member private task",instructions:"Synthetic work item."});
