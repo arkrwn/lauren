@@ -31,6 +31,7 @@ mod workspace_access;
 mod workspace_files;
 mod workspace_notes;
 mod workspace_portal;
+mod workspace_vault;
 use crate::{bootstrap, settings_store};
 use anyhow::{Context, Result, bail, ensure};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
