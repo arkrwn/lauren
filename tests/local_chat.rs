@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -64,6 +66,7 @@ fn serve_turn(
 
 #[test]
 fn saved_chat_is_terminal_only_and_switches_keys_without_switching_history() {
+    common::stable_umask();
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -145,6 +148,7 @@ api_key_env = "LAUREN_FIXTURE_BETA"
 
 #[test]
 fn quick_help_and_explicit_missing_config_never_fall_back_to_a_secret_prompt() {
+    common::stable_umask();
     let dir = tempfile::tempdir().unwrap();
     let binary = env!("CARGO_BIN_EXE_lauren");
     let help = Command::new(binary)
@@ -189,6 +193,7 @@ fn local_cmd(root: &Path, args: &[&str], turns: &str) -> String {
 
 #[test]
 fn fresh_profile_chat_reads_markdown_and_durable_notes_after_restart_without_crossing_profiles() {
+    common::stable_umask();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = root.join("home");
@@ -382,6 +387,7 @@ api_key_env = "LAUREN_FIXTURE_KEY"
 
 #[test]
 fn shows_configured_model_reset_alias_and_redacted_provider_status() {
+    common::stable_umask();
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

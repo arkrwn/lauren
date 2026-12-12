@@ -18,11 +18,37 @@ loopback portal through Cloudflare Tunnel or a reverse proxy.
    **Unlock terminal**. Members, model tools and task runners cannot open or
    drive the terminal.
 
-The shell starts in the service account's home with a cleared environment.
+The shell starts in the service account's home with a cleared environment
+plus `TERM=xterm-256color`, `COLORTERM=truecolor` and `LANG=C.UTF-8`.
 Commands use normal OS permissions and network access; an installed `ssh`
 client can be used like any other command. Lauren does not manage SSH
-credentials or provide a separate remote-machine connector. The UI shows
-bounded plain text and does not support full-screen terminal programs.
+credentials or provide a separate remote-machine connector.
+
+The browser view is a full terminal emulator (xterm.js, served by Lauren
+itself, with no CDN). Colors, cursor movement, mouse reporting and
+full-screen programs such as `vim`, `htop`, `less` and `tmux` work, and the
+PTY follows the window size. Select text to copy it, and paste with the browser's paste shortcut.
+Links printed by programs are not opened.
+
+## Options
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LAUREN_PRIVATE_TERMINAL_SHELL` | `/bin/sh` | Shell to start. Must be an absolute path listed in `/etc/shells`, or startup fails. |
+| `LAUREN_PRIVATE_TERMINAL_MAX_MINUTES` | `9` | Hard session lifetime, 1 to 240 minutes, counted from unlock. |
+
+A session also ends after 60 seconds without an attached browser tab, so a
+closed tab does not leave a shell behind.
+
+## Transport
+
+Output and keystrokes travel over one WebSocket at
+`/api/workspace/terminal/stream` on the same loopback origin. The upgrade
+needs the owner session cookie and an `Origin` header equal to the portal
+origin, and is refused with forwarding headers or a query string. The
+session id goes in the first message, not the URL, so it does not reach
+logs. One tab can attach to a session at a time. Frames are capped at
+64 KiB, and an invalid control message closes the stream.
 
 Lauren closes the controlling PTY and shell on close, logout, revocation or
 expiry. Deliberately detached processes have normal OS lifetimes. Audit

@@ -56,6 +56,16 @@ with tempfile.TemporaryDirectory(prefix="la-access-") as directory:
     unsafe = args.copy(); unsafe[unsafe.index(str(socket_path))] = str(public/"portal.sock")
     refused=subprocess.run(unsafe,env=env,capture_output=True,text=True,timeout=4)
     assert refused.returncode and "owner-only" in refused.stderr, refused.stderr
+    aud = "0" * 64
+    for extra, message in [
+        (["--access-team", "example.cloudflareaccess.com"], "pass both --access-team and --access-aud"),
+        (["--access-aud", aud], "pass both --access-team and --access-aud"),
+        (["--access-team", "https://example.cloudflareaccess.com", "--access-aud", aud], "Access team domain"),
+        (["--access-team", "example.cloudflareaccess.com", "--access-aud", "ABC"], "AUD"),
+    ]:
+        bad = subprocess.run(args + extra, env=env, capture_output=True, text=True, timeout=4)
+        assert bad.returncode and message in bad.stderr, (extra, bad.stderr)
+    assert not socket_path.exists()
     def cycle():
         p=subprocess.Popen(args,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:

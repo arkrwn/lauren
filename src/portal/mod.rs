@@ -1,4 +1,5 @@
 mod access;
+mod access_jwt;
 mod account_auth;
 mod audit;
 mod automatic_memory;
@@ -89,6 +90,7 @@ struct App {
     audit: Option<Arc<audit::Audit>>,
     vault_checks: Arc<Semaphore>,
     mcp_oauth: std::sync::Mutex<crate::mcp_oauth::Flows>,
+    access_jwt: Option<access_jwt::Verifier>,
 }
 struct LocalAuthorization {
     key: hmac::Key,
@@ -110,6 +112,7 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     let mut port = None;
     let mut file = None;
     let (mut access_socket, mut access_origin) = (None, None);
+    let (mut access_team, mut access_aud) = (None, None);
     let (mut cert, mut key_file, mut init_cert) = (None, None, false);
     let mut owner_passkeys = false;
     let mut team_accounts = false;
@@ -159,6 +162,22 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
                         .context("--access-origin needs an HTTPS URL")?,
                 );
             }
+            Some("--access-team") if access_team.is_none() => {
+                access_team = Some(access_jwt::team(
+                    &args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .context("--access-team needs the Access team domain")?,
+                )?);
+            }
+            Some("--access-aud") if access_aud.is_none() => {
+                access_aud = Some(access_jwt::audience(
+                    &args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .context("--access-aud needs the Access application AUD tag")?,
+                )?);
+            }
             Some("--port") if port.is_none() => {
                 port = Some(
                     args.next()
@@ -178,6 +197,14 @@ pub async fn serve(mut args: impl Iterator<Item = OsString>, setup: bool) -> Res
     ensure!(
         access_socket.is_some() == access_origin.is_some(),
         "pass both --access-socket and --access-origin"
+    );
+    ensure!(
+        access_team.is_some() == access_aud.is_some(),
+        "pass both --access-team and --access-aud"
+    );
+    ensure!(
+        access_team.is_none() || (access_socket.is_some() && !native_auth_proxy),
+        "--access-team and --access-aud apply only to the Cloudflare Access socket"
     );
     ensure!(
         access_socket.is_none()
@@ -308,6 +335,10 @@ SHA-256: {}",
         );
         return Ok(());
     }
+    let access_jwt = match (access_team, access_aud) {
+        (Some(team), Some(aud)) => Some(access_jwt::Verifier::connect(&team, &aud).await?),
+        _ => None,
+    };
     let (listener, authority, origin, auth, token) =
         if let (Some(socket), Some((authority, origin))) = (access_socket, access_origin) {
             (
@@ -368,6 +399,7 @@ SHA-256: {}",
         audit: audit::Audit::from_env()?,
         vault_checks: Arc::new(Semaphore::new(2)),
         mcp_oauth: Default::default(),
+        access_jwt,
     });
     if app.accounts.is_some() {
         if let Some(code) = local_claim.take() {
@@ -460,7 +492,9 @@ fn spawn_connection<S>(
             .max_buf_size(32768);
         let _ = tokio::time::timeout(
             Duration::from_secs(80),
-            server.serve_connection(TokioIo::new(stream), service),
+            server
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades(),
         )
         .await;
     });
@@ -538,6 +572,35 @@ fn error(code: StatusCode, message: &str) -> Reply {
     data(code, json!({"error":message}))
 }
 impl App {
+    // The owner terminal's WebSocket. It is only offered on the native
+    // loopback portal with the audit spool active, to the exact origin, and
+    // never through a forwarding proxy.
+    async fn terminal_stream(&self, req: Request<Incoming>) -> Reply {
+        let header = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
+        let forwarded = [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "cf-connecting-ip",
+        ]
+        .iter()
+        .any(|name| req.headers().contains_key(*name));
+        let Some(accounts) = &self.accounts else {
+            return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
+        };
+        if !matches!(self.auth, Authorization::Local(_)) || self.audit.is_none() || forwarded {
+            return error(StatusCode::NOT_FOUND, "Private terminal unavailable.");
+        }
+        if header("origin") != Some(&*self.origin) {
+            return error(StatusCode::FORBIDDEN, "Use the signed-in Lauren page.");
+        }
+        let session = account_cookie(req.headers()).map(zeroize::Zeroizing::new);
+        self.terminal
+            .stream(Arc::clone(accounts), session, req)
+            .await
+    }
+
     async fn handle(&self, req: Request<Incoming>) -> Reply {
         let Some(sink) = &self.audit else {
             return self.handle_request(req, None).await;
@@ -613,6 +676,19 @@ impl App {
         if proxy && !access::has_assertion(header("cf-access-jwt-assertion")) {
             return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
         }
+        if proxy && let Some(verifier) = &self.access_jwt {
+            let assertion = header("cf-access-jwt-assertion")
+                .unwrap_or_default()
+                .to_owned();
+            if !verifier.verify(&assertion).await {
+                return error(StatusCode::FORBIDDEN, "Sign in through Cloudflare Access.");
+            }
+        }
+        if req.method() == hyper::Method::GET
+            && req.uri().path() == "/api/workspace/terminal/stream"
+        {
+            return self.terminal_stream(req).await;
+        }
         if req.method() == hyper::Method::GET {
             return match req.uri().path() {
                 "/" | "/login" | "/register" => {
@@ -679,6 +755,26 @@ impl App {
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
                     include_str!("workspace-notes.js"),
+                ),
+                "/vendor/xterm.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("vendor/xterm/xterm.js"),
+                ),
+                "/vendor/xterm-fit.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("vendor/xterm/addon-fit.js"),
+                ),
+                "/vendor/xterm.css" => respond(
+                    StatusCode::OK,
+                    "text/css; charset=utf-8",
+                    include_str!("vendor/xterm/xterm.css"),
+                ),
+                "/terminal-style-shim.js" => respond(
+                    StatusCode::OK,
+                    "text/javascript; charset=utf-8",
+                    include_str!("terminal-style-shim.js"),
                 ),
                 "/workspace-vault.js" => respond(
                     StatusCode::OK,
