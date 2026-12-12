@@ -14,6 +14,14 @@ pub(crate) fn run(path: &Path) -> Result<()> {
         println!("Vault: unlocked");
     }
     let mut healthy = true;
+    match notes_keys(directory, &config) {
+        Ok(None) => (),
+        Ok(Some(line)) => println!("{line}"),
+        Err(error) => {
+            println!("Notes keys: {error}");
+            healthy = false;
+        }
+    }
     for (name, profile) in &config.profiles {
         println!("Profile {name}");
         let mut check = |label: &str, result: Result<()>| {
@@ -84,6 +92,73 @@ pub(crate) fn run(path: &Path) -> Result<()> {
     }
     ensure!(healthy, "local diagnostics found issues");
     Ok(())
+}
+
+/// Checks the portal's Notes keys: private modes, the expected size, and that
+/// a workspace holding encrypted notes still has the key that opens them.
+fn notes_keys(directory: &Path, config: &Config) -> Result<Option<String>> {
+    let keys = directory.join("private-notes");
+    let mut found = Vec::new();
+    match fs::symlink_metadata(&keys) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+                "the private-notes folder must be a private directory (mode 0700)"
+            );
+            for name in ["vault.key", "notes.key"] {
+                match fs::symlink_metadata(keys.join(name)) {
+                    Ok(meta) => {
+                        ensure!(
+                            meta.is_file()
+                                && meta.permissions().mode() & 0o077 == 0
+                                && meta.len() == 32,
+                            "{name} must be a private 32 byte file (mode 0600)"
+                        );
+                        found.push(name);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    if !found.contains(&"vault.key")
+        && let Some(root) = std::env::var_os("LAUREN_FILES_ROOT")
+    {
+        let root = Path::new(&root);
+        for name in config.profiles.keys() {
+            ensure!(
+                !has_sealed(&root.join(name).join("Private"), 0),
+                "profile {name} has encrypted Private notes but private-notes/vault.key is missing; restore it from a backup"
+            );
+        }
+    }
+    Ok((!found.is_empty()).then(|| {
+        format!(
+            "Notes keys: OK ({}); back them up with the workspace",
+            found.join(", ")
+        )
+    }))
+}
+
+fn has_sealed(dir: &Path, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().take(4096).any(|entry| {
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        (kind.is_file() && name.ends_with(".md.enc") && name.len() > 7)
+            || (kind.is_dir() && !name.starts_with('.') && has_sealed(&entry.path(), depth + 1))
+    })
 }
 
 fn report_receipts<K: crate::telegram_receipts::ReceiptKey>(path: &Path) -> Result<()> {

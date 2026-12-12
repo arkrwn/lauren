@@ -361,6 +361,15 @@ pub(crate) fn backup(settings: &Path, destination: &Path) -> Result<PathBuf> {
             collection.optional(&root_fd, &profile.join(folder), Include::Markdown)?;
         }
     }
+    // The portal's Notes keys. Without vault.key the encrypted notes in each
+    // workspace's Private folder cannot be opened after a restore.
+    for key in ["vault.key", "notes.key"] {
+        collection.optional(
+            &root_fd,
+            &Path::new("private-notes").join(key),
+            Include::SingleFile,
+        )?;
+    }
     for entry in Dir::read_from(&root_fd)? {
         let entry = entry?;
         if entry.file_name().to_str().is_ok_and(|name| {

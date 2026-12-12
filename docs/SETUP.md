@@ -821,8 +821,13 @@ place, and a folder that holds notes cannot be moved across it in one step.
 The key is created on the first encrypted save and kept in `vault.key` inside
 the `private-notes` folder next to the configuration file (folder mode 0700,
 file mode 0600). Each profile gets its own key derived from it, so no password
-is asked for. Back up `vault.key` together with the workspace: without it the
-`.md.enc` files cannot be read, and the portal shows them as locked. Anyone who
+is asked for. `lauren backup` includes `vault.key` and the older `notes.key`,
+and `lauren restore` puts them back with the same private modes. The workspace
+folder itself is not part of that snapshot, so back it up as well: without
+`vault.key` the `.md.enc` files cannot be read, and the portal shows them as
+locked. `lauren doctor` checks the key modes and size, and when
+`LAUREN_FILES_ROOT` is set it fails if a profile has encrypted notes but
+`vault.key` is missing. Anyone who
 can open the profile's workspace in the portal can read these notes. The
 encryption protects them on disk, in other editors and in copies of the
 workspace folder.

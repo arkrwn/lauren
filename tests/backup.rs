@@ -31,6 +31,11 @@ fn snapshots_restore_private_state_and_reject_changed_payloads() {
     mode(source.join(".lauren-slack-personal.json"), 0o600);
     mode(&state_dir, 0o700);
     mode(state_dir.join("device.sqlite"), 0o600);
+    let keys = source.join("private-notes");
+    fs::create_dir(&keys).unwrap();
+    fs::write(keys.join("vault.key"), [7u8; 32]).unwrap();
+    mode(&keys, 0o700);
+    mode(keys.join("vault.key"), 0o600);
     let bin = env!("CARGO_BIN_EXE_lauren");
     let backup = Command::new(bin)
         .arg("backup")
@@ -69,6 +74,18 @@ fn snapshots_restore_private_state_and_reject_changed_payloads() {
         b"{}"
     );
     assert!(!destination.join(".env").exists());
+    // The Notes key comes back private, so Private notes still open.
+    let key = destination.join("private-notes/vault.key");
+    assert_eq!(fs::read(&key).unwrap(), [7u8; 32]);
+    assert_eq!(fs::metadata(&key).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(
+        fs::metadata(destination.join("private-notes"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
     let restored_device = destination.join(".lauren-whatsapp-personal-fixture");
     assert_eq!(
         fs::read(restored_device.join("device.sqlite")).unwrap(),
