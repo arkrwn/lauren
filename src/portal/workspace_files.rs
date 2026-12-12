@@ -618,7 +618,10 @@ impl WorkspaceFiles {
         );
         let new_sealed = new_private;
         let final_leaf = if new_sealed {
-            format!("{bare}.enc")
+            // Encrypted notes are always `.md.enc`, so `.markdown` becomes `.md`.
+            let lower = bare.to_ascii_lowercase();
+            let cut = if lower.ends_with(".markdown") { 9 } else { 3 };
+            format!("{}{}", &bare[..bare.len() - cut], sealing::SUFFIX)
         } else {
             bare.to_owned()
         };
@@ -1290,6 +1293,12 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(workspace.join("Out.md"))?, "plain idea");
         assert!(!workspace.join("Private/Better.md.enc").exists());
+        files.write("Long.markdown", "long form", None)?;
+        assert_eq!(
+            files.rename("Long.markdown", "Private/Long.markdown")?,
+            "Private/Long.md.enc"
+        );
+        assert_eq!(files.preview("Private/Long.md.enc")?.text, "long form");
         // A plaintext note dropped into Private is encrypted in place.
         public_file(&workspace.join("Private/Dropped.md"), "dropped")?;
         assert_eq!(

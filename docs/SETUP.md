@@ -777,7 +777,8 @@ rules for these changes:
   `workspace.file.mkdir`, `workspace.file.rename`, `workspace.file.trash` or
   `workspace.file.restore`, without the path or contents.
 
-Workspace files are plain files on disk and are not encrypted by Lauren. Use
+Workspace files are plain files on disk and are not encrypted by Lauren,
+except notes in the `Private` folder described below. Use
 full disk or volume encryption on the host if the workspace holds anything
 sensitive.
 
@@ -801,11 +802,30 @@ the same folder. Links resolve the way those editors do: by path or by file
 name, preferring the note in the same folder, then the shortest path. The index
 reads at most 2000 notes, 16 folders deep and 32 MiB in total.
 
+Notes in the top level `Private` folder of the workspace are encrypted on
+disk. Each one is saved as `Name.md.enc` with ChaCha20-Poly1305, so another
+editor or anyone reading the disk sees only ciphertext. The portal still edits,
+searches, tags and links them like any other note, and shows a lock next to
+them in Notes and File Explorer. Create one with **Private note**, move a note
+into `Private` to encrypt it, or move it out to turn it back into a plain `.md`
+file. **Encrypt now** on a plain note does the same move. Existing Markdown
+files are never changed on their own. The `Private` folder keeps its name and
+place, and a folder that holds notes cannot be moved across it in one step.
+
+The key is created on the first encrypted save and kept in `vault.key` inside
+the `private-notes` folder next to the configuration file (folder mode 0700,
+file mode 0600). Each profile gets its own key derived from it, so no password
+is asked for. Back up `vault.key` together with the workspace: without it the
+`.md.enc` files cannot be read, and the portal shows them as locked. Anyone who
+can open the profile's workspace in the portal can read these notes. The
+encryption protects them on disk, in other editors and in copies of the
+workspace folder.
+
 Notes saved by earlier versions stay encrypted and private to the person who
 wrote them. Find them under **Private notes (encrypted)** in the Notes sidebar.
-**Move to vault** writes the note as a Markdown file first and removes the
-encrypted copy only after that succeeds. Once moved, the note is plaintext and
-visible to everyone with access to the workspace.
+**Move to Private folder** writes the note into the encrypted `Private` folder
+first and removes the old copy only after that succeeds. Once moved, the note
+is readable by everyone with access to the workspace.
 
 **Terminal** has its own dock entry for the owner. The host must explicitly set
 `LAUREN_PRIVATE_TERMINAL_ENABLED=1` for a private loopback Linux installation.

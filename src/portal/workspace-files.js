@@ -6,6 +6,16 @@
   const parent=path=>path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
   const base=path=>path.split("/").at(-1)||"Files";
   const markdown=path=>/\.(md|markdown)$/i.test(path);
+  const sealed=path=>/\.md\.enc$/i.test(path);
+  const isPrivate=path=>path==="Private"||path.startsWith("Private/");
+  function lockIcon(){
+    const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg");
+    svg.setAttribute("viewBox","0 0 16 16");svg.setAttribute("aria-hidden","true");svg.setAttribute("focusable","false");svg.setAttribute("class","vault-lock");
+    const body=document.createElementNS(ns,"rect");
+    for(const [k,v] of Object.entries({x:"3",y:"7",width:"10",height:"7.5",rx:"2"}))body.setAttribute(k,v);
+    const shackle=document.createElementNS(ns,"path");shackle.setAttribute("d","M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2");
+    svg.append(body,shackle);return svg;
+  }
   function size(bytes){
     if(!Number.isFinite(bytes))return "";
     if(bytes<1024)return bytes+" B";
@@ -29,7 +39,7 @@
     return pre;
   }
 
-  function mount(host,request){
+  function mount(host,request,options={}){
     if(!host)return null;
     const tools=el("div",null,"workspace-files-tools"), bar=el("nav",null,"workspace-breadcrumbs");
     const actions=el("div",null,"workspace-files-actions");
@@ -110,6 +120,11 @@
         control.append(label,caption);
         const ul=el("ul");ul.hidden=true;li.append(control,ul);
         nodes.set(path,{ul,open:false,loaded:false,control});
+      }else if(entry.sealed){
+        const control=button("",()=>{if(leave())showSealed(path);},"workspace-tree-file workspace-tree-sealed");
+        control.setAttribute("aria-label",entry.name+", encrypted note");control.dataset.path=path;
+        const name=el("span",null,"workspace-sealed-name");name.append(lockIcon(),label);
+        control.append(name,caption);li.append(control);
       }else if(entry.previewable){
         const control=button("",()=>void openFile(path),"workspace-tree-file");
         control.setAttribute("aria-label",entry.name);control.dataset.path=path;control.append(label,caption);li.append(control);
@@ -185,7 +200,19 @@
       if(writable)controls.push(button("New file here",()=>createForm("file")),button("Rename or move",()=>renameForm(path,"folder")),button("Move to trash",()=>void trash(path)));
       detail.replaceChildren(header(base(path),path,...controls),el("p",writable?"New files and folders go in this folder.":"Folder selected.","note"));
     }
+    // Encrypted notes open in Notes; the explorer never shows their text.
+    function showSealed(path){
+      view={kind:"sealed",path};mark(path);folder=parent(path);crumbs();say("");
+      const controls=[button("Copy path",()=>copyPath(path))];
+      if(typeof options.openNote==="function")controls.unshift(button("Open in Notes",()=>options.openNote(path),"primary"));
+      if(writable)controls.push(button("Rename or move",()=>renameForm(path,"file")),button("Move to trash",()=>void trash(path)));
+      const card=el("div",null,"workspace-sealed");
+      const badge=el("span",null,"vault-seal");badge.append(lockIcon(),el("span","Encrypted on disk"));
+      card.append(badge,el("p","This note is stored encrypted. Agents, terminals and other apps on the host only see ciphertext. Open it in Notes to read or edit it."));
+      detail.replaceChildren(header(base(path).replace(/\.md\.enc$/i,""),path,...controls),card);
+    }
     async function openFile(path,edit=false){
+      if(sealed(path)){if(leave())showSealed(path);return;}
       if(!leave())return;
       const token=epoch, mine=++viewSeq;say("Loading file…");retry.hidden=true;
       try{
@@ -254,12 +281,14 @@
       inlineForm(file?"New file":"New folder",file?`Name, in ${where}`:`Folder name, in ${where}`,
         file?"Untitled.md":"New folder",file?"Create file":"Create folder",async name=>{
           if(!name)return;
-          const path=join(folder,file&&!name.includes(".")?name+".md":name), token=epoch;
+          let leaf=file&&!name.includes(".")?name+".md":name;
+          if(file&&isPrivate(folder)&&markdown(leaf))leaf+=".enc";
+          const path=join(folder,leaf), token=epoch;
           try{
             if(file)await call({op:"write",path,text:""});else await call({op:"mkdir",path});
             if(token!==epoch)return;
             await refresh();
-            if(file){await openFile(path,true);say("File created.");}
+            if(file){await openFile(path,true);say(sealed(path)?"Encrypted note created.":"File created.");}
             else{selectFolder(path);showFolder(path);say("Folder created.");}
           }catch(error){failed(error,token);}
         });
@@ -269,12 +298,13 @@
         if(!to||to===path){blank();return;}
         const token=epoch;
         try{
-          await call({op:"rename",path,to});
+          const reply=await call({op:"rename",path,to});
           if(token!==epoch)return;
-          if(folder===path||folder.startsWith(path+"/")){folder=parent(to);crumbs();}
+          const moved=reply.path??to;
+          if(folder===path||folder.startsWith(path+"/")){folder=parent(moved);crumbs();}
           await refresh();
-          if(kind==="file")await openFile(to);else{selectFolder(to);showFolder(to);}
-          say("Moved to "+to+".");
+          if(kind==="file")await openFile(moved);else{selectFolder(moved);showFolder(moved);}
+          say(sealed(moved)&&!sealed(path)?"Encrypted and moved to "+moved+".":sealed(path)&&!sealed(moved)?"Decrypted and moved to "+moved+".":"Moved to "+moved+".");
         }catch(error){failed(error,token);}
       });
     }
