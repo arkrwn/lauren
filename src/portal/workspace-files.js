@@ -77,6 +77,10 @@
     const tools=el("div",null,"workspace-files-tools"), bar=el("nav",null,"workspace-breadcrumbs");
     const actions=el("div",null,"workspace-files-actions");
     const filter=el("input");filter.type="search";filter.placeholder="Filter names";filter.setAttribute("aria-label","Filter file names");
+    const finder=el("input");finder.type="search";finder.placeholder="Search in files";finder.maxLength=200;finder.enterKeyHint="search";
+    finder.setAttribute("aria-label","Search inside the files of the open folder, press Enter");
+    finder.onkeydown=event=>{if(event.key==="Enter"){event.preventDefault();void runFind();}};
+    const zipNow=button("Download folder",()=>void downloadZip(folder));zipNow.title="Download the open folder as a zip file, up to 4 MB";
     const newFile=button("New file",()=>createForm("file")), newFolder=button("New folder",()=>createForm("folder"));
     const picker=el("input");picker.type="file";picker.multiple=true;picker.hidden=true;picker.tabIndex=-1;
     const upload=button("Upload",()=>{if(leave())picker.click();});upload.title="Upload files into the open folder, up to 4 MB each";
@@ -88,7 +92,7 @@
     const detail=el("section",null,"workspace-pane workspace-viewer");
     const dropHint=el("div",null,"workspace-drop-hint");dropHint.setAttribute("aria-hidden","true");dropHint.hidden=true;
     bar.setAttribute("aria-label","File breadcrumbs");tree.setAttribute("aria-label","Folder contents");
-    actions.append(filter,upload,newFile,newFolder,trashView,retry,picker);tools.append(bar,actions);
+    actions.append(filter,finder,zipNow,upload,newFile,newFolder,trashView,retry,picker);tools.append(bar,actions);
     directory.append(el("h3","Folder contents"),empty,tree);layout.append(directory,detail,dropHint);
     host.replaceChildren(tools,status,layout);
 
@@ -242,7 +246,7 @@
     }
     function showFolder(path){
       view={kind:"folder",path};mark(path);
-      const controls=[button("Copy path",()=>copyPath(path))];
+      const controls=[button("Download as zip",()=>void downloadZip(path)),button("Copy path",()=>copyPath(path))];
       if(writable)controls.push(button("New file here",()=>createForm("file")),button("Rename or move",()=>renameForm(path,"folder")),button("Move to trash",()=>void trash(path)));
       paint(header(base(path),path,...controls),el("p",writable?"New files and folders go in this folder.":"Folder selected.","note"));
     }
@@ -371,7 +375,7 @@
       event.preventDefault();const where=dropFolder(event);endDrag();
       if(leave())void uploadFiles([...event.dataTransfer.files],where);
     });
-    async function openFile(path,edit=false){
+    async function openFile(path,edit=false,line=0){
       if(sealed(path)){if(leave())showSealed(path);return;}
       if(!leave())return;
       const token=epoch, mine=++viewSeq;say("Loading file…");retry.hidden=true;
@@ -379,14 +383,18 @@
         const reply=await call({op:"preview",path});
         if(token!==epoch||mine!==viewSeq)return;
         folder=parent(reply.path);crumbs();say("");
-        view={kind:"file",path:reply.path,text:reply.text,revision:reply.revision,editing:false,source:false};
+        view={kind:"file",path:reply.path,text:reply.text,revision:reply.revision,editing:false,source:line>0};
         mark(reply.path);
         if(edit&&writable)startEdit();else renderFile();
+        if(line>0&&!view.editing){
+          const target=detail.querySelectorAll(".workspace-code-line")[line-1];
+          if(target){target.classList.add("is-hit");target.scrollIntoView({block:"center"});}
+        }
       }catch(error){failed(error,token,()=>void openFile(path,edit));}
     }
     function renderFile(){
       const {path,text}=view, rich=markdown(path)&&typeof window.renderChatMarkdown==="function";
-      const controls=[button("Copy path",()=>copyPath(path)),button("Download",()=>saveBlob(base(path),new Blob([text],{type:"text/plain"})))];
+      const controls=[button("Copy path",()=>copyPath(path)),button("Download",()=>saveBlob(base(path),new Blob([text],{type:"text/plain"}))),button("History",()=>void showHistory(path))];
       if(rich)controls.push(button(view.source?"Show rendered":"Show source",()=>{view.source=!view.source;renderFile();}));
       if(writable)controls.push(button("Edit",startEdit),button("Rename or move",()=>renameForm(path,"file")),button("Move to trash",()=>void trash(path)));
       const body=el("div",null,"workspace-viewer-body");
@@ -425,6 +433,111 @@
             button("Reload file",()=>{view.editing=false;void openFile(path,true);}));
         }else failed(error,token);
       }
+    }
+    // A folder, or the whole workspace, as one zip download.
+    async function downloadZip(path){
+      const token=epoch;say(`Packing ${path?base(path):"the workspace"}…`);
+      try{
+        const reply=await call({op:"zip",path});
+        if(token!==epoch)return;
+        saveBlob(reply.name,new Blob([bytesOf(reply.data)],{type:"application/zip"}));
+        const parts=[`Downloaded ${reply.name} with ${reply.files===1?"1 file":reply.files+" files"}.`];
+        if(reply.sealed)parts.push(reply.sealed===1?"1 encrypted note was left out; it opens in Notes.":`${reply.sealed} encrypted notes were left out; they open in Notes.`);
+        if(reply.skipped)parts.push(reply.skipped===1?"1 file was left out because one download holds up to 4 MB.":`${reply.skipped} files were left out because one download holds up to 4 MB.`);
+        say(parts.join(" "));
+      }catch(error){failed(error,token);}
+    }
+    function highlight(text,query){
+      const out=document.createDocumentFragment(), lower=text.toLowerCase(), want=query.toLowerCase();
+      if(lower.length!==text.length){out.append(text);return out;}
+      let at=0;
+      for(let hit=lower.indexOf(want);hit>=0;hit=lower.indexOf(want,at)){
+        out.append(text.slice(at,hit),el("mark",text.slice(hit,hit+want.length)));at=hit+want.length;
+      }
+      out.append(text.slice(at));return out;
+    }
+    // Lines that contain the words, in text files and readable Private notes.
+    async function runFind(){
+      const query=finder.value.trim();
+      if(!query)return;
+      if([...query].length<2){say("Type at least 2 characters to search inside files.");return;}
+      if(!leave())return;
+      const token=epoch, mine=++viewSeq, where=folder;say("Searching…");
+      try{
+        const reply=await call({op:"find",path:where,query});
+        if(token!==epoch||mine!==viewSeq)return;
+        say("");view={kind:"find",path:null};mark("");
+        const groups=new Map();
+        for(const hit of reply.hits){if(!groups.has(hit.path))groups.set(hit.path,[]);groups.get(hit.path).push(hit);}
+        const list=el("ul",null,"workspace-find-list");
+        for(const [path,hits] of groups){
+          const li=el("li"), openIt=line=>{
+            if(sealed(path)){if(typeof options.openNote==="function")options.openNote(path);else showSealed(path);}
+            else void openFile(path,false,line);
+          };
+          const name=button("",()=>openIt(0),"workspace-find-file");
+          if(sealed(path))name.append(lockIcon());
+          name.append(el("span",path.replace(/\.enc$/i,"")));
+          const lines=el("ol",null,"workspace-find-lines");
+          for(const hit of hits){
+            const item=el("li"), go=button("",()=>openIt(hit.line));
+            go.append(el("span",String(hit.line),"workspace-find-number"),el("span",null,"workspace-find-text"));
+            go.lastChild.append(highlight(hit.text,query));
+            go.setAttribute("aria-label",`Line ${hit.line}: ${hit.text}`);
+            item.append(go);lines.append(item);
+          }
+          li.append(name,lines);list.append(li);
+        }
+        const count=reply.hits.length, notes=[];
+        notes.push(count?`${count===1?"1 match":count+" matches"} in ${groups.size===1?"1 file":groups.size+" files"}, out of ${reply.files} searched.`:`No matches in ${reply.files===1?"1 file":reply.files+" files"}.`);
+        if(reply.truncated)notes.push("The search stopped early; open a smaller folder to search all of it.");
+        if(reply.locked)notes.push(reply.locked===1?"1 encrypted note could not be opened with this server's key.":`${reply.locked} encrypted notes could not be opened with this server's key.`);
+        paint(header(`Search: ${query}`,where||"All files",button("Close",blank)),el("p",notes.join(" "),"note"),...(count?[list]:[]));
+      }catch(error){failed(error,token,()=>void runFind());}
+    }
+    // Earlier versions of a text file, kept when it is saved.
+    async function showHistory(path){
+      if(!leave())return;
+      const token=epoch, mine=++viewSeq;say("Loading versions…");
+      try{
+        const reply=await call({op:"history",path});
+        if(token!==epoch||mine!==viewSeq)return;
+        say("");view={kind:"history",path};
+        const when=new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"});
+        const list=el("ul",null,"workspace-history-list"), shown=el("div",null,"workspace-history-view");
+        const back=button("Back to file",()=>void openFile(path));
+        for(const version of reply.versions){
+          const li=el("li"), pick=button("",async()=>{
+            for(const b of list.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b===pick));
+            shown.replaceChildren(el("p","Loading…","note"));
+            try{
+              const old=await call({op:"version",path,id:version.id});
+              if(token!==epoch||view?.kind!=="history"||pick.getAttribute("aria-pressed")!=="true")return;
+              const row=el("div",null,"workspace-viewer-actions");
+              if(writable)row.append(button("Restore this version",()=>void restoreVersion(path,old),"primary"));
+              row.append(button("Download",()=>saveBlob(base(path),new Blob([old.text],{type:"text/plain"}))));
+              shown.replaceChildren(row,codeView(old.text));
+            }catch(error){shown.replaceChildren(el("p",error.message,"note"));}
+          },"workspace-history-item");
+          pick.setAttribute("aria-pressed","false");
+          pick.append(el("span",when.format(new Date(version.saved_at))),el("small",size(version.size)));
+          li.append(pick);list.append(li);
+        }
+        paint(header("History of "+base(path),path,back),
+          el("p",reply.versions.length?"Pick a version to see it. Restoring keeps the current text as a version too.":"No earlier versions yet. Lauren keeps the text a save replaces, at most once every five minutes.","note"),
+          ...(reply.versions.length?[list,shown]:[]));
+        list.querySelector("button")?.click();
+      }catch(error){failed(error,token,()=>void showHistory(path));}
+    }
+    async function restoreVersion(path,old){
+      const token=epoch;say("Restoring…");
+      try{
+        const current=await call({op:"preview",path});
+        await call({op:"write",path,text:old.text,revision:current.revision,keep:true});
+        if(token!==epoch)return;
+        await openFile(path);
+        say("Restored the earlier version. The text it replaced is kept in history.");
+      }catch(error){failed(error,token);}
     }
     function inlineForm(title,label,value,submitLabel,onsubmit){
       if(!leave())return;

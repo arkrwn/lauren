@@ -771,6 +771,19 @@ rules for these changes:
   Markdown note uploaded into `Private` is encrypted and saved as `.md.enc`.
 - A save carries the revision that was opened. If the file changed in the
   meantime, the save is refused and nothing is overwritten.
+- Each save keeps the text it replaces in a hidden `.history` folder, at most
+  once every five minutes and up to 50 versions or 8 MiB per file. **History**
+  on a text file, or on a note in Notes, shows them and can restore one; the
+  text a restore replaces is kept as a version too. Versions follow a file
+  when it is renamed or moved. Versions of `Private` notes are encrypted, and
+  moving a note into `Private` encrypts its plain versions. Readers can see
+  versions, and only people who can edit can restore them.
+- **Download folder**, or **Download as zip** on a folder, saves its files as
+  one zip archive of up to 4 MiB. Encrypted notes are left out, as they are
+  from single downloads.
+- **Search in files** finds lines in the text files under the open folder,
+  ignoring case, including `Private` notes that this server's key opens. It
+  reads up to 2000 files and shows up to 200 matching lines.
 - Writes go to a temporary file that replaces the target in one step. New
   files are created with mode `0600` and folders with `0700`.
 - Delete moves the item to a hidden `.trash` folder in the same workspace,
@@ -800,6 +813,11 @@ everyone who can open that profile's workspace. It offers:
 - `[[Note name]]` links with suggestions as you type, links that open the note
   or create it, backlinks, outgoing links and an outline of headings.
 - Quick switcher on Ctrl+O to open or create a note by name.
+- **Today** opens `Daily/<date>.md`, creating it from `Templates/Daily.md`
+  when that note exists. **From template** makes a new note from any note in
+  the top level `Templates` folder. In a template, `{{date}}`, `{{time}}`,
+  `{{weekday}}` and `{{title}}` are filled in.
+- **History** lists earlier versions of the open note and restores one.
 - Tags and pins kept in YAML front matter (`tags: [a, b]`, `pinned: true`).
   Other front matter keys are kept as they are.
 

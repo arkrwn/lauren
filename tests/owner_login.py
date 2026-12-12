@@ -206,6 +206,38 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             # Without a session the request stays small.
             assert request(origin, "/api/workspace/files",
                            {**base, "op": "upload", "path": "y.bin", "data": "A" * 20000})[0] == 413
+            # Saved versions followed the note into Private and back, encrypted.
+            status, _, history = files("history", path="Fixture notes/Roadmap.md")
+            assert status == 200 and len(history["versions"]) == 1, (status, history)
+            version_id = history["versions"][0]["id"]
+            assert version_id.endswith(".enc"), version_id
+            status, _, old = files("version", path="Fixture notes/Roadmap.md", id=version_id)
+            assert status == 200 and old["text"] == plan, (status, old)
+            kept = [p.read_bytes() for p in (workspace / ".history").rglob("*") if p.is_file()]
+            assert kept and not any(b"See [[Readme]]" in b for b in kept)
+            assert files("version", path="Fixture notes/Roadmap.md", id="../../x")[0] == 400
+            current = files("preview", path="Fixture notes/Roadmap.md")[2]
+            status, _, back = files("write", path="Fixture notes/Roadmap.md", text=old["text"],
+                                    revision=current["revision"], keep=True)
+            assert status == 200, (status, back)
+            assert len(files("history", path="Fixture notes/Roadmap.md")[2]["versions"]) == 2
+            names = [e["name"] for e in files("list", path="")[2]["entries"]]
+            assert ".history" not in names and ".trash" not in names, names
+            # A folder downloads as one zip, without encrypted notes.
+            import io, zipfile
+            status, _, packed = files("zip", path="Fixture notes")
+            assert status == 200 and packed["name"] == "Fixture notes.zip", status
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(packed["data"]))) as archive:
+                assert archive.testzip() is None
+                inside = set(archive.namelist())
+                assert {"Fixture notes/Roadmap.md", "Fixture notes/Long.md", "Fixture notes/shot.png"} <= inside, inside
+                assert archive.read("Fixture notes/shot.png") == picture
+            assert files("zip", path="Private")[0] == 400
+            # Search inside files, Private notes included.
+            status, _, hits = files("find", path="", query="EMBARGO date")
+            assert status == 200 and [h["path"] for h in hits["hits"]] == ["Private/Launch.md.enc"], hits
+            assert hits["hits"][0]["line"] == 2
+            assert files("find", path="", query="x")[0] == 400
             assert files("write", path="../escape.md", text="x")[0] in (400, 404)
             assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",

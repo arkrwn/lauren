@@ -25,6 +25,28 @@
     svg.append(body,shackle);return svg;
   }
   const MAX_TABS=8, SAVE_DELAY=1000, INDEX_DELAY=2500, MAX_CHARS=200000;
+  // Templates are plain notes in this folder; Today opens Daily/<date>.md.
+  const TEMPLATES="Templates", DAILY="Daily";
+  const isTemplate=path=>path.startsWith(TEMPLATES+"/")&&/\.(md|markdown)$/i.test(path);
+  const pad=n=>String(n).padStart(2,"0");
+  const dayName=(now=new Date())=>`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+  // Fills {{date}}, {{time}}, {{weekday}} and {{title}} in a template.
+  function fillTemplate(text,title){
+    const now=new Date();
+    const values={date:dayName(now),time:`${pad(now.getHours())}:${pad(now.getMinutes())}`,
+      weekday:new Intl.DateTimeFormat(undefined,{weekday:"long"}).format(now),title};
+    return text.replace(/\{\{\s*(date|time|weekday|title)\s*\}\}/gi,(_,key)=>values[key.toLowerCase()]);
+  }
+  const SAMPLE_TEMPLATE="---\ntags: [meeting]\n---\n# {{title}}\n\n{{weekday}} {{date}}, {{time}}\n\n## Notes\n\n## Next steps\n- [ ] \n";
+  const when=new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"});
+  function ago(millis){
+    const minutes=Math.round((Date.now()-millis)/60000);
+    if(minutes<1)return "just now";
+    const words=new Intl.RelativeTimeFormat(undefined,{numeric:"auto"});
+    if(minutes<60)return words.format(-minutes,"minute");
+    if(minutes<1440)return words.format(-Math.round(minutes/60),"hour");
+    return words.format(-Math.round(minutes/1440),"day");
+  }
   const TAG=/^[\p{L}\p{N}_\/-]{1,64}$/u;
 
   function safeName(value){
@@ -97,6 +119,8 @@
     const newPrivate=button("",()=>void createNote("Untitled","",PRIVATE),"vault-new-private");
     newPrivate.append(lockIcon(),el("span","Private note"));newPrivate.title="New note in the Private folder, encrypted on disk";
     switcherOpen.setAttribute("aria-keyshortcuts","Control+O");
+    const todayOpen=button("Today",()=>void openDaily(),"vault-today"), templateOpen=button("From template",()=>void openTemplates());
+    todayOpen.title="Open today's note in the Daily folder";templateOpen.title="New note from a note in the Templates folder";
     const search=el("input");search.type="search";search.placeholder="Search notes";search.maxLength=256;search.setAttribute("aria-label","Search notes");
     const results=el("ul",null,"vault-results"), pinnedList=el("ul",null,"vault-pinned"), tagBar=el("div",null,"vault-tags"), tree=el("ul",null,"vault-tree");
     const pinnedHead=el("h3","Pinned"), tagsHead=el("h3","Tags"), treeHead=el("h3","Notes"), truncatedNote=el("p",null,"note");
@@ -104,7 +128,7 @@
     const legacyOpen=button("Private notes (encrypted)",()=>void showLegacy(),"vault-legacy-open");
     results.setAttribute("aria-label","Search results");tree.setAttribute("aria-label","Notes by folder");
     tagBar.setAttribute("role","group");tagBar.setAttribute("aria-label","Filter by tag");
-    sideTools.append(newNote,newPrivate,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
+    sideTools.append(newNote,newPrivate,todayOpen,templateOpen,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
     side.append(sideHead,search,results,pinnedHead,pinnedList,tagsHead,tagBar,treeHead,truncatedNote,lockedNote,tree,legacyOpen);
     // Center: tabs, note header, properties, editor
     const tabs=el("div",null,"vault-tabs");tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Open notes");
@@ -123,7 +147,8 @@
     const copyPath=button("Copy path",()=>{const tab=active();if(tab)navigator.clipboard?.writeText(tab.path).then(()=>say("Path copied."),()=>say("Copy is not available in this browser."));});
     const pathRow=el("div",null,"vault-path-row");pathRow.append(sealBadge,pathLine);
     const moveNote=button("Move",()=>moveForm()), trashNote=button("Move to trash",()=>void trashActive());
-    noteActions.append(copyPath,moveNote,trashNote);
+    const historyNote=button("History",()=>void showHistory());historyNote.title="Earlier versions of this note";
+    noteActions.append(copyPath,historyNote,moveNote,trashNote);
     const head=el("header",null,"vault-note-head"), titles=el("div");titles.append(titleInput,pathRow);head.append(titles,modes,noteActions);
     const props=el("div",null,"vault-props"), tagsLabel=el("label","Tags "), tagsInput=el("input"), pinLabel=el("label"), pinBox=el("input");
     tagsInput.placeholder="work, ideas";tagsInput.autocomplete="off";tagsInput.spellcheck=false;tagsInput.maxLength=600;tagsLabel.append(tagsInput);
@@ -152,8 +177,28 @@
     switcher.setAttribute("aria-label","Open a note");switchInput.setAttribute("aria-label","Note name");switchInput.placeholder="Type a note name";
     switchList.setAttribute("role","listbox");switchList.setAttribute("aria-label","Matching notes");
     switcher.append(el("h4","Open a note"),switchInput,switchList,button("Close",()=>switcher.close()));
+    // Version history
+    const historyDialog=el("dialog",null,"action-dialog vault-history");historyDialog.setAttribute("aria-labelledby","vault-history-title");
+    const historyTitle=el("h4","Version history");historyTitle.id="vault-history-title";
+    const historyList=el("ul",null,"vault-history-list"), historyView=el("div",null,"vault-history-view");
+    historyList.setAttribute("aria-label","Saved versions");
+    const historyFoot=el("div",null,"button-row");
+    const historyNoteText=el("p","Lauren keeps the text a save replaces, at most once every five minutes, and the last 50 versions. Versions of Private notes stay encrypted.","note");
+    const historyBody=el("div",null,"vault-history-body");historyBody.append(historyList,historyView);
+    historyDialog.append(historyTitle,historyNoteText,historyBody,historyFoot);
+    // Templates
+    const templateDialog=el("dialog",null,"action-dialog vault-templates");templateDialog.setAttribute("aria-labelledby","vault-templates-title");
+    const templateTitle=el("h4","New note from a template");templateTitle.id="vault-templates-title";
+    const templateForm=el("form",null,"vault-template-form"), templateList=el("ul",null,"vault-template-list"), templateName=el("input");
+    templateList.setAttribute("role","radiogroup");templateList.setAttribute("aria-label","Templates");
+    templateName.maxLength=120;templateName.required=true;templateName.autocomplete="off";
+    const templateNameLabel=el("label","Note name ");templateNameLabel.append(templateName);
+    const templateCreate=el("button","Create note","primary");templateCreate.type="submit";
+    const templateRow=el("div",null,"button-row");templateRow.append(button("Cancel",()=>templateDialog.close()),templateCreate);
+    templateForm.append(templateList,templateNameLabel,el("p","{{date}}, {{time}}, {{weekday}} and {{title}} in a template are filled in.","note"),templateRow);
+    templateDialog.append(templateTitle,templateForm);
     frame.append(side,center,context);
-    host.replaceChildren(frame,switcher);
+    host.replaceChildren(frame,switcher,historyDialog,templateDialog);
 
     let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
     let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
@@ -173,6 +218,8 @@
       search.value="";say("");legacyUI?.clear();legacyUI=null;legacyHost.replaceChildren();legacyHost.hidden=true;
       formattingUI?.clear();visualUI?.clear();closeSuggest();
       if(switcher.open)switcher.close();
+      if(historyDialog.open)historyDialog.close();
+      if(templateDialog.open)templateDialog.close();
       draw();
     }
     async function boot(name,path=null){
@@ -221,7 +268,8 @@
       b.title=info.path;return b;
     }
     function drawSide(){
-      newNote.hidden=newPrivate.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
+      newNote.hidden=newPrivate.hidden=templateOpen.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
+      todayOpen.hidden=!vaultOn||(!writable&&!notes.some(n=>n.path===DAILY+"/"+dayName()+".md"));
       legacyOpen.hidden=!legacyOn;legacyOpen.setAttribute("aria-pressed",String(!legacyHost.hidden));
       const pinned=notes.filter(n=>n.pinned);
       pinnedHead.hidden=pinnedList.hidden=!pinned.length;
@@ -308,6 +356,7 @@
       plainWarning.hidden=!(writable&&isPrivate(tab.path)&&!isSealed(tab.path)&&/\.(md|markdown)$/i.test(tab.path));
       const p=readProps(tab.front);tagsInput.value=p.tags.join(", ");pinBox.checked=p.pinned;
       tagsInput.disabled=pinBox.disabled=!writable;moveNote.hidden=trashNote.hidden=!writable;
+      historyNote.hidden=!vaultOn;
       visualMode.hidden=!writable||!visualUI;sourceMode.hidden=!writable;
       if(!writable&&mode!=="preview")mode="preview";
       if(body.value!==tab.body)body.value=tab.body;
@@ -582,6 +631,141 @@
       }catch(error){if(token===epoch)fail(error);}
       return null;
     }
+
+    // Version history: earlier text of the open note, restorable in place.
+    async function showHistory(){
+      const tab=active();if(!tab||!vaultOn)return;
+      flush();
+      const token=epoch, path=tab.path;
+      historyTitle.textContent="Version history: "+stem(path);
+      historyList.replaceChildren(el("li","Loading versions…","note"));historyView.replaceChildren();historyFoot.replaceChildren(button("Close",()=>historyDialog.close()));
+      if(!historyDialog.open)historyDialog.showModal();
+      try{
+        const reply=await requests.files({name:scope,op:"history",path});
+        if(token!==epoch||active()?.path!==path)return;
+        if(!reply.versions.length){
+          historyList.replaceChildren();
+          historyView.replaceChildren(el("p","No earlier versions yet. They appear here after this note is changed and saved.","note"));
+          return;
+        }
+        historyList.replaceChildren(...reply.versions.map((v,i)=>{
+          const li=el("li"), pick=button("",()=>void showVersion(path,v,pick),"vault-history-item");
+          pick.append(el("span",ago(v.saved_at)),el("small",when.format(new Date(v.saved_at))));
+          pick.setAttribute("aria-pressed","false");pick.title=when.format(new Date(v.saved_at));
+          if(i===0)queueMicrotask(()=>void showVersion(path,v,pick));
+          li.append(pick);return li;
+        }));
+      }catch(error){
+        if(token!==epoch)return;
+        historyList.replaceChildren();historyView.replaceChildren(el("p",error.message,"note"));
+      }
+    }
+    async function showVersion(path,version,pick){
+      for(const b of historyList.querySelectorAll("button"))b.setAttribute("aria-pressed",String(b===pick));
+      const token=epoch;
+      historyView.replaceChildren(el("p","Loading…","note"));
+      try{
+        const old=await requests.files({name:scope,op:"version",path,id:version.id});
+        if(token!==epoch||pick.getAttribute("aria-pressed")!=="true")return;
+        const shownText=el("div",null,"vault-history-text workspace-markdown");
+        const {body}=splitNote(old.text);
+        if(typeof window.renderChatMarkdown==="function")window.renderChatMarkdown(shownText,body);else shownText.textContent=body;
+        historyView.replaceChildren(el("p",`Saved ${when.format(new Date(old.saved_at))}`,"vault-history-when"),shownText);
+        historyView.classList.remove("is-entering");void historyView.offsetWidth;historyView.classList.add("is-entering");
+        const close=button("Close",()=>historyDialog.close());
+        if(writable){
+          const restore=button("Restore this version",()=>void restoreVersion(path,old,restore),"primary");
+          historyFoot.replaceChildren(close,restore);
+        }else historyFoot.replaceChildren(close);
+      }catch(error){if(token===epoch)historyView.replaceChildren(el("p",error.message,"note"));}
+    }
+    async function restoreVersion(path,old,control){
+      const tab=open.find(t=>t.path===path);if(!tab||!writable)return;
+      control.disabled=true;
+      clearTimeout(saveTimer);
+      await save(tab);
+      const token=epoch;
+      if(tab.conflict){control.disabled=false;historyDialog.close();say("This note changed somewhere else. Reload it before restoring a version.");return;}
+      try{
+        const reply=await requests.files({name:scope,op:"write",path,text:old.text,revision:tab.revision,keep:true});
+        if(token!==epoch)return;
+        const parts=splitNote(old.text);
+        Object.assign(tab,{front:parts.front,body:parts.body,saved:old.text,revision:reply.revision});
+        historyDialog.close();
+        if(mode==="visual"){visualUI?.clear();mode="source";}
+        shownPath=null;draw();scheduleIndex();
+        say(`Restored the version from ${when.format(new Date(old.saved_at))}. The text it replaced is kept in history.`);
+      }catch(error){
+        if(token!==epoch)return;
+        control.disabled=false;
+        if(error.status===409){tab.conflict=true;historyDialog.close();draw();}
+        else historyView.prepend(el("p",error.message,"vault-history-error"));
+      }
+    }
+
+    // Daily note and templates
+    async function openDaily(){
+      if(!vaultOn)return;
+      const date=dayName(), path=DAILY+"/"+date+".md";
+      if(notes.some(n=>n.path===path))return openNote(path);
+      if(!writable){say("There is no note for today yet.");return;}
+      const token=epoch;
+      try{
+        const template=notes.find(n=>new RegExp("^"+TEMPLATES+"/daily\\.(md|markdown)$","i").test(n.path));
+        let text=`# ${date}\n\n`;
+        if(template)text=fillTemplate((await requests.files({name:scope,op:"preview",path:template.path})).text,date);
+        await ensureFolder(DAILY);
+        if(token!==epoch)return;
+        try{await requests.files({name:scope,op:"write",path,text});}
+        catch(error){if(error.status!==409)throw error;}
+        if(token!==epoch)return;
+        await loadIndex(token);await openNote(path);
+        say(template?"Today's note, from your Daily template.":"Today's note. Add Templates/Daily.md to start each day from your own layout.");
+      }catch(error){if(token===epoch)fail(error);}
+    }
+    let templateChoice=null;
+    function openTemplates(){
+      if(!writable)return;
+      const found=notes.filter(n=>isTemplate(n.path)).sort((a,b)=>a.path.localeCompare(b.path));
+      templateChoice=found[0]?.path??null;
+      if(!found.length){
+        templateForm.hidden=true;
+        const intro=el("div",null,"vault-template-empty");
+        intro.append(el("p","No templates yet. Any note in the Templates folder can be used as one."),
+          el("div",null,"button-row"));
+        intro.lastChild.append(button("Close",()=>templateDialog.close()),
+          button("Create a sample template",async()=>{templateDialog.close();await createNote("Meeting",SAMPLE_TEMPLATE,TEMPLATES);},"primary"));
+        templateDialog.querySelector(".vault-template-empty")?.remove();
+        templateDialog.append(intro);
+      }else{
+        templateDialog.querySelector(".vault-template-empty")?.remove();
+        templateForm.hidden=false;
+        templateList.replaceChildren(...found.map(n=>{
+          const li=el("li"), label=el("label"), radio=el("input");
+          radio.type="radio";radio.name="vault-template";radio.value=n.path;radio.checked=n.path===templateChoice;
+          radio.onchange=()=>{templateChoice=n.path;};
+          label.append(radio,el("span",stem(n.path)));li.append(label);return li;
+        }));
+        templateName.value="";
+      }
+      templateDialog.showModal();
+      if(found.length)templateName.focus();
+    }
+    templateForm.onsubmit=async event=>{
+      event.preventDefault();
+      const name=safeName(templateName.value), path=templateChoice;
+      if(!name||!path)return;
+      templateCreate.disabled=true;
+      try{
+        const source=await requests.files({name:scope,op:"preview",path});
+        templateDialog.close();
+        // New notes go where New note would put them, but never into Templates.
+        let folder=folderTarget||parent(active()?.path??"");
+        if(folder===TEMPLATES||folder.startsWith(TEMPLATES+"/"))folder="";
+        await createNote(name,fillTemplate(source.text,name),folder);
+      }catch(error){fail(error);}
+      finally{templateCreate.disabled=false;}
+    };
 
     // [[ link autocomplete in Source mode
     function closeSuggest(){suggest.hidden=true;suggest.replaceChildren();suggestion=null;body.removeAttribute("aria-activedescendant");}

@@ -12,6 +12,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod export;
+mod find;
+mod history;
+
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -577,11 +581,24 @@ impl WorkspaceFiles {
     /// Creates a text file when `expected` is `None`, otherwise replaces the
     /// file only if its current bytes still hash to `expected`. An `.md.enc`
     /// path is written encrypted; new notes in `Private` must use it.
+    #[cfg(test)]
     pub fn write(
         &self,
         relative_file: &str,
         text: &str,
         expected: Option<&str>,
+    ) -> Result<Document> {
+        self.save(relative_file, text, expected, false)
+    }
+
+    /// [`Self::write`] that also keeps the replaced text as a saved version.
+    /// `force` keeps it even right after another version, as a restore does.
+    pub fn save(
+        &self,
+        relative_file: &str,
+        text: &str,
+        expected: Option<&str>,
+        force: bool,
     ) -> Result<Document> {
         let path = parts(relative_file)?;
         let (leaf, parents) = path.split_last().context("Choose a workspace file.")?;
@@ -620,6 +637,10 @@ impl WorkspaceFiles {
                 let current = self.read_at(&dir, leaf)?;
                 if revision(&current) != expected {
                     return Err(Conflict.into());
+                }
+                // History is a convenience: a failure to keep it never blocks a save.
+                if current.as_slice() != bytes.as_slice() || force {
+                    let _ = self.keep_version(relative_file, &current, sealed, force);
                 }
             }
             Err(rustix::io::Errno::NOENT) if expected.is_none() => {}
@@ -742,12 +763,25 @@ impl WorkspaceFiles {
                 "Move the notes in this folder one at a time, so each is encrypted or decrypted."
             );
             rename_no_replace(&old_dir, old_leaf, &new_dir, new_leaf)?;
+            // Saved versions follow the files to their new paths.
+            let mut moved = Vec::new();
+            let _ = self.walk(to, |path, entry| {
+                if entry.kind == Kind::File {
+                    moved.push(path.to_owned());
+                }
+                true
+            });
+            for path in moved {
+                let old = format!("{from}{}", &path[to.len()..]);
+                let _ = self.move_versions(&old, &path);
+            }
             return Ok(to.to_owned());
         }
         let old_sealed = is_sealed(old_leaf);
         let new_private = sealing::in_private(&target);
         if !old_sealed && (!is_markdown(old_leaf) || (!new_private && !is_sealed(new_leaf))) {
             rename_no_replace(&old_dir, old_leaf, &new_dir, new_leaf)?;
+            let _ = self.move_versions(from, to);
             return Ok(to.to_owned());
         }
         // A note: pick the form its new folder asks for.
@@ -777,6 +811,7 @@ impl WorkspaceFiles {
         ensure!(final_path != from, "Choose a new name.");
         if old_sealed == new_sealed {
             rename_no_replace(&old_dir, old_leaf, &new_dir, &final_leaf)?;
+            let _ = self.move_versions(from, &final_path);
             return Ok(final_path);
         }
         let bytes = self.read_at(&old_dir, old_leaf)?;
@@ -801,6 +836,14 @@ impl WorkspaceFiles {
         }
         rustix::fs::unlinkat(&old_dir, *old_leaf, AtFlags::empty())?;
         let _ = rustix::fs::fsync(&old_dir);
+        // Moving into Private encrypts the saved versions too, so no plain
+        // copy of the note stays behind in the history.
+        if let Err(error) = self.move_versions(from, &final_path) {
+            if new_sealed {
+                self.forget_versions(from);
+            }
+            let _ = error;
+        }
         Ok(final_path)
     }
 
@@ -1582,6 +1625,183 @@ mod tests {
                 .unwrap_err()
                 .is::<Locked>()
         );
+        Ok(())
+    }
+
+    fn contains(path: &Path, needle: &[u8]) -> Result<bool> {
+        let mut found = false;
+        for entry in walkdir(path)? {
+            found |= fs::read(&entry)?.windows(needle.len()).any(|w| w == needle);
+        }
+        Ok(found)
+    }
+
+    fn walkdir(path: &Path) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        if !path.exists() {
+            return Ok(out);
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?.path();
+            if entry.is_dir() {
+                out.extend(walkdir(&entry)?);
+            } else {
+                out.push(entry);
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn saves_keep_earlier_versions_that_can_be_read_back() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = opened(&tmp)?;
+        let first = files.write("Plan.md", "first draft", None)?;
+        let second = files.save("Plan.md", "second draft", Some(&first.revision), false)?;
+        // Autosave right after does not add another version.
+        let third = files.save("Plan.md", "third draft", Some(&second.revision), false)?;
+        let versions = files.history("Plan.md")?;
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            files.version("Plan.md", &versions[0].id)?.text,
+            "first draft"
+        );
+        // A restore keeps the text it replaces even right away.
+        let old = files.version("Plan.md", &versions[0].id)?.text;
+        files.save("Plan.md", &old, Some(&third.revision), true)?;
+        let versions = files.history("Plan.md")?;
+        assert_eq!(versions.len(), 2);
+        assert_eq!(
+            files.version("Plan.md", &versions[0].id)?.text,
+            "third draft"
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("Plan.md"))?,
+            "first draft"
+        );
+        // History is hidden from listings and refuses made up ids.
+        assert!(files.list("")?.entries.iter().all(|e| e.name != ".history"));
+        assert!(files.version("Plan.md", "../Plan.md").is_err());
+        assert!(files.version("Plan.md", "1-zzzzzz").is_err());
+        assert!(files.history("Other.md")?.is_empty());
+        // Versions follow a rename, also of the folder around the file.
+        files.mkdir("Ideas")?;
+        files.rename("Plan.md", "Ideas/Plan.md")?;
+        assert_eq!(files.history("Ideas/Plan.md")?.len(), 2);
+        assert!(files.history("Plan.md")?.is_empty());
+        files.rename("Ideas", "Later")?;
+        assert_eq!(files.history("Later/Plan.md")?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn versions_of_private_notes_stay_encrypted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        let first = files.write("Secret plan.md", "plain words", None)?;
+        files.save("Secret plan.md", "newer words", Some(&first.revision), true)?;
+        assert!(contains(&workspace.join(".history"), b"plain words")?);
+        // Moving the note into Private encrypts its saved versions too.
+        let moved = files.rename("Secret plan.md", "Private/Secret plan.md")?;
+        assert_eq!(moved, "Private/Secret plan.md.enc");
+        assert!(!contains(&workspace.join(".history"), b"plain words")?);
+        let versions = files.history(&moved)?;
+        assert_eq!(versions.len(), 1);
+        assert_eq!(files.version(&moved, &versions[0].id)?.text, "plain words");
+        let current = files.preview(&moved)?;
+        files.save(&moved, "sealed edit", Some(&current.revision), true)?;
+        assert!(!contains(&workspace.join(".history"), b"newer words")?);
+        let versions = files.history(&moved)?;
+        assert_eq!(files.version(&moved, &versions[0].id)?.text, "newer words");
+        // Without the key the versions stay locked.
+        let locked = WorkspaceFiles::open(&workspace, &[&tmp.path().join("data")])?;
+        assert!(
+            locked
+                .version(&moved, &versions[0].id)
+                .unwrap_err()
+                .is::<Locked>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn history_keeps_a_bounded_number_of_versions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (_, files) = opened(&tmp)?;
+        let mut doc = files.write("Log.md", "0", None)?;
+        for n in 1..=history::KEEP + 5 {
+            doc = files.save("Log.md", &n.to_string(), Some(&doc.revision), true)?;
+        }
+        assert_eq!(files.history("Log.md")?.len(), history::KEEP);
+        Ok(())
+    }
+
+    #[test]
+    fn folders_download_as_zip_without_encrypted_notes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (_, files) = sealed_files(&tmp)?;
+        files.mkdir("Docs")?;
+        files.mkdir("Docs/Deep")?;
+        files.write("Docs/a.md", "alpha", None)?;
+        files.write("Docs/Deep/b.txt", "beta", None)?;
+        files.write("Private/c.md.enc", "gamma", None)?;
+        let archive = files.zip_folder("Docs")?;
+        assert_eq!(archive.name, "Docs.zip");
+        assert_eq!(archive.files, 2);
+        let bytes = &archive.bytes;
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        let text = String::from_utf8_lossy(bytes);
+        assert!(text.contains("Docs/a.md") && text.contains("Docs/Deep/b.txt"));
+        assert!(text.contains("alpha") && text.contains("beta"));
+        // The end record counts both entries.
+        let end = bytes.len() - 22;
+        assert_eq!(&bytes[end..end + 4], b"PK\x05\x06");
+        assert_eq!(u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]), 2);
+        let all = files.zip_folder("")?;
+        assert_eq!(all.name, "workspace.zip");
+        assert_eq!(all.sealed, 1);
+        assert!(!String::from_utf8_lossy(&all.bytes).contains("gamma"));
+        assert!(files.zip_folder("Private").is_err());
+        assert!(files.zip_folder("Missing").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn content_search_finds_lines_in_text_files_and_private_notes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        files.mkdir("src")?;
+        files.write(
+            "src/main.rs",
+            "fn main() {\n    launch_rocket();\n}\n",
+            None,
+        )?;
+        files.write("notes.md", "Rocket launch on Friday", None)?;
+        files.write("Private/plan.md.enc", "the ROCKET budget", None)?;
+        let found = files.find_text("", "rocket")?;
+        let mut paths: Vec<_> = found
+            .hits
+            .iter()
+            .map(|h| (h.path.as_str(), h.line))
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                ("Private/plan.md.enc", 1),
+                ("notes.md", 1),
+                ("src/main.rs", 2)
+            ]
+        );
+        assert_eq!(found.files, 3);
+        let scoped = files.find_text("src", "ROCKET")?;
+        assert_eq!(scoped.hits.len(), 1);
+        assert_eq!(scoped.hits[0].text, "launch_rocket();");
+        assert!(files.find_text("", "r").is_err());
+        let locked = WorkspaceFiles::open(&workspace, &[&tmp.path().join("data")])?;
+        let found = locked.find_text("", "rocket")?;
+        assert_eq!(found.locked, 1);
+        assert_eq!(found.hits.len(), 2);
         Ok(())
     }
 }

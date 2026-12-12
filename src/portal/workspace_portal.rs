@@ -275,6 +275,10 @@ struct FilesRequest {
     pinned: bool,
     /// Base64 file contents for an upload.
     data: Option<String>,
+    /// Keep the text a write replaces as a saved version, even right after
+    /// another one, as restoring a version does.
+    #[serde(default)]
+    keep: bool,
 }
 
 /// Largest Files request body: a [`MAX_FILE`] upload in base64 with room for
@@ -294,6 +298,10 @@ enum FilesAction {
     Search,
     TrashList,
     Download,
+    History,
+    Version,
+    Zip,
+    Find,
     Write,
     Upload,
     Mkdir,
@@ -446,7 +454,7 @@ fn file_reply(
             .map(|entries| json!({"entries":entries})),
         FilesAction::Write => match request.text.as_deref() {
             Some(text) => explorer
-                .write(path, text, request.revision.as_deref())
+                .save(path, text, request.revision.as_deref(), request.keep)
                 .map(|doc| json!({"path":doc.path,"revision":doc.revision,"sealed":doc.sealed})),
             None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
@@ -474,6 +482,23 @@ fn file_reply(
                 .upload(path, &bytes)
                 .map(|written| json!({"path":written,"sealed":super::workspace_seal::is_sealed(&written)}))
         }
+        FilesAction::History => explorer
+            .history(path)
+            .map(|versions| json!({"path":path,"versions":versions})),
+        FilesAction::Version => match request.id.as_deref() {
+            Some(id) => explorer.version(path, id).map(|old| json!(old)),
+            None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
+        },
+        FilesAction::Zip => explorer.zip_folder(path).map(|archive| {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let mut value = json!(archive);
+            value["size"] = json!(archive.bytes.len());
+            value["data"] = json!(STANDARD.encode(&archive.bytes));
+            value
+        }),
+        FilesAction::Find => explorer
+            .find_text(path, request.query.as_deref().unwrap_or_default())
+            .map(|found| json!(found)),
         FilesAction::Mkdir => explorer.mkdir(path).map(|()| json!({"path":path})),
         FilesAction::Rename => match request.to.as_deref() {
             Some(to) => explorer.rename(path, to).map(|moved| json!({"path":moved})),
@@ -496,7 +521,14 @@ fn file_reply(
         ),
         Err(e)
             if (request.op.writes()
-                || matches!(request.op, FilesAction::Search | FilesAction::Download))
+                || matches!(
+                    request.op,
+                    FilesAction::Search
+                        | FilesAction::Download
+                        | FilesAction::Version
+                        | FilesAction::Zip
+                        | FilesAction::Find
+                ))
                 && e.downcast_ref::<rustix::io::Errno>().is_none()
                 && e.downcast_ref::<std::io::Error>().is_none() =>
         {
@@ -508,6 +540,9 @@ fn file_reply(
                 FilesAction::List => "Directory unavailable.",
                 FilesAction::Preview => "File is unavailable or cannot be previewed.",
                 FilesAction::Download => "File is unavailable or too large to download.",
+                FilesAction::Zip => "Folder is unavailable.",
+                FilesAction::History | FilesAction::Version => "Version history unavailable.",
+                FilesAction::Find => "Folder is unavailable.",
                 FilesAction::Vault | FilesAction::Search => "Notes vault unavailable.",
                 FilesAction::TrashList | FilesAction::Restore => "Trash unavailable.",
                 _ => "That change could not be made.",
