@@ -1,8 +1,11 @@
+mod common;
+
 use lauren::config::Config;
 use std::fs;
 
 #[test]
 fn loads_only_explicit_profile_skill_files_below_settings_directory() {
+    common::stable_umask();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("config");
     fs::create_dir(&root).unwrap();

@@ -1216,6 +1216,9 @@ body[data-workspace-view="chat"] .page-heading{
   #sections .nav-group{overflow-x:auto;scrollbar-width:thin}
   #sections .nav-group button{flex:none}
 }
+.owner-terminal-screen{height:60vh;min-height:18rem;margin-top:.6rem;padding:.4rem;border:1px solid var(--line);border-radius:8px;background:#0b0d10;overflow:hidden}
+.owner-terminal-screen[hidden],.owner-terminal-tools[hidden]{display:none}
+.owner-terminal-tools{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
 .notes-tags{display:flex;flex-wrap:wrap;gap:.3rem}
 .notes-tags[hidden]{display:none}
 .notes-tag{min-height:30px;padding:.15rem .55rem;font-size:.78rem;border-radius:999px}

@@ -1,7 +1,10 @@
+mod common;
+
 use std::{fs, process::Command};
 
 #[test]
 fn doctor_detects_local_problems_without_disclosing_config_data_or_writing_state() {
+    common::stable_umask();
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("settings.toml");
     fs::write(
@@ -23,6 +26,10 @@ allowed_users = [1]
         Command::new(env!("CARGO_BIN_EXE_lauren"))
             .args(["doctor", config.to_str().unwrap()])
             .env("LAUREN_TEST_DOCTOR_TOKEN", "101:private_fixture_token")
+            // A backtrace names internal symbols such as `__private`, which
+            // would trip the disclosure assertion below without a real leak.
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
             .output()
             .unwrap()
     };

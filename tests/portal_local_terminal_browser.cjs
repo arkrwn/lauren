@@ -87,34 +87,21 @@ async function run() {
   await region.getByLabel("Owner password").fill(password);
   const stepCode = totp(enrolled.body.secret);
   await region.getByLabel("Fresh authenticator code").fill(stepCode);
-  let polling, releasePoll;
-  const started = new Promise(resolve => { polling = resolve; });
-  const hold = new Promise(resolve => { releasePoll = resolve; });
-  let delayed = false;
-  await page.route("**/api/workspace/terminal/io", async route => {
-    if (!delayed && route.request().postDataJSON().input === undefined) {
-      delayed = true;
-      polling();
-      await hold;
-    }
-    await route.continue();
-  });
+  const cspViolations = [];
+  page.on("console", message => { if (/Content.Security.Policy/i.test(message.text())) cspViolations.push(message.text()); });
   await region.getByRole("button", { name: "Unlock terminal" }).click();
-  await region.getByLabel("Shell input").waitFor();
-  await Promise.race([started, new Promise((_, reject) => {
-    setTimeout(() => reject(new Error("Initial terminal poll did not start")), 6000).unref();
-  })]);
-  try {
-    const send = region.getByRole("button", { name: "Send input" });
-    assert.equal(await send.isEnabled(), true, "Owner must be able to send input while a read is in flight");
-    await region.getByLabel("Shell input").fill("test -t 0 && test -t 1 && test -z \"$TERMINAL_FIXTURE_SECRET\" && printf 'LAUREN_%s:%s\\n' LOCAL_PTY \"$$\"");
-    await send.click();
-  } finally {
-    releasePoll();
-  }
+  const screen = region.locator(".owner-terminal-screen");
+  await screen.locator(".xterm-helper-textarea").waitFor({ state: "attached" });
+  await page.waitForFunction(() => document.adoptedStyleSheets.length > 0);
+  await screen.click();
+  await page.keyboard.type("test -t 0 && test -t 1 && test -z \"$TERMINAL_FIXTURE_SECRET\" && test \"$TERM\" = xterm-256color && printf 'LAUREN_%s:%s:%s\\n' LOCAL_PTY \"$$\" \"$(stty size)\"");
+  await page.keyboard.press("Enter");
   assert.equal((await term("open", { password, code: stepCode })).status, 403);
-  await region.getByText(/LAUREN_LOCAL_PTY:\d+/).waitFor();
-  const pid = Number((await region.locator("pre").textContent()).match(/LAUREN_LOCAL_PTY:(\d+)/)[1]);
+  await screen.locator(".xterm-rows").getByText(/LAUREN_LOCAL_PTY:\d+:\d+ \d+/).waitFor();
+  const shown = (await screen.locator(".xterm-rows").textContent()).match(/LAUREN_LOCAL_PTY:(\d+):(\d+) (\d+)/);
+  const pid = Number(shown[1]);
+  assert.ok(Number(shown[2]) >= 2 && Number(shown[3]) >= 2, "PTY must follow the browser window size");
+  assert.deepEqual(cspViolations, [], "Terminal styles must load under the portal CSP");
   assert.equal(fs.statSync("/proc/" + pid).uid, process.getuid());
   const admin = body => request(page, "team/admin", body);
   assert.equal((await admin({ op: "save_group", name: "terminal-test", profile: "personal", chat: false, knowledge: false })).status, 200);
@@ -144,7 +131,7 @@ async function run() {
   const auditText = fs.readFileSync(path.join(audit, "events.jsonl"), "utf8");
   assert.match(auditText, /"action":"terminal.open"/);
   for (const value of [password, secret, "LOCAL_PTY"]) assert.equal(auditText.includes(value), false);
-  console.log("PASS: local PTY without a worker, owner MFA, non-root service UID, forwarded request and MFA-enrolled member denied, sanitized child environment, and logout closes the shell.");
+  console.log("PASS: local PTY without a worker, owner MFA, non-root service UID, forwarded request and MFA-enrolled member denied, sanitized child environment, xterm under CSP with PTY resize, and logout closes the shell.");
 }
 run().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
   await browser?.close();
