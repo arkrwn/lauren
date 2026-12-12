@@ -48,6 +48,25 @@
     return words.format(-Math.round(minutes/1440),"day");
   }
   const TAG=/^[\p{L}\p{N}_\/-]{1,64}$/u;
+  // Pictures pasted or dropped into a note go to this folder and are embedded
+  // as ![[Attachments/name.png]], the way Obsidian does it.
+  const ATTACHMENTS="Attachments", MAX_PICTURE=4*1024*1024;
+  const PICTURE=/\.(png|jpe?g|gif|webp)$/i;
+  const PICTURE_TYPES={"image/png":"png","image/jpeg":"jpg","image/gif":"gif","image/webp":"webp"};
+  const EMBED=/!\[\[([^\[\]\n|#]{1,256}\.(?:png|jpe?g|gif|webp))(?:\|(\d{1,4}))?\]\]/gi;
+  function asBase64(file){
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>{const text=String(reader.result);resolve(text.slice(text.indexOf(",")+1));};
+      reader.onerror=()=>reject(Error("Could not read the picture."));
+      reader.readAsDataURL(file);
+    });
+  }
+  function bytesOf(data){
+    const raw=atob(data), out=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);
+    return out;
+  }
 
   function safeName(value){
     return value.normalize("NFKC").replace(/[\x00-\x1f\x7f\\/:*?"<>|]+/g," ").replace(/\s+/g," ").trim().replace(/^\.+/,"").slice(0,120);
@@ -203,6 +222,7 @@
     let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
     let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
     let shownPath=null,pendingPath=null,locked=0;
+    const pictureUrls=new Map();
     const active=()=>open[current]??null;
     const say=message=>{
       status.textContent=message||"";
@@ -212,7 +232,7 @@
     const dirty=tab=>compose(tab)!==tab.saved;
 
     function clear(){
-      epoch++;clearTimeout(saveTimer);clearTimeout(indexTimer);clearTimeout(searchTimer);
+      epoch++;forgetPictures();clearTimeout(saveTimer);clearTimeout(indexTimer);clearTimeout(searchTimer);
       scope="";writable=vaultOn=legacyOn=false;notes=[];tagCounts=[];open=[];current=-1;folderTarget="";collapsed=new Set();
       shownPath=null;locked=0;
       search.value="";say("");legacyUI?.clear();legacyUI=null;legacyHost.replaceChildren();legacyHost.hidden=true;
@@ -388,6 +408,7 @@
     }
     // Turn [[links]] and #tags in rendered prose into controls. Code stays literal.
     function decorate(root,tab){
+      embedPictures(root,tab);
       const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:node=>node.parentElement.closest("code,pre,a,button")?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
       const texts=[];while(walker.nextNode())texts.push(walker.currentNode);
       const pattern=/\[\[([^\[\]\n|#]{1,256})(?:#[^\[\]\n|]*)?(?:\|([^\[\]\n]{1,256}))?\]\]|(^|\s)#([\p{L}\p{N}_\/-]{1,64})/gu;
@@ -408,6 +429,55 @@
             frag.append(button("#"+match[4],()=>{search.value="#"+tag;void runSearch();},"vault-inline-tag"));
           }
           left=match.index+match[0].length;
+        }
+        if(changed){frag.append(value.slice(left));node.replaceWith(frag);}
+      }
+    }
+    // Shows ![[picture]] embeds in the preview. Pictures load through the
+    // Files API and are shown from blob: URLs, which the page policy allows.
+    function forgetPictures(){for(const url of pictureUrls.values())if(url)URL.revokeObjectURL(url);pictureUrls.clear();}
+    function pictureCandidates(target,from){
+      const clean=target.trim().replace(/^\/+/,"");
+      if(clean.includes("/"))return [clean];
+      return [...new Set([join(ATTACHMENTS,clean),join(parent(from),clean),clean])];
+    }
+    async function pictureUrl(target,from){
+      for(const path of pictureCandidates(target,from)){
+        if(pictureUrls.has(path)){const url=pictureUrls.get(path);if(url)return {url,path};continue;}
+        try{
+          const file=await requests.files({name:scope,op:"download",path});
+          if(!file.image){pictureUrls.set(path,"");continue;}
+          const url=URL.createObjectURL(new Blob([bytesOf(file.data)],{type:file.mime}));
+          pictureUrls.set(path,url);return {url,path};
+        }catch(error){if(error.status!==404&&error.status!==400)throw error;pictureUrls.set(path,"");}
+      }
+      return null;
+    }
+    function embedPictures(root,tab){
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:node=>node.parentElement.closest("code,pre,a,button")?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+      const texts=[];while(walker.nextNode())texts.push(walker.currentNode);
+      const token=epoch;
+      for(const node of texts){
+        const value=node.data;let left=0,changed=false;const frag=document.createDocumentFragment();
+        for(const match of value.matchAll(EMBED)){
+          changed=true;frag.append(value.slice(left,match.index));left=match.index+match[0].length;
+          const target=match[1], width=Number(match[2]||0);
+          const figure=el("figure",null,"vault-picture is-loading");figure.setAttribute("aria-busy","true");
+          figure.append(el("span","Loading "+target.split("/").at(-1)+"…","note"));
+          frag.append(figure);
+          pictureUrl(target,tab.path).then(found=>{
+            if(token!==epoch)return;
+            figure.removeAttribute("aria-busy");figure.classList.remove("is-loading");
+            if(!found){figure.classList.add("is-missing");figure.replaceChildren(el("span","Picture not found: "+target,"note"));return;}
+            const img=el("img");img.alt=found.path.split("/").at(-1);img.decoding="async";img.loading="lazy";
+            if(width)img.style.width=Math.min(width,2000)+"px";
+            img.onerror=()=>figure.replaceChildren(el("span","The picture could not be shown: "+target,"note"));
+            img.src=found.url;figure.replaceChildren(img);
+          },error=>{
+            if(token!==epoch)return;
+            figure.removeAttribute("aria-busy");figure.classList.remove("is-loading");
+            figure.replaceChildren(el("span",error.message,"note"));
+          });
         }
         if(changed){frag.append(value.slice(left));node.replaceWith(frag);}
       }
@@ -529,6 +599,61 @@
       }catch(error){if(token===epoch)fail(error);}
     }
     body.addEventListener("input",()=>{changed();updateSuggest();});
+    function pictureFiles(list){return [...(list||[])].filter(file=>PICTURE_TYPES[file.type]);}
+    function pictureName(file){
+      const ext=PICTURE_TYPES[file.type];
+      const now=new Date(), stamp=`${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const given=safeName((file.name||"").replace(/\.[^.]*$/,""));
+      return (!given||/^image$/i.test(given)?"Pasted image "+stamp:given)+"."+ext;
+    }
+    async function addPictures(files){
+      const tab=active();
+      if(!tab||!writable||!files.length)return;
+      if(isPrivate(tab.path)){say("Pictures are not encrypted, so they can't be added to Private notes.");return;}
+      const big=files.filter(file=>file.size>MAX_PICTURE);
+      if(big.length){say("Pictures over 4 MB can't be added.");return;}
+      const at=body.selectionStart, end=body.selectionEnd;
+      say(files.length===1?"Adding picture…":"Adding "+files.length+" pictures…");
+      try{
+        try{await requests.files({name:scope,op:"mkdir",path:ATTACHMENTS});}
+        catch(error){if(error.status!==409)throw error;}
+        const embeds=[];
+        for(const file of files){
+          const data=await asBase64(file), name=pictureName(file), dot=name.lastIndexOf(".");
+          let saved=null;
+          for(let n=1;n<=50&&!saved;n++){
+            const path=join(ATTACHMENTS,n===1?name:`${name.slice(0,dot)} ${n}${name.slice(dot)}`);
+            try{saved=await requests.files({name:scope,op:"upload",path,data});}
+            catch(error){if(error.status!==409)throw error;}
+          }
+          if(!saved)throw Error("A picture with that name already exists many times over.");
+          pictureUrls.delete(saved.path);
+          embeds.push(`![[${saved.path}]]`);
+        }
+        if(active()!==tab){say("Pictures saved to "+ATTACHMENTS+".");return;}
+        const insert=embeds.join("\n");
+        body.focus();body.setSelectionRange(at,end);
+        if(!document.execCommand?.("insertText",false,insert))body.setRangeText(insert,at,end,"end");
+        body.dispatchEvent(new Event("input",{bubbles:true}));
+        say(files.length===1?"Picture added.":files.length+" pictures added.");
+      }catch(error){say(error.message);}
+    }
+    body.addEventListener("paste",event=>{
+      const files=pictureFiles(event.clipboardData?.files);
+      if(!files.length)return;
+      event.preventDefault();void addPictures(files);
+    });
+    body.addEventListener("dragover",event=>{
+      if(!writable||![...(event.dataTransfer?.items||[])].some(item=>item.kind==="file"))return;
+      event.preventDefault();event.dataTransfer.dropEffect="copy";body.classList.add("is-dropping");
+    });
+    body.addEventListener("dragleave",()=>body.classList.remove("is-dropping"));
+    body.addEventListener("drop",event=>{
+      body.classList.remove("is-dropping");
+      const files=pictureFiles(event.dataTransfer?.files);
+      if(!files.length)return;
+      event.preventDefault();void addPictures(files);
+    });
     body.addEventListener("click",updateSuggest);
     body.addEventListener("blur",()=>setTimeout(closeSuggest,150));
     function propsChanged(){

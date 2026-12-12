@@ -183,11 +183,21 @@ fn wikilinks(line: &str, into: &mut Vec<String>) {
         let inner = &after[..end];
         let target = inner.split('|').next().unwrap_or_default();
         let target = target.split('#').next().unwrap_or_default().trim();
-        if !target.is_empty() && target.len() <= 256 && !target.contains('[') {
+        if !target.is_empty() && target.len() <= 256 && !target.contains('[') && !is_picture(target)
+        {
             into.push(target.to_owned());
         }
         rest = &after[end + 2..];
     }
+}
+
+/// Pictures embedded with `![[name.png]]` are attachments, not notes, so
+/// they are left out of links and backlinks.
+fn is_picture(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 fn stem(path: &str) -> &str {
@@ -599,7 +609,10 @@ mod tests {
     fn resolves_links_like_obsidian() {
         let vault = build(
             &docs(&[
-                ("Plan.md", "[[Work/Plan]] [[Missing]] [[notes]]"),
+                (
+                    "Plan.md",
+                    "[[Work/Plan]] [[Missing]] [[notes]] ![[Attachments/Shot.PNG]]",
+                ),
                 ("Work/Plan.md", "[[Plan]] [[a/Notes.markdown]]"),
                 ("Work/Deep/Plan.md", ""),
                 ("a/Notes.markdown", ""),
