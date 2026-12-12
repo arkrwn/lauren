@@ -86,6 +86,19 @@ fn directory(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Opens a profile workspace for reading, with the key for its Private notes
+/// when one exists. It never makes a key.
+pub(super) fn reader(
+    path: &Path,
+    root: &Path,
+    protected: &[&Path],
+    name: &str,
+) -> Result<super::workspace_files::WorkspaceFiles> {
+    let files = super::workspace_files::WorkspaceFiles::open(root, protected)?;
+    let seal = super::workspace_seal::Seal::load(&directory(path)?, name, false)?;
+    Ok(files.with_seal(seal))
+}
+
 fn run(path: &Path, scope: &str, name: &str, action: Action) -> Result<Reply> {
     // Source provenance cannot be asserted by a browser. A later Knowledge
     // import will call the existing permission-checked Knowledge reader.
@@ -321,7 +334,7 @@ impl FilesAction {
 
 type Roots = std::result::Result<(PathBuf, Vec<PathBuf>), Reply>;
 
-fn files_root(accounts: &PortalAccounts, path: &Path, name: &str) -> Result<Roots> {
+pub(super) fn files_root(accounts: &PortalAccounts, path: &Path, name: &str) -> Result<Roots> {
     let Some(root) = std::env::var_os("LAUREN_FILES_ROOT").map(PathBuf::from) else {
         return Ok(Err(error(
             StatusCode::NOT_FOUND,

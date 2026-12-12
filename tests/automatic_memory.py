@@ -129,6 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
             password_file.write_text(passphrase)
             def chat(prompt, **kw):
                 return call("chat", payload(prompt=prompt, **kw))
+            call("chat", payload(prompt="Search my notes", use_notes=True), want=404)
             def records():
                 return call("memory/automatic", payload())["records"]
             def stream(prompt, **kw):

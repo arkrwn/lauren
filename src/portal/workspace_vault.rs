@@ -418,6 +418,139 @@ pub(super) fn search(
     )
 }
 
+const CONTEXT_NOTES: usize = 4;
+const CONTEXT_LINES: usize = 12;
+const CONTEXT_CHARS: usize = 1200;
+const CONTEXT_TERMS: usize = 12;
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "what", "that", "this", "from", "about", "have", "are", "was",
+    "you", "your", "can", "how", "why", "when", "where", "who", "which", "does", "into", "please",
+    "yang", "dan", "ini", "itu", "dari", "untuk", "apa", "ada", "gak", "aja", "dengan", "atau",
+    "bisa", "kalau", "gimana", "kenapa", "tolong", "buat", "sama", "udah", "sudah", "jadi",
+];
+
+/// A passage of a note sent to the model as context for one chat turn.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(super) struct Excerpt {
+    pub path: String,
+    pub title: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub text: String,
+}
+
+/// Notes in the top level `Private` folder, which chat leaves out unless the
+/// owner includes them for the turn.
+pub(super) fn in_private(path: &str) -> bool {
+    path == "Private" || path.starts_with("Private/")
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for word in query.split(|c: char| !c.is_alphanumeric()) {
+        let word = word.to_lowercase();
+        if word.chars().count() < 3 || STOP_WORDS.contains(&word.as_str()) || terms.contains(&word)
+        {
+            continue;
+        }
+        terms.push(word);
+        if terms.len() == CONTEXT_TERMS {
+            break;
+        }
+    }
+    terms
+}
+
+/// Picks up to four notes that share the most words with `query`, and from
+/// each the window of lines that holds the most of them.
+pub(super) fn excerpts(
+    documents: &[(String, String)],
+    query: &str,
+    include_private: bool,
+) -> Vec<Excerpt> {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked = Vec::new();
+    for (path, text) in documents {
+        if in_private(path) && !include_private {
+            continue;
+        }
+        let info = note(path, text);
+        let title = info.title.to_lowercase();
+        let (_, _, body) = front_matter(text);
+        let first = text[..body].matches('\n').count();
+        let lines = text[body..]
+            .lines()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        let mut distinct = 0;
+        let mut score = 0;
+        for term in &terms {
+            let hits = lines.iter().filter(|l| l.contains(term.as_str())).count();
+            let named = title.contains(term.as_str());
+            if hits > 0 || named {
+                distinct += 1;
+            }
+            score += hits.min(5) + if named { 3 } else { 0 };
+        }
+        if distinct == 0 {
+            continue;
+        }
+        ranked.push((distinct, score, path, text, info.title, first, lines));
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
+    ranked
+        .into_iter()
+        .take(CONTEXT_NOTES)
+        .map(|(_, _, path, text, title, first, lower)| {
+            let mut best = (0, 0, 0);
+            for start in 0..lower.len().max(1) {
+                let window =
+                    &lower[start.min(lower.len())..(start + CONTEXT_LINES).min(lower.len())];
+                let distinct = terms
+                    .iter()
+                    .filter(|t| window.iter().any(|l| l.contains(t.as_str())))
+                    .count();
+                let hits = window
+                    .iter()
+                    .map(|l| terms.iter().filter(|t| l.contains(t.as_str())).count())
+                    .sum::<usize>();
+                if (distinct, hits) > (best.0, best.1) {
+                    best = (distinct, hits, start);
+                }
+            }
+            let start = best.2;
+            let body = text
+                .lines()
+                .skip(first + start)
+                .take(CONTEXT_LINES)
+                .collect::<Vec<_>>();
+            let shown = body.len().max(1);
+            let mut excerpt: String = body.join("\n").chars().take(CONTEXT_CHARS).collect();
+            excerpt.truncate(excerpt.trim_end().len());
+            Excerpt {
+                path: path.clone(),
+                title,
+                start_line: first + start + 1,
+                end_line: first + start + shown,
+                text: excerpt,
+            }
+        })
+        .collect()
+}
+
+/// Excerpts for a chat turn from the notes of an opened workspace.
+pub(super) fn context(
+    files: &WorkspaceFiles,
+    query: &str,
+    include_private: bool,
+) -> Result<Vec<Excerpt>> {
+    let walk = files.walk_markdown(MAX_NOTES, MAX_BYTES)?;
+    Ok(excerpts(&walk.documents, query, include_private))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,6 +695,41 @@ mod tests {
                     count: 1
                 }
             ]
+        );
+    }
+    #[test]
+    fn chat_excerpts_pick_matching_notes_and_skip_private() {
+        let documents = docs(&[
+            (
+                "Ops/Rotation.md",
+                "---\ntags: [ops]\n---\n# Rotation\nIntro\n\nThe oncall rotation for Wazuh starts Monday.\nPager goes to Arie.\n",
+            ),
+            ("Private/Salary.md.enc", "Wazuh oncall bonus is secret."),
+            ("Recipes.md", "Pancakes need flour."),
+            ("Ideas.md", "Wazuh rules tuning ideas."),
+        ]);
+        let found = excerpts(&documents, "Who is oncall for Wazuh?", false);
+        assert_eq!(
+            found.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            ["Ops/Rotation.md", "Ideas.md"]
+        );
+        let first = &found[0];
+        assert_eq!(first.title, "Rotation");
+        assert_eq!(first.start_line, 4);
+        assert!(first.text.contains("oncall rotation for Wazuh"));
+        assert!(!first.text.contains("tags:"));
+        assert!(first.end_line >= 7);
+        let private = excerpts(&documents, "Wazuh oncall", true);
+        assert!(private.iter().any(|e| e.path == "Private/Salary.md.enc"));
+        assert!(excerpts(&documents, "the and yang", false).is_empty());
+        assert!(in_private("Private/x.md") && !in_private("Privately.md"));
+        let launch = docs(&[(
+            "Private/Launch.md.enc",
+            "# Launch\nfixture embargo date #ops\n",
+        )]);
+        assert_eq!(
+            excerpts(&launch, "When is the EMBARGO date?", true).len(),
+            1
         );
     }
 }

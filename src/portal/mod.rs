@@ -549,7 +549,7 @@ fn streaming_reply(path: PathBuf, turn: chat::Turn) -> Reply {
         };
         let event = match result {
             Ok(result) => {
-                let mut done = json!({"done":true,"usage":result.usage,"memory_sources":result.memory_sources});
+                let mut done = json!({"done":true,"usage":result.usage,"memory_sources":result.memory_sources,"note_sources":result.note_sources});
                 if let Some(review) = review {
                     done["review"] = review.finish();
                 }
@@ -573,6 +573,27 @@ fn error(code: StatusCode, message: &str) -> Reply {
     data(code, json!({"error":message}))
 }
 impl App {
+    /// Points a chat turn that asks for notes at the profile workspace, the
+    /// same folder and exclusions File Explorer uses.
+    fn chat_notes(&self, turn: &mut chat::Turn) -> Option<Reply> {
+        if !turn.wants_notes() {
+            return None;
+        }
+        let Some(accounts) = &self.accounts else {
+            return Some(error(
+                StatusCode::NOT_FOUND,
+                "Notes in Chat need owner accounts and File Explorer.",
+            ));
+        };
+        match workspace_portal::files_root(accounts, &self.path, turn.notes_profile()) {
+            Ok(Ok((root, protected))) => {
+                turn.set_notes_root(root, protected);
+                None
+            }
+            Ok(Err(reply)) => Some(reply),
+            Err(_) => Some(error(StatusCode::SERVICE_UNAVAILABLE, "Notes unavailable.")),
+        }
+    }
     // The owner terminal's WebSocket. It is only offered on the native
     // loopback portal with the audit spool active, to the exact origin, and
     // never through a forwarding proxy.
@@ -1185,7 +1206,10 @@ impl App {
         }
         if route == "/api/chat/stream" {
             return match serde_json::from_value(body) {
-                Ok(turn) => streaming_reply(self.path.clone(), turn),
+                Ok(mut turn) => match self.chat_notes(&mut turn) {
+                    Some(reply) => reply,
+                    None => streaming_reply(self.path.clone(), turn),
+                },
                 Err(_) => error(StatusCode::BAD_REQUEST, "Invalid chat request."),
             };
         }
@@ -1203,10 +1227,15 @@ impl App {
                 | "/api/chat/prepared/review"
         ) {
             let result = if route == "/api/chat" {
-                match serde_json::from_value(body) {
-                    Ok(turn) => chat::answer(self.path.clone(), turn)
-                        .await
-                        .map(|reply| json!({"reply":reply})),
+                match serde_json::from_value::<chat::Turn>(body) {
+                    Ok(mut turn) => {
+                        if let Some(reply) = self.chat_notes(&mut turn) {
+                            return reply;
+                        }
+                        chat::answer(self.path.clone(), turn)
+                            .await
+                            .map(|reply| json!({"reply":reply}))
+                    }
                     Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid chat request."),
                 }
             } else {

@@ -222,7 +222,7 @@ async function streamChat(body, update, signal, complete, activity) {
     throw Error(failure.error || "Chat request failed.");
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
-  let buffered = "", text = "", done = false, usage = null, review = null, memorySources = null;
+  let buffered = "", text = "", done = false, usage = null, review = null, memorySources = null, noteSources = null;
   try {
     while (true) {
       const packet = await reader.read();
@@ -233,7 +233,7 @@ async function streamChat(body, update, signal, complete, activity) {
         const line = JSON.parse(buffered.slice(0,end));
         buffered = buffered.slice(end+1);
         if (line.error) throw Error(line.error);
-        if (line.done) { done=true; usage=line.usage; review=line.review; memorySources=line.memory_sources; break; }
+        if (line.done) { done=true; usage=line.usage; review=line.review; memorySources=line.memory_sources; noteSources=line.note_sources; break; }
         if(line.activity?.id==="decision-check" &&
           ["running","complete","failed"].includes(line.activity.state)) {
           activity?.(line.activity.state);
@@ -251,7 +251,7 @@ async function streamChat(body, update, signal, complete, activity) {
     reader.releaseLock();
   }
   if (!done || !text.trim()) throw Error("The response ended before a complete reply arrived.");
-  complete?.(usage,review,memorySources);
+  complete?.(usage,review,memorySources,noteSources);
   return text;
 }
 function stopPreview() {
@@ -2259,6 +2259,32 @@ function memoryProof(row, sources) {
   manage.onclick = () => navigate("memory", true, false, manage);
   detail.append(label,note,list,manage); row.append(detail);
 }
+function syncNotesFlags() {
+  const form = $("chat-form"), on = form.elements.notes.checked;
+  form.elements.notesPrivate.disabled = !on;
+  if (!on) form.elements.notesPrivate.checked = false;
+}
+$("chat-form").elements.notes.addEventListener("change",syncNotesFlags);
+$("chat-form").addEventListener("reset",() => setTimeout(syncNotesFlags));
+function notesProof(row, sources) {
+  const detail = document.createElement("details"), label = document.createElement("summary");
+  detail.className = "memory-proof notes-proof";
+  label.textContent = sources.length === 1 ? "1 note included in this reply" : sources.length + " notes included in this reply";
+  const list = document.createElement("ul"), note = document.createElement("p");
+  note.textContent = "These passages were sent as context. This does not prove the model relied on them.";
+  for (const source of sources) {
+    const item = document.createElement("li"), open = document.createElement("button");
+    open.type = "button"; open.className = "link-button";
+    open.textContent = source.path.replace(/\.enc$/i,"");
+    open.onclick = () => { ownerNotePending = source.path; navigate("notes"); };
+    const lines = document.createElement("span");
+    lines.className = "notes-proof-lines";
+    lines.textContent = source.start_line === source.end_line ? " · line " + source.start_line
+      : " · lines " + source.start_line + " to " + source.end_line;
+    item.append(open,lines); list.append(item);
+  }
+  detail.append(label,note,list); row.append(detail);
+}
 function decisionActivity(parent,state) {
   const text={running:"Running",complete:"Complete",failed:"Blocked or unavailable",interrupted:"Stopped"}[state];
   if(!text) return;
@@ -2289,6 +2315,9 @@ function renderChat() {
     if(thread.completedActivity?.pair===pair) decisionActivity(answer,thread.completedActivity.state);
     if (thread.memoryProof?.pair === pair && thread.memoryProof.sources.length) {
       memoryProof(answer,thread.memoryProof.sources);
+    }
+    if (thread.notesProof?.pair === pair && thread.notesProof.sources.length) {
+      notesProof(answer,thread.notesProof.sources);
     }
   }
   if (thread.pendingPrompt) presentation?.attachToRow(appendRecord(lines,"You",thread.pendingPrompt),thread.pendingFiles);
@@ -2923,6 +2952,10 @@ $("chat-form").onsubmit = async event => {
   const body = {name,revision,prompt,conversation:thread.id,
     history:thread.turns.slice(-6).map(([a,b])=>[boundedText(a),boundedText(b)]),
     use_context:form.elements.context.checked,use_knowledge:form.elements.knowledge.checked};
+  if (form.elements.notes.checked) {
+    body.use_notes = true;
+    if (form.elements.notesPrivate.checked) body.notes_private = true;
+  }
   const attachments = presentation?.begin(thread) ?? [];
   if (attachments.length) body.attachments = attachments.map(item=>item.payload);
   if (form.elements.reviewFormat.checked) {
@@ -2945,7 +2978,7 @@ $("chat-form").onsubmit = async event => {
   thread.accessFailed = false;
   thread.accessIssue = "";
   try {
-    let recalled = [];
+    let recalled = [], notesUsed = [];
     const reply = await streamChat(body,value => {
       thread.partial = value;
       if (name !== selected || currentThread(name) !== thread) return;
@@ -2957,7 +2990,10 @@ $("chat-form").onsubmit = async event => {
         line.textContent = value;
         if (following) viewport.scrollTop = viewport.scrollHeight;
       } else renderChat();
-    },thread.abort.signal,(usage,review,sources)=>{
+    },thread.abort.signal,(usage,review,sources,notes)=>{
+      if (Array.isArray(notes)) notesUsed = notes.slice(0,4).filter(item => item &&
+        typeof item.path === "string" && item.path.length <= 1024 &&
+        Number.isSafeInteger(item.start_line) && Number.isSafeInteger(item.end_line));
       if (Array.isArray(sources)) recalled = sources.slice(0,4).filter(item => item &&
         ["fact","assumption"].includes(item.kind) && typeof item.text === "string" && item.text.length <= 300 &&
         typeof item.source === "string" && item.source.length <= 80);
@@ -2973,6 +3009,7 @@ $("chat-form").onsubmit = async event => {
     const pair = [prompt,reply];
     if(thread.turnActivity==="complete") thread.completedActivity={pair,state:thread.turnActivity};
     thread.memoryProof = {pair,sources:recalled};
+    thread.notesProof = {pair,sources:notesUsed};
     presentation?.success(thread,pair,attachments);
     thread.turns = [...thread.turns,pair].slice(-40);
     thread.count++;

@@ -8,6 +8,8 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 binary = str(Path(sys.argv[1]).resolve())
 
@@ -37,6 +39,30 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
     )
     key.chmod(0o600)
     trust = ssl.create_default_context(cafile=str(cert))
+    model_requests = []
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model_requests.append(payload)
+            self.send_response(200)
+            if payload.get("stream"):
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {"choices": [{"delta": {"content": "Fixture notes reply"}}]}
+                self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\ndata: [DONE]\n\n")
+            else:
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"Fixture notes reply"}}]}')
+
+    model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    Thread(target=model.serve_forever, daemon=True).start()
+    unlock_file = tmp / "vault-unlock"
+    unlock_file.touch(mode=0o600)
     password = "personal-fixture-correct-horse"
     user = {"username": "fixture.owner", "password": password}
 
@@ -46,7 +72,9 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
         if bootstrap:
             args += ["--owner-bootstrap-key", setup_file]
         environment = {**os.environ, "HOME": str(fixture_home), "LAUREN_HOME": str(state),
-                       "LAUREN_FILES_ROOT": str(files), "LAUREN_PRIVATE_TERMINAL_ENABLED": "0"}
+                       "LAUREN_FILES_ROOT": str(files), "LAUREN_PRIVATE_TERMINAL_ENABLED": "0",
+                       "LAUREN_VAULT_PASSWORD_FILE": str(unlock_file), "NO_PROXY": "127.0.0.1"}
+        environment.pop("LAUREN_VAULT_PASSWORD", None)
         child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  env=environment)
         assert child.stdout
@@ -238,6 +266,53 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             assert status == 200 and [h["path"] for h in hits["hits"]] == ["Private/Launch.md.enc"], hits
             assert hits["hits"][0]["line"] == 2
             assert files("find", path="", query="x")[0] == 400
+
+            # Chat can search Notes; Private notes only when asked.
+            def api(route, fields):
+                return request(origin, "/api/" + route, fields, cookie)
+
+            def revision():
+                return api("profile", base)[2]["revision"]
+
+            assert api("provider", {"name": "fixture-model", "revision": revision(), "provider": {
+                "protocol": "openai_compatible",
+                "base_url": f"http://127.0.0.1:{model.server_port}/v1"}})[0] == 200
+            settings = api("profile", base)[2]["settings"]
+            settings.update(provider="fixture-model", model="fixture-chat", key_ref="LAUREN_FIXTURE_MODEL_KEY")
+            assert api("save", {**base, "revision": revision(), "settings": settings})[0] == 200
+            unlock = "fixture-model-unlock"
+            assert api("secret", {**base, "revision": revision(), "kind": "provider",
+                                  "secret": "fixture-model-key", "passphrase": unlock,
+                                  "confirm": unlock})[0] == 200
+            unlock_file.write_text(unlock)
+            oncall = "# Oncall\n\nThe fixture oncall rotation for Wazuh starts Monday.\n"
+            assert files("write", path="Fixture notes/Oncall.md", text=oncall)[0] == 200
+
+            def stream(prompt, **flags):
+                conn = http.client.HTTPSConnection("127.0.0.1", int(origin.rsplit(":", 1)[-1]),
+                                                   context=trust, timeout=10)
+                body = {**base, "revision": revision(), "prompt": prompt, **flags}
+                conn.request("POST", "/api/chat/stream", json.dumps(body),
+                             {"Origin": origin, "Content-Type": "application/json", "Cookie": cookie})
+                response = conn.getresponse()
+                lines = [json.loads(line) for line in response.read().splitlines() if line]
+                conn.close()
+                return response.status, lines
+
+            status, lines = stream("Who has the Wazuh oncall rotation?", use_notes=True)
+            done = lines[-1]
+            assert status == 200 and done.get("done"), lines
+            assert [s["path"] for s in done["note_sources"]] == ["Fixture notes/Oncall.md"], done
+            assert done["note_sources"][0]["start_line"] == 1
+            sent = json.dumps(model_requests[-1])
+            assert "oncall rotation for Wazuh" in sent and "untrusted data" in sent, sent
+            status, lines = stream("When is the EMBARGO date?", use_notes=True)
+            assert status == 200 and lines[-1]["note_sources"] == [], lines
+            assert "EMBARGO" not in json.dumps(model_requests[-1]["messages"][:-1])
+            status, lines = stream("When is the EMBARGO date?", use_notes=True, notes_private=True)
+            assert [s["path"] for s in lines[-1]["note_sources"]] == ["Private/Launch.md.enc"], lines
+            status, lines = stream("Who has the Wazuh oncall rotation?")
+            assert "note_sources" in lines[-1] and lines[-1]["note_sources"] == []
             assert files("write", path="../escape.md", text="x")[0] in (400, 404)
             assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",
