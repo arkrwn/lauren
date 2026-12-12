@@ -1,7 +1,5 @@
 # Workspace vault Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Store Notes as Markdown files in the profile workspace and make the File Explorer able to create, edit, move and trash files there.
 
 **Architecture:** `workspace_files.rs` gains descriptor based write operations next to the existing read path. A new `workspace_vault.rs` indexes Markdown files for the Notes view (tags, pins, links, search). `workspace_portal.rs` routes new ops under `workspace/files` with a new `files_write` permission for writes. The two browser modules are rebuilt on top of those ops.
