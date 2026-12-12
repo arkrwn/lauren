@@ -180,6 +180,32 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             status, _, vault = files("vault")
             assert status == 200 and vault["locked"] == 1, vault
             assert files("trash", path="Private/Broken.md.enc")[0] == 200
+            # Saves larger than the old 8 KiB request limit go through.
+            big = "# Long\n" + "line of text\n" * 4000
+            status, _, saved = files("write", path="Fixture notes/Long.md", text=big)
+            assert status == 200, (status, saved)
+            assert files("preview", path="Fixture notes/Long.md")[2]["text"] == big
+            # Uploads keep existing files, and a note uploaded into Private is encrypted.
+            import base64
+            picture = b"\x89PNG\r\n\x1a\n" + os.urandom(3 * 1024 * 1024)
+            status, _, up = files("upload", path="Fixture notes/shot.png",
+                                  data=base64.b64encode(picture).decode())
+            assert status == 200 and up["path"] == "Fixture notes/shot.png", (status, up)
+            assert files("upload", path="Fixture notes/shot.png", data="eA==")[0] == 409
+            status, _, down = files("download", path="Fixture notes/shot.png")
+            assert status == 200 and down["image"] is True and down["mime"] == "image/png", status
+            assert base64.b64decode(down["data"]) == picture
+            status, _, up = files("upload", path="Private/Upload.md",
+                                  data=base64.b64encode(b"# Upload\nquiet words").decode())
+            assert status == 200 and up == {"path": "Private/Upload.md.enc", "sealed": True}, up
+            assert b"quiet" not in (workspace / "Private" / "Upload.md.enc").read_bytes()
+            assert files("download", path="Private/Upload.md.enc")[0] == 400
+            assert files("upload", path="x.bin", data="not base64!")[0] == 400
+            too_big = base64.b64encode(b"\0" * (4 * 1024 * 1024 + 1)).decode()
+            assert files("upload", path="x.bin", data=too_big)[0] in (400, 413)
+            # Without a session the request stays small.
+            assert request(origin, "/api/workspace/files",
+                           {**base, "op": "upload", "path": "y.bin", "data": "A" * 20000})[0] == 413
             assert files("write", path="../escape.md", text="x")[0] in (400, 404)
             assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",

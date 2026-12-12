@@ -761,8 +761,14 @@ anywhere in the profile workspace. Team members need the **Files** permission
 to read and the separate **Edit files** permission to change anything. Other
 rules for these changes:
 
-- Only text files up to 256 KiB can be edited. Other files stay view only, and
-  there is no upload.
+- Text files up to 1 MiB open and can be edited. Other files open a details
+  view with **Download**, and PNG, JPEG, GIF and WebP pictures show a preview
+  when their contents really are that kind of picture. Files up to 4 MiB can
+  be downloaded.
+- **Upload**, or dropping files on Files, saves them into the open folder or
+  the folder under the pointer, up to 4 MiB each. An upload never replaces a
+  file: a name that is taken gets a number, such as `Report (2).pdf`. A
+  Markdown note uploaded into `Private` is encrypted and saved as `.md.enc`.
 - A save carries the revision that was opened. If the file changed in the
   meantime, the save is refused and nothing is overwritten.
 - Writes go to a temporary file that replaces the target in one step. New
@@ -774,7 +780,7 @@ rules for these changes:
   out of reach, as before. A Markdown note may use any of those words in its
   name, such as `Token rotation.md`.
 - Every change is recorded in the audit log as `workspace.file.write`,
-  `workspace.file.mkdir`, `workspace.file.rename`, `workspace.file.trash` or
+  `workspace.file.upload`, `workspace.file.mkdir`, `workspace.file.rename`, `workspace.file.trash` or
   `workspace.file.restore`, without the path or contents.
 
 Workspace files are plain files on disk and are not encrypted by Lauren,

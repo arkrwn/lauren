@@ -273,7 +273,17 @@ struct FilesRequest {
     tag: Option<String>,
     #[serde(default)]
     pinned: bool,
+    /// Base64 file contents for an upload.
+    data: Option<String>,
 }
+
+/// Largest Files request body: a [`MAX_FILE`] upload in base64 with room for
+/// the JSON around it, or a [`MAX_TEXT`] edit with escaped characters.
+///
+/// [`MAX_FILE`]: super::workspace_files::MAX_FILE
+/// [`MAX_TEXT`]: super::workspace_files::MAX_TEXT
+pub(super) const FILES_REQUEST_LIMIT: usize =
+    super::workspace_files::MAX_FILE.div_ceil(3) * 4 + 64 * 1024;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -283,7 +293,9 @@ enum FilesAction {
     Vault,
     Search,
     TrashList,
+    Download,
     Write,
+    Upload,
     Mkdir,
     Rename,
     Trash,
@@ -294,7 +306,7 @@ impl FilesAction {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::Write | Self::Mkdir | Self::Rename | Self::Trash | Self::Restore
+            Self::Write | Self::Upload | Self::Mkdir | Self::Rename | Self::Trash | Self::Restore
         )
     }
 }
@@ -404,7 +416,10 @@ fn file_reply(
     // replaced while encrypted notes exist: a new key could not open them.
     let mut seal = Seal::load(keys, &request.name, false)?;
     if seal.is_none()
-        && matches!(request.op, FilesAction::Write | FilesAction::Rename)
+        && matches!(
+            request.op,
+            FilesAction::Write | FilesAction::Upload | FilesAction::Rename
+        )
         && !explorer.has_sealed()?
     {
         seal = Seal::load(keys, &request.name, true)?;
@@ -435,6 +450,30 @@ fn file_reply(
                 .map(|doc| json!({"path":doc.path,"revision":doc.revision,"sealed":doc.sealed})),
             None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
+        FilesAction::Download => explorer.download(path).map(|file| {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            json!({
+                "path": file.path,
+                "mime": file.mime,
+                "image": file.image,
+                "revision": file.revision,
+                "size": file.bytes.len(),
+                "data": STANDARD.encode(&file.bytes),
+            })
+        }),
+        FilesAction::Upload => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let Some(bytes) = request
+                .data
+                .as_deref()
+                .and_then(|data| STANDARD.decode(data).ok())
+            else {
+                return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request."));
+            };
+            explorer
+                .upload(path, &bytes)
+                .map(|written| json!({"path":written,"sealed":super::workspace_seal::is_sealed(&written)}))
+        }
         FilesAction::Mkdir => explorer.mkdir(path).map(|()| json!({"path":path})),
         FilesAction::Rename => match request.to.as_deref() {
             Some(to) => explorer.rename(path, to).map(|moved| json!({"path":moved})),
@@ -456,7 +495,8 @@ fn file_reply(
             "That entry changed or already exists. Reload and try again.",
         ),
         Err(e)
-            if (request.op.writes() || matches!(request.op, FilesAction::Search))
+            if (request.op.writes()
+                || matches!(request.op, FilesAction::Search | FilesAction::Download))
                 && e.downcast_ref::<rustix::io::Errno>().is_none()
                 && e.downcast_ref::<std::io::Error>().is_none() =>
         {
@@ -467,6 +507,7 @@ fn file_reply(
             match request.op {
                 FilesAction::List => "Directory unavailable.",
                 FilesAction::Preview => "File is unavailable or cannot be previewed.",
+                FilesAction::Download => "File is unavailable or too large to download.",
                 FilesAction::Vault | FilesAction::Search => "Notes vault unavailable.",
                 FilesAction::TrashList | FilesAction::Restore => "Trash unavailable.",
                 _ => "That change could not be made.",

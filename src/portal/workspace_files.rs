@@ -22,7 +22,10 @@ const FILE_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 const MAX_SCAN: usize = 2048;
 const MAX_ITEMS: usize = 256;
-const MAX_PREVIEW: usize = 256 * 1024;
+/// Largest text file that can be previewed or edited.
+pub(super) const MAX_TEXT: usize = 1024 * 1024;
+/// Largest file that can be uploaded or downloaded.
+pub(super) const MAX_FILE: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 16;
 const MAX_PATH: usize = 2048;
 const TRASH: &str = ".trash";
@@ -62,6 +65,20 @@ pub(super) struct Entry {
     pub previewable: bool,
     /// An encrypted note; open it through the Notes view.
     pub sealed: bool,
+    /// Small enough to upload or download as a whole.
+    pub downloadable: bool,
+}
+
+/// A whole file for the browser to save or show, never an encrypted note.
+#[derive(Debug, Serialize)]
+pub(super) struct Download {
+    pub path: String,
+    pub mime: &'static str,
+    /// The bytes start like the image type the name claims.
+    pub image: bool,
+    pub revision: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,6 +251,32 @@ fn parts(value: &str) -> Result<Vec<&str>> {
     Ok(parts)
 }
 
+type Magic = fn(&[u8]) -> bool;
+
+/// The type a browser should use for a file, from its name, and for images
+/// the leading bytes that type must have before it is shown as a picture.
+fn media_type(name: &str) -> (&'static str, Option<Magic>) {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => ("image/png", Some(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))),
+        Some("jpg" | "jpeg") => ("image/jpeg", Some(|b| b.starts_with(&[0xff, 0xd8, 0xff]))),
+        Some("gif") => (
+            "image/gif",
+            Some(|b| b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")),
+        ),
+        Some("webp") => (
+            "image/webp",
+            Some(|b| b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP"),
+        ),
+        Some("pdf") => ("application/pdf", None),
+        _ if text_type(name) => ("text/plain", None),
+        _ => ("application/octet-stream", None),
+    }
+}
+
 fn text_type(name: &str) -> bool {
     matches!(
         Path::new(name)
@@ -270,6 +313,34 @@ fn text_type(name: &str) -> bool {
                 | "cpp"
                 | "go"
                 | "java"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "fish"
+                | "ini"
+                | "cfg"
+                | "conf"
+                | "tf"
+                | "hcl"
+                | "svg"
+                | "jsx"
+                | "vue"
+                | "svelte"
+                | "scss"
+                | "less"
+                | "rb"
+                | "php"
+                | "lua"
+                | "kt"
+                | "swift"
+                | "proto"
+                | "gradle"
+                | "r"
+                | "tex"
+                | "adoc"
+                | "org"
+                | "graphql"
+                | "dockerfile"
         )
     )
 }
@@ -388,8 +459,9 @@ impl WorkspaceFiles {
                 name: name.to_owned(),
                 kind,
                 size,
-                previewable: size.is_some_and(|n| n <= MAX_PREVIEW as u64) && text_type(name),
+                previewable: size.is_some_and(|n| n <= MAX_TEXT as u64) && text_type(name),
                 sealed,
+                downloadable: !sealed && size.is_some_and(|n| n <= MAX_FILE as u64),
             });
         }
         entries.sort_unstable_by(|a, b| {
@@ -408,10 +480,14 @@ impl WorkspaceFiles {
 
     fn read_at(&self, dir: &OwnedFd, leaf: &str) -> Result<Vec<u8>> {
         let limit = if is_sealed(leaf) {
-            MAX_PREVIEW + sealing::OVERHEAD
+            MAX_TEXT + sealing::OVERHEAD
         } else {
-            MAX_PREVIEW
+            MAX_TEXT
         };
+        self.read_limited(dir, leaf, limit)
+    }
+
+    fn read_limited(&self, dir: &OwnedFd, leaf: &str, limit: usize) -> Result<Vec<u8>> {
         let before = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
         ensure!(
             self.entry_kind(&before) == Some(Kind::File) && before.st_size <= limit as i64,
@@ -430,7 +506,10 @@ impl WorkspaceFiles {
         File::from(fd)
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= limit, "Workspace file exceeds 256 KiB.");
+        ensure!(
+            bytes.len() <= limit,
+            "Workspace file is too large to open here."
+        );
         Ok(bytes)
     }
 
@@ -511,7 +590,10 @@ impl WorkspaceFiles {
             sealed || text_type(leaf),
             "This file type cannot be edited."
         );
-        ensure!(text.len() <= MAX_PREVIEW, "Workspace file exceeds 256 KiB.");
+        ensure!(
+            text.len() <= MAX_TEXT,
+            "Text files can be edited up to 1 MiB."
+        );
         ensure!(plain_text(text), "Only plain text can be saved.");
         if expected.is_none() {
             let private = sealing::in_private(&path);
@@ -551,6 +633,68 @@ impl WorkspaceFiles {
             revision: revision(&bytes),
             sealed,
         })
+    }
+
+    /// Reads a whole file of up to [`MAX_FILE`] for the browser to save.
+    pub fn download(&self, relative_file: &str) -> Result<Download> {
+        let path = parts(relative_file)?;
+        let (leaf, parents) = path.split_last().context("Choose a workspace file.")?;
+        ensure!(
+            !is_sealed(leaf),
+            "Encrypted notes open in Notes and are not downloaded as files."
+        );
+        let dir = self.directory(parents)?;
+        let bytes = self.read_limited(&dir, leaf, MAX_FILE)?;
+        let (mime, magic) = media_type(leaf);
+        Ok(Download {
+            path: relative_file.to_owned(),
+            mime,
+            image: magic.is_some_and(|m| m(&bytes)),
+            revision: revision(&bytes),
+            bytes,
+        })
+    }
+
+    /// Saves an uploaded file without replacing anything. A Markdown note
+    /// uploaded into `Private` is encrypted and saved as `.md.enc`. Returns
+    /// the path that was written.
+    pub fn upload(&self, relative_file: &str, bytes: &[u8]) -> Result<String> {
+        let path = parts(relative_file)?;
+        let (leaf, parents) = path.split_last().context("Choose a file name.")?;
+        ensure!(
+            bytes.len() <= MAX_FILE,
+            "Files can be uploaded up to 4 MiB."
+        );
+        ensure!(
+            !is_sealed(leaf),
+            "Upload the note as .md. Notes in the Private folder are encrypted when saved."
+        );
+        let note = sealing::in_private(&path) && is_markdown(leaf);
+        let (leaf, bytes) = if note {
+            ensure!(
+                bytes.len() <= MAX_TEXT,
+                "Notes can be uploaded into Private up to 1 MiB."
+            );
+            let text = std::str::from_utf8(bytes).context("This note is not UTF-8 text.")?;
+            ensure!(plain_text(text), "This note is not plain text.");
+            let cut = if leaf.to_ascii_lowercase().ends_with(".markdown") {
+                9
+            } else {
+                3
+            };
+            (
+                format!("{}{}", &leaf[..leaf.len() - cut], sealing::SUFFIX),
+                self.seal()?.seal(bytes)?,
+            )
+        } else {
+            ((*leaf).to_owned(), bytes.to_vec())
+        };
+        ensure!(public_name(&leaf), "Choose a different file name.");
+        let dir = self.directory(parents)?;
+        self.create_at(&dir, &leaf, &bytes, false)?;
+        let mut written: Vec<&str> = parents.to_vec();
+        written.push(&leaf);
+        Ok(written.join("/"))
     }
 
     pub fn mkdir(&self, relative_dir: &str) -> Result<()> {
@@ -864,7 +1008,7 @@ impl WorkspaceFiles {
                 && ((is_markdown(&entry.name) && entry.previewable)
                     || (entry.sealed
                         && entry.size.unwrap_or(u64::MAX)
-                            <= (MAX_PREVIEW + sealing::OVERHEAD) as u64));
+                            <= (MAX_TEXT + sealing::OVERHEAD) as u64));
             if note {
                 notes.push((path.to_owned(), entry.size.unwrap_or_default() as usize));
             }
@@ -960,7 +1104,7 @@ mod tests {
         public_dir(&workspace.join("source"))?;
         public_file(&workspace.join("source/lib.rs"), "fn example() {}")?;
         public_file(&workspace.join("binary.md"), [0, 1])?;
-        public_file(&workspace.join("large.md"), vec![b'a'; MAX_PREVIEW + 1])?;
+        public_file(&workspace.join("large.md"), vec![b'a'; MAX_TEXT + 1])?;
         let files = WorkspaceFiles::open(&workspace, &[&secrets])?;
         let listing = files.list("")?;
         assert_eq!(listing.entries[0].name, "source");
@@ -1067,7 +1211,7 @@ mod tests {
         assert!(files.write("bad.md", "a\u{0}b", None).is_err());
         assert!(
             files
-                .write("big.md", &"a".repeat(MAX_PREVIEW + 1), None)
+                .write("big.md", &"a".repeat(MAX_TEXT + 1), None)
                 .is_err()
         );
         assert!(files.write("missing/new.md", "x", None).is_err());
@@ -1235,6 +1379,78 @@ mod tests {
         let files = files.with_seal(Some(sealing::test_seal("work", 3)));
         files.mkdir("Private")?;
         Ok((workspace, files))
+    }
+
+    #[test]
+    fn uploads_never_replace_and_downloads_report_images() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        let png = b"\x89PNG\r\n\x1a\nrest of the picture";
+        assert_eq!(files.upload("shot.png", png)?, "shot.png");
+        assert_eq!(fs::read(workspace.join("shot.png"))?, png);
+        assert!(conflict(files.upload("shot.png", b"other")));
+        let listing = files.list("")?;
+        let entry = listing
+            .entries
+            .iter()
+            .find(|e| e.name == "shot.png")
+            .unwrap();
+        assert!(entry.downloadable && !entry.previewable);
+        let got = files.download("shot.png")?;
+        assert_eq!(
+            (got.mime, got.image, got.bytes.as_slice()),
+            ("image/png", true, &png[..])
+        );
+        // A name that claims an image but is not one is never shown as one.
+        files.upload("fake.png", b"<svg onload=x>")?;
+        assert!(!files.download("fake.png")?.image);
+        files.upload("big.bin", &vec![0u8; MAX_FILE])?;
+        assert!(
+            files
+                .upload("bigger.bin", &vec![0u8; MAX_FILE + 1])
+                .is_err()
+        );
+        fs::write(workspace.join("huge.bin"), vec![0u8; MAX_FILE + 1])?;
+        assert!(files.download("huge.bin").is_err());
+        let listed = files.list("")?;
+        assert!(
+            !listed
+                .entries
+                .iter()
+                .any(|e| e.name == "huge.bin" && e.downloadable)
+        );
+        // Text edits are allowed up to 1 MiB.
+        files.write("long.txt", &"a".repeat(MAX_TEXT), None)?;
+        assert_eq!(files.preview("long.txt")?.text.len(), MAX_TEXT);
+        // Names keep the usual filter, and hidden names stay out.
+        assert!(files.upload(".env", b"x").is_err());
+        assert!(files.upload("server.key", b"x").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn notes_uploaded_into_private_are_encrypted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = sealed_files(&tmp)?;
+        assert_eq!(
+            files.upload("Private/Plan.markdown", b"# Plan\nquiet")?,
+            "Private/Plan.md.enc"
+        );
+        let raw = fs::read(workspace.join("Private/Plan.md.enc"))?;
+        assert!(!raw.windows(5).any(|w| w == b"quiet"));
+        assert_eq!(files.preview("Private/Plan.md.enc")?.text, "# Plan\nquiet");
+        assert!(files.download("Private/Plan.md.enc").is_err());
+        assert!(files.upload("Private/Copy.md.enc", &raw).is_err());
+        assert!(files.upload("Private/Bad.md", &[0xff, 0xfe]).is_err());
+        // Other files in Private are kept as uploaded.
+        assert_eq!(
+            files.upload("Private/diagram.png", b"png")?,
+            "Private/diagram.png"
+        );
+        assert_eq!(fs::read(workspace.join("Private/diagram.png"))?, b"png");
+        // Outside Private a Markdown upload stays a plain file.
+        assert_eq!(files.upload("Open.md", b"hello")?, "Open.md");
+        Ok(())
     }
 
     #[test]

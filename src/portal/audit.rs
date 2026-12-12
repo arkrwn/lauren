@@ -580,6 +580,7 @@ impl Event {
             "workspace.files" => {
                 self.action = match op {
                     Some("write") => "workspace.file.write",
+                    Some("upload") => "workspace.file.upload",
                     Some("mkdir") => "workspace.file.mkdir",
                     Some("rename") => "workspace.file.rename",
                     Some("trash") => "workspace.file.trash",
@@ -634,6 +635,8 @@ mod tests {
         assert_eq!(Audit::open(dir.path()).unwrap().instance, audit.instance);
         for (op, action) in [
             ("write", "workspace.file.write"),
+            ("upload", "workspace.file.upload"),
+            ("download", "workspace.files"),
             ("mkdir", "workspace.file.mkdir"),
             ("rename", "workspace.file.rename"),
             ("trash", "workspace.file.trash"),

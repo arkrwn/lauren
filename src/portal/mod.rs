@@ -912,12 +912,35 @@ impl App {
             }
         }
         let voice_upload = route == "/api/voice/transcribe";
+        // File uploads and large edits get a bigger body only from a signed-in
+        // owner or member, so an anonymous client still gets the small limit.
+        let files_body = route == "/api/workspace/files"
+            && match (&self.accounts, session.clone()) {
+                (Some(accounts), Some(session)) => {
+                    let accounts = Arc::clone(accounts);
+                    tokio::task::spawn_blocking(move || accounts.store.audit_actor(&session))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .is_some_and(|(kind, _)| matches!(kind, "owner_account" | "member"))
+                }
+                _ => false,
+            };
         let Ok(Ok(body)) = tokio::time::timeout(
-            Duration::from_secs(if voice_upload { 8 } else { 4 }),
+            Duration::from_secs(if files_body {
+                30
+            } else if voice_upload {
+                8
+            } else {
+                4
+            }),
             Limited::new(
                 req.into_body(),
                 if voice_upload {
                     3_000_000
+                } else if files_body {
+                    workspace_portal::FILES_REQUEST_LIMIT
                 } else if route == "/api/chat/sync" && self.accounts.is_some() {
                     chat_sync::REQUEST_LIMIT
                 } else if matches!(route.as_str(), "/api/chat" | "/api/chat/stream") {

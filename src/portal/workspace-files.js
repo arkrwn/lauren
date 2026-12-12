@@ -8,6 +8,39 @@
   const markdown=path=>/\.(md|markdown)$/i.test(path);
   const sealed=path=>/\.md\.enc$/i.test(path);
   const isPrivate=path=>path==="Private"||path.startsWith("Private/");
+  // The server keeps the same limits; these only save a wasted round trip.
+  const MAX_UPLOAD=4*1024*1024;
+  const extension=path=>{const name=base(path), dot=name.lastIndexOf(".");return dot>0?name.slice(dot+1).toLowerCase():"";};
+  const imageType=path=>["png","jpg","jpeg","gif","webp"].includes(extension(path));
+  const KINDS={png:"PNG image",jpg:"JPEG image",jpeg:"JPEG image",gif:"GIF image",webp:"WebP image",pdf:"PDF document",zip:"ZIP archive",gz:"Compressed file",tgz:"Compressed archive",tar:"Archive",docx:"Word document",xlsx:"Excel workbook",pptx:"PowerPoint deck",mp3:"Audio",wav:"Audio",mp4:"Video",mov:"Video"};
+  const kindOf=path=>KINDS[extension(path)]||(extension(path)?extension(path).toUpperCase()+" file":"File");
+  function withNumber(name,n){
+    const dot=name.toLowerCase().endsWith(".md.enc")?name.length-7:name.lastIndexOf(".");
+    return dot>0?`${name.slice(0,dot)} (${n})${name.slice(dot)}`:`${name} (${n})`;
+  }
+  function asBase64(file){
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>{const text=String(reader.result);resolve(text.slice(text.indexOf(",")+1));};
+      reader.onerror=()=>reject(Error(`Could not read ${file.name}.`));
+      reader.readAsDataURL(file);
+    });
+  }
+  function bytesOf(data){
+    const raw=atob(data), out=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);
+    return out;
+  }
+  function saveBlob(name,blob){
+    const href=URL.createObjectURL(blob), link=el("a");
+    link.href=href;link.download=name;link.hidden=true;document.body.append(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(href),1000);
+  }
+  function fileIcon(path){
+    const badge=el("span",extension(path).slice(0,4)||"file","workspace-file-badge");
+    badge.dataset.kind=imageType(path)?"image":extension(path)==="pdf"?"pdf":"file";badge.setAttribute("aria-hidden","true");
+    return badge;
+  }
   function lockIcon(){
     const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg");
     svg.setAttribute("viewBox","0 0 16 16");svg.setAttribute("aria-hidden","true");svg.setAttribute("focusable","false");svg.setAttribute("class","vault-lock");
@@ -45,26 +78,36 @@
     const actions=el("div",null,"workspace-files-actions");
     const filter=el("input");filter.type="search";filter.placeholder="Filter names";filter.setAttribute("aria-label","Filter file names");
     const newFile=button("New file",()=>createForm("file")), newFolder=button("New folder",()=>createForm("folder"));
+    const picker=el("input");picker.type="file";picker.multiple=true;picker.hidden=true;picker.tabIndex=-1;
+    const upload=button("Upload",()=>{if(leave())picker.click();});upload.title="Upload files into the open folder, up to 4 MB each";
+    picker.onchange=()=>{const chosen=[...picker.files];picker.value="";void uploadFiles(chosen,folder);};
     const trashView=button("Trash",()=>void showTrash()), retry=button("Retry",()=>{});
     const status=el("p",null,"workspace-files-status");status.setAttribute("role","status");
     const layout=el("div",null,"workspace-files-layout"), directory=el("section",null,"workspace-pane workspace-tree-pane");
     const tree=el("ul",null,"workspace-tree"), empty=el("p",null,"note");
     const detail=el("section",null,"workspace-pane workspace-viewer");
+    const dropHint=el("div",null,"workspace-drop-hint");dropHint.setAttribute("aria-hidden","true");dropHint.hidden=true;
     bar.setAttribute("aria-label","File breadcrumbs");tree.setAttribute("aria-label","Folder contents");
-    actions.append(filter,newFile,newFolder,trashView,retry);tools.append(bar,actions);
-    directory.append(el("h3","Folder contents"),empty,tree);layout.append(directory,detail);
+    actions.append(filter,upload,newFile,newFolder,trashView,retry,picker);tools.append(bar,actions);
+    directory.append(el("h3","Folder contents"),empty,tree);layout.append(directory,detail,dropHint);
     host.replaceChildren(tools,status,layout);
 
-    let scope="",epoch=0,viewSeq=0,writable=false,folder="",nodes=new Map(),view=null;
+    let scope="",epoch=0,viewSeq=0,writable=false,folder="",nodes=new Map(),view=null,shownUrl=null,uploading=false;
+    // Every view change goes through paint, which frees the last picture.
+    function paint(...children){
+      if(shownUrl){URL.revokeObjectURL(shownUrl);shownUrl=null;}
+      detail.replaceChildren(...children);
+      detail.classList.remove("is-entering");void detail.offsetWidth;detail.classList.add("is-entering");
+    }
     const dirty=()=>view?.editing&&view.editor.value!==view.text;
     const say=message=>{status.textContent=message||"";};
 
     function blank(){
       view=null;
-      detail.replaceChildren(el("h3","Preview"),el("p","Select a file to open it.","note"));
+      paint(el("h3","Preview"),el("p","Select a file to open it.","note"));
       for(const row of tree.querySelectorAll("[aria-current]"))row.removeAttribute("aria-current");
     }
-    function syncWritable(){for(const control of [newFile,newFolder,trashView])control.hidden=!writable;}
+    function syncWritable(){for(const control of [upload,newFile,newFolder,trashView])control.hidden=!writable;}
     function clear(){
       epoch++;scope=folder="";writable=false;nodes=new Map([["",{ul:tree,open:true,loaded:false}]]);
       bar.replaceChildren();tree.replaceChildren();empty.textContent="";filter.value="";
@@ -116,7 +159,7 @@
       const caption=el("small",entry.kind==="directory"?"Folder":size(entry.size));
       if(entry.kind==="directory"){
         const control=button("",()=>{if(!leave())return;selectFolder(path);if(nodes.get(path)?.open&&folder===path&&view?.path===path)void toggle(path);showFolder(path);},"workspace-tree-folder");
-        control.setAttribute("aria-label",entry.name);control.setAttribute("aria-expanded","false");control.dataset.path=path;
+        control.setAttribute("aria-label",entry.name);control.setAttribute("aria-expanded","false");control.dataset.path=path;control.dataset.kind="folder";
         control.append(label,caption);
         const ul=el("ul");ul.hidden=true;li.append(control,ul);
         nodes.set(path,{ul,open:false,loaded:false,control});
@@ -129,7 +172,10 @@
         const control=button("",()=>void openFile(path),"workspace-tree-file");
         control.setAttribute("aria-label",entry.name);control.dataset.path=path;control.append(label,caption);li.append(control);
       }else{
-        const quiet=el("div",null,"workspace-tree-file");quiet.title="This file cannot be previewed.";quiet.append(label,caption);li.append(quiet);
+        const control=button("",()=>{if(leave())showBinary(path,entry);},"workspace-tree-file workspace-tree-binary");
+        control.setAttribute("aria-label",`${entry.name}, ${kindOf(path)}`);control.dataset.path=path;
+        const name=el("span",null,"workspace-binary-name");name.append(fileIcon(path),label);
+        control.append(name,caption);li.append(control);
       }
       li.dataset.name=entry.name.toLowerCase();
       return li;
@@ -198,7 +244,7 @@
       view={kind:"folder",path};mark(path);
       const controls=[button("Copy path",()=>copyPath(path))];
       if(writable)controls.push(button("New file here",()=>createForm("file")),button("Rename or move",()=>renameForm(path,"folder")),button("Move to trash",()=>void trash(path)));
-      detail.replaceChildren(header(base(path),path,...controls),el("p",writable?"New files and folders go in this folder.":"Folder selected.","note"));
+      paint(header(base(path),path,...controls),el("p",writable?"New files and folders go in this folder.":"Folder selected.","note"));
     }
     // Encrypted notes open in Notes; the explorer never shows their text.
     function showSealed(path){
@@ -209,8 +255,122 @@
       const card=el("div",null,"workspace-sealed");
       const badge=el("span",null,"vault-seal");badge.append(lockIcon(),el("span","Encrypted on disk"));
       card.append(badge,el("p","This note is stored encrypted. Agents, terminals and other apps on the host only see ciphertext. Open it in Notes to read or edit it."));
-      detail.replaceChildren(header(base(path).replace(/\.md\.enc$/i,""),path,...controls),card);
+      paint(header(base(path).replace(/\.md\.enc$/i,""),path,...controls),card);
     }
+    async function fetchFile(path){
+      const reply=await call({op:"download",path});
+      return {...reply,bytes:bytesOf(reply.data)};
+    }
+    async function download(path,cached){
+      const token=epoch;
+      try{
+        if(!cached)say("Preparing download…");
+        const file=cached||await fetchFile(path);
+        if(token!==epoch)return;
+        saveBlob(base(path),new Blob([file.bytes],{type:"application/octet-stream"}));
+        if(!cached)say("");
+      }catch(error){failed(error,token);}
+    }
+    // Files that are not text: details, a picture when it is one, and a download.
+    function showBinary(path,entry){
+      const mine=++viewSeq, token=epoch;
+      view={kind:"binary",path};mark(path);folder=parent(path);crumbs();say("");
+      let cached=null;
+      const controls=[];
+      if(entry.downloadable)controls.push(button("Download",()=>void download(path,cached),"primary"));
+      controls.push(button("Copy path",()=>copyPath(path)));
+      if(writable)controls.push(button("Rename or move",()=>renameForm(path,"file")),button("Move to trash",()=>void trash(path)));
+      const card=el("div",null,"workspace-binary"), facts=el("dl",null,"workspace-binary-facts");
+      for(const [term,value] of [["Type",kindOf(path)],["Size",size(entry.size)]]){facts.append(el("dt",term),el("dd",value));}
+      const art=el("div",null,"workspace-binary-art");art.append(fileIcon(path));
+      card.append(art,facts);
+      const note=el("p",null,"note");
+      if(!entry.downloadable)note.textContent="Files over 4 MB can't be opened or downloaded here. Copy them on the host instead.";
+      else if(entry.size>1024*1024&&!imageType(path))note.textContent="This file has no preview here. Download it to open it on your device.";
+      else if(!imageType(path))note.textContent="This file type has no preview here. Download it to open it on your device.";
+      card.append(note);
+      paint(header(base(path),path,...controls),card);
+      if(!entry.downloadable||!imageType(path))return;
+      const frame=el("figure",null,"workspace-image is-loading");frame.setAttribute("aria-busy","true");
+      frame.append(el("span","Loading preview…","note"));art.replaceWith(frame);note.remove();
+      fetchFile(path).then(file=>{
+        if(token!==epoch||mine!==viewSeq)return;
+        cached=file;frame.removeAttribute("aria-busy");
+        if(!file.image){frame.replaceChildren(el("span","This file is not a picture it can show. Download it to check it.","note"));frame.classList.remove("is-loading");return;}
+        shownUrl=URL.createObjectURL(new Blob([file.bytes],{type:file.mime}));
+        const img=el("img");img.alt=base(path);img.decoding="async";
+        img.onload=()=>{frame.classList.remove("is-loading");caption.textContent=`${img.naturalWidth} × ${img.naturalHeight} px`;};
+        img.onerror=()=>{frame.classList.remove("is-loading");frame.replaceChildren(el("span","The picture could not be shown. Download it to open it.","note"));};
+        const caption=el("figcaption");img.src=shownUrl;frame.replaceChildren(img,caption);
+      },error=>{
+        if(token!==epoch||mine!==viewSeq)return;
+        frame.classList.remove("is-loading");frame.removeAttribute("aria-busy");frame.replaceChildren(el("span",error.message,"note"));
+      });
+    }
+    async function uploadOne(file,where){
+      const data=await asBase64(file);
+      for(let n=1;n<=50;n++){
+        const name=n===1?file.name:withNumber(file.name,n);
+        try{return {...await call({op:"upload",path:join(where,name),data}),renamed:n>1};}
+        catch(error){if(error.status!==409)throw error;}
+      }
+      throw Error(`${file.name} already exists many times over. Rename it first.`);
+    }
+    async function uploadFiles(list,where){
+      if(!writable||uploading||!list.length)return;
+      const token=epoch, big=list.filter(file=>file.size>MAX_UPLOAD), ready=list.filter(file=>file.size<=MAX_UPLOAD);
+      uploading=true;upload.disabled=true;
+      const meter=el("progress");meter.max=ready.length||1;meter.value=0;meter.className="workspace-upload-meter";
+      const done=[];let renamed=0,sealedCount=0,failure=null;
+      try{
+        for(const [i,file] of ready.entries()){
+          if(token!==epoch)return;
+          status.replaceChildren(`Uploading ${i+1} of ${ready.length}: ${file.name}`,meter);
+          try{
+            const reply=await uploadOne(file,where);
+            done.push(reply.path);renamed+=reply.renamed?1:0;sealedCount+=reply.sealed?1:0;
+          }catch(error){if(error.status===401||error.status===403)throw error;failure??=error.message;}
+          meter.value=i+1;
+        }
+        if(token!==epoch)return;
+        if(done.length){
+          if(where)await openFolder(where);
+          await refresh();
+          folder=where;crumbs();
+          for(const path of done)tree.querySelector(`[data-path="${CSS.escape(path)}"]`)?.classList.add("is-new");
+          mark(done.at(-1));
+        }
+        const parts=[];
+        if(done.length)parts.push(done.length===1?`Uploaded ${base(done[0])}.`:`Uploaded ${done.length} files.`);
+        if(sealedCount)parts.push(sealedCount===1?"The note was encrypted in Private.":`${sealedCount} notes were encrypted in Private.`);
+        if(renamed)parts.push(renamed===1?"One got a number added because the name was taken.":`${renamed} got a number added because the names were taken.`);
+        if(big.length)parts.push(big.length===1?`${big[0].name} is over 4 MB and was skipped.`:`${big.length} files over 4 MB were skipped.`);
+        if(failure)parts.push(failure);
+        say(parts.join(" "));
+      }catch(error){failed(error,token);}
+      finally{uploading=false;upload.disabled=false;}
+    }
+    // Drop files on the explorer to upload them into the folder under the pointer.
+    let dragDepth=0;
+    const carriesFiles=event=>writable&&!uploading&&[...(event.dataTransfer?.types||[])].includes("Files");
+    const dropFolder=event=>{
+      const target=event.target.closest?.("[data-kind=folder]");
+      return target&&tree.contains(target)?target.dataset.path:folder;
+    };
+    function markDrop(path){
+      for(const node of tree.querySelectorAll(".is-drop-target"))node.classList.remove("is-drop-target");
+      if(path)tree.querySelector(`[data-kind=folder][data-path="${CSS.escape(path)}"]`)?.classList.add("is-drop-target");
+      dropHint.textContent=`Drop to upload into ${path||"Files"}`+(isPrivate(path)?". Notes are encrypted.":"");
+    }
+    function endDrag(){dragDepth=0;layout.classList.remove("is-dropping");dropHint.hidden=true;markDrop(null);}
+    layout.addEventListener("dragenter",event=>{if(!carriesFiles(event))return;event.preventDefault();dragDepth++;layout.classList.add("is-dropping");dropHint.hidden=false;markDrop(dropFolder(event));});
+    layout.addEventListener("dragover",event=>{if(!carriesFiles(event))return;event.preventDefault();event.dataTransfer.dropEffect="copy";markDrop(dropFolder(event));});
+    layout.addEventListener("dragleave",event=>{if(!carriesFiles(event))return;if(--dragDepth<=0)endDrag();});
+    layout.addEventListener("drop",event=>{
+      if(!carriesFiles(event))return;
+      event.preventDefault();const where=dropFolder(event);endDrag();
+      if(leave())void uploadFiles([...event.dataTransfer.files],where);
+    });
     async function openFile(path,edit=false){
       if(sealed(path)){if(leave())showSealed(path);return;}
       if(!leave())return;
@@ -226,7 +386,7 @@
     }
     function renderFile(){
       const {path,text}=view, rich=markdown(path)&&typeof window.renderChatMarkdown==="function";
-      const controls=[button("Copy path",()=>copyPath(path))];
+      const controls=[button("Copy path",()=>copyPath(path)),button("Download",()=>saveBlob(base(path),new Blob([text],{type:"text/plain"})))];
       if(rich)controls.push(button(view.source?"Show rendered":"Show source",()=>{view.source=!view.source;renderFile();}));
       if(writable)controls.push(button("Edit",startEdit),button("Rename or move",()=>renameForm(path,"file")),button("Move to trash",()=>void trash(path)));
       const body=el("div",null,"workspace-viewer-body");
@@ -236,7 +396,7 @@
         if(front){const props=el("pre",front,"workspace-front-matter");props.setAttribute("aria-label","Note properties");body.append(props);}
         window.renderChatMarkdown(rendered,rest);body.append(rendered);
       }else body.append(codeView(text));
-      detail.replaceChildren(header(base(path),path,...controls),body);
+      paint(header(base(path),path,...controls),body);
     }
     function startEdit(){
       const editor=el("textarea",null,"workspace-editor");editor.value=view.text;editor.spellcheck=markdown(view.path);
@@ -246,7 +406,7 @@
       const notice=el("div",null,"workspace-conflict");notice.hidden=true;notice.setAttribute("role","alert");
       editor.onkeydown=event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="s"){event.preventDefault();void saveEdit();}};
       Object.assign(view,{editing:true,editor,notice});
-      detail.replaceChildren(header(base(view.path),view.path,save,cancel),notice,editor);
+      paint(header(base(view.path),view.path,save,cancel),notice,editor);
       editor.focus();
     }
     async function saveEdit(){
@@ -274,7 +434,7 @@
       const submit=el("button",submitLabel,"primary");submit.type="submit";
       form.append(caption,submit,button("Cancel",blank));
       form.onsubmit=event=>{event.preventDefault();void onsubmit(input.value.trim());};
-      detail.replaceChildren(header(title,""),form);input.focus();input.select();
+      paint(header(title,""),form);input.focus();input.select();
     }
     function createForm(kind){
       const where=folder||"Files", file=kind==="file";
@@ -345,7 +505,7 @@
           names.append(el("span",entry.original),el("small",`${entry.kind==="directory"?"Folder":"File"}, ${when.format(new Date(entry.trashed_at))}`));
           li.append(names,button("Restore",()=>void restore(entry.id)));list.append(li);
         }
-        detail.replaceChildren(header("Trash","",button("Close",blank)),
+        paint(header("Trash","",button("Close",blank)),
           reply.entries.length?list:el("p","Trash is empty.","note"),
           el("p","Trashed items stay in the hidden .trash folder of this workspace until someone removes them on the host.","note"));
       }catch(error){failed(error,token,()=>void showTrash());}
