@@ -1,6 +1,7 @@
 //! Markdown vault index for the Notes view. Notes are the `.md` files of the
-//! profile workspace; this module only reads them through `WorkspaceFiles`.
-use super::workspace_files::WorkspaceFiles;
+//! profile workspace, plus encrypted `.md.enc` notes in its `Private` folder;
+//! this module only reads them through `WorkspaceFiles`.
+use super::{workspace_files::WorkspaceFiles, workspace_seal::is_sealed};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -28,6 +29,8 @@ pub(super) struct NoteInfo {
     pub folder: String,
     pub tags: Vec<String>,
     pub pinned: bool,
+    /// Stored encrypted on disk.
+    pub sealed: bool,
     pub links: Vec<Link>,
 }
 
@@ -42,6 +45,8 @@ pub(super) struct Vault {
     pub notes: Vec<NoteInfo>,
     pub tags: Vec<TagCount>,
     pub truncated: bool,
+    /// Encrypted notes this server's key cannot open.
+    pub locked: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -187,6 +192,11 @@ fn wikilinks(line: &str, into: &mut Vec<String>) {
 
 fn stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
+    let name = if is_sealed(name) {
+        &name[..name.len() - 4]
+    } else {
+        name
+    };
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".markdown") {
         &name[..name.len() - 9]
@@ -264,6 +274,7 @@ fn note(path: &str, text: &str) -> NoteInfo {
         folder: folder(path).to_owned(),
         tags,
         pinned,
+        sealed: is_sealed(path),
         links: targets
             .into_iter()
             .map(|target| Link {
@@ -306,12 +317,15 @@ pub(super) fn build(documents: &[(String, String)], truncated: bool) -> Vault {
         notes,
         tags,
         truncated,
+        locked: 0,
     }
 }
 
 pub(super) fn index(files: &WorkspaceFiles) -> Result<Vault> {
-    let (documents, truncated) = files.walk_markdown(MAX_NOTES, MAX_BYTES)?;
-    Ok(build(&documents, truncated))
+    let walk = files.walk_markdown(MAX_NOTES, MAX_BYTES)?;
+    let mut vault = build(&walk.documents, walk.truncated);
+    vault.locked = walk.locked;
+    Ok(vault)
 }
 
 fn snippet(text: &str, at: usize) -> String {
@@ -394,8 +408,14 @@ pub(super) fn search(
     tag_filter: Option<&str>,
     pinned_only: bool,
 ) -> Result<Found> {
-    let (documents, truncated) = files.walk_markdown(MAX_NOTES, MAX_BYTES)?;
-    find(&documents, truncated, query, tag_filter, pinned_only)
+    let walk = files.walk_markdown(MAX_NOTES, MAX_BYTES)?;
+    find(
+        &walk.documents,
+        walk.truncated,
+        query,
+        tag_filter,
+        pinned_only,
+    )
 }
 
 #[cfg(test)]
@@ -499,6 +519,31 @@ mod tests {
         assert!(find(&documents, false, &"a ".repeat(9), None, false).is_err());
         assert!(find(&documents, false, "", Some("bad tag!"), false).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn encrypted_notes_keep_titles_and_links() {
+        let vault = build(
+            &docs(&[
+                ("Plan.md", "[[Launch]] [[Private/Launch.md]]"),
+                ("Private/Launch.md.enc", "[[Plan]]"),
+            ]),
+            false,
+        );
+        let launch = &vault.notes[1];
+        assert_eq!(launch.title, "Launch");
+        assert_eq!(launch.folder, "Private");
+        assert!(launch.sealed && !vault.notes[0].sealed);
+        assert_eq!(launch.links[0].resolved.as_deref(), Some("Plan.md"));
+        let resolved = vault.notes[0]
+            .links
+            .iter()
+            .map(|l| l.resolved.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            resolved,
+            [Some("Private/Launch.md.enc"), Some("Private/Launch.md.enc")]
+        );
     }
 
     #[test]

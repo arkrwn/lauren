@@ -167,7 +167,7 @@ impl std::fmt::Display for Conflict {
 }
 impl std::error::Error for Conflict {}
 
-fn owned_private(meta: &fs::Metadata, is_directory: bool) -> bool {
+pub(super) fn owned_private(meta: &fs::Metadata, is_directory: bool) -> bool {
     meta.uid() == rustix::process::geteuid().as_raw()
         && if is_directory {
             meta.is_dir() && meta.permissions().mode() & 0o777 == 0o700
@@ -176,7 +176,7 @@ fn owned_private(meta: &fs::Metadata, is_directory: bool) -> bool {
         }
 }
 
-fn inspect_file(path: &Path) -> Result<bool> {
+pub(super) fn inspect_file(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(
@@ -190,7 +190,7 @@ fn inspect_file(path: &Path) -> Result<bool> {
     }
 }
 
-fn read_key(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
+pub(super) fn read_key(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
     use rustix::fs::{Mode, OFlags};
     let fd = rustix::fs::open(
         path,
@@ -209,7 +209,7 @@ fn read_key(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
     Ok(key)
 }
 
-fn create_key(dir: &Path, path: &Path) -> Result<()> {
+pub(super) fn create_key(dir: &Path, path: &Path) -> Result<()> {
     let mut key = Zeroizing::new([0_u8; 32]);
     random(&mut *key)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -240,7 +240,7 @@ fn create_db(dir: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn random(buffer: &mut [u8]) -> Result<()> {
+pub(super) fn random(buffer: &mut [u8]) -> Result<()> {
     SystemRandom::new()
         .fill(buffer)
         .map_err(|_| anyhow::anyhow!("Secure randomness unavailable."))
@@ -357,7 +357,7 @@ fn validate(content: &Content) -> Result<()> {
     Ok(())
 }
 
-fn derive(root: &[u8], purpose: &[u8], fields: &[&[u8]]) -> [u8; 32] {
+pub(super) fn derive(root: &[u8], purpose: &[u8], fields: &[&[u8]]) -> [u8; 32] {
     let key = hmac::Key::new(hmac::HMAC_SHA256, root);
     let mut ctx = hmac::Context::with_key(&key);
     ctx.update(purpose);

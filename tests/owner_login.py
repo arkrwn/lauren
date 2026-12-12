@@ -147,6 +147,39 @@ with tempfile.TemporaryDirectory(prefix="lauren-owner-") as scratch:
             assert status == 200 and trashed["entries"][0]["original"] == "Fixture notes/Roadmap.md", trashed
             status, _, restored = files("restore", id=trashed["entries"][0]["id"])
             assert status == 200 and restored["path"] == "Fixture notes/Roadmap.md", restored
+            # Private notes: encrypted on disk, readable and searchable here.
+            workspace = example.parent
+            assert files("mkdir", path="Private")[0] == 200
+            secret = "# Launch\nfixture embargo date #ops\n"
+            status, _, sealed = files("write", path="Private/Launch.md", text=secret)
+            assert status == 400 and ".md.enc" in sealed["error"], (status, sealed)
+            status, _, sealed = files("write", path="Private/Launch.md.enc", text=secret)
+            assert status == 200 and sealed["sealed"] is True, (status, sealed)
+            raw = (workspace / "Private" / "Launch.md.enc").read_bytes()
+            assert b"embargo" not in raw and raw.startswith(b"LRNVLT01"), raw[:16]
+            vault_key = state / "private-notes" / "vault.key"
+            assert vault_key.stat().st_mode & 0o777 == 0o600 and vault_key.stat().st_size == 32
+            status, _, opened = files("preview", path="Private/Launch.md.enc")
+            assert status == 200 and opened["text"] == secret and opened["sealed"] is True
+            status, _, found = files("search", query="embargo")
+            assert status == 200 and found["hits"][0]["path"] == "Private/Launch.md.enc", found
+            status, _, vault = files("vault")
+            private = next(n for n in vault["notes"] if n["path"] == "Private/Launch.md.enc")
+            assert private["sealed"] is True and private["title"] == "Launch" and vault["locked"] == 0
+            status, _, moved = files("rename", path="Fixture notes/Roadmap.md", to="Private/Roadmap.md")
+            assert status == 200 and moved["path"] == "Private/Roadmap.md.enc", (status, moved)
+            assert not (workspace / "Fixture notes" / "Roadmap.md").exists()
+            assert b"More." not in (workspace / "Private" / "Roadmap.md.enc").read_bytes()
+            status, _, moved = files("rename", path="Private/Roadmap.md.enc", to="Fixture notes/Roadmap.md")
+            assert status == 200 and moved["path"] == "Fixture notes/Roadmap.md", (status, moved)
+            assert "More." in (workspace / "Fixture notes" / "Roadmap.md").read_text()
+            assert files("rename", path="Private", to="Archive")[0] == 400
+            (workspace / "Private" / "Broken.md.enc").write_bytes(b"LRNVLT01" + b"\0" * 40)
+            (workspace / "Private" / "Broken.md.enc").chmod(0o600)
+            assert files("preview", path="Private/Broken.md.enc")[0] == 423
+            status, _, vault = files("vault")
+            assert status == 200 and vault["locked"] == 1, vault
+            assert files("trash", path="Private/Broken.md.enc")[0] == 200
             assert files("write", path="../escape.md", text="x")[0] in (400, 404)
             assert request(origin, "/api/workspace/files", {**base, "op": "write", "path": "x.md", "text": "x"})[0] == 401
         status, _, created = request(origin, "/api/workspace/notes",

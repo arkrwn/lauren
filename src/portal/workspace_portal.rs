@@ -369,7 +369,8 @@ pub(super) async fn files(
                     Err(reply) => return Ok(reply),
                 };
                 let protected = protected.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                file_reply(&root, &protected, request, writable)
+                let keys = directory(&path)?;
+                file_reply(&root, &protected, &keys, request, writable)
             })
     })
     .await
@@ -389,11 +390,26 @@ pub(super) async fn files(
 fn file_reply(
     root: &Path,
     protected: &[&Path],
+    keys: &Path,
     request: FilesRequest,
     writable: bool,
 ) -> Result<Reply> {
-    use super::{workspace_files::Conflict, workspace_vault};
+    use super::{
+        workspace_files::Conflict,
+        workspace_seal::{Locked, Seal},
+        workspace_vault,
+    };
     let explorer = super::workspace_files::WorkspaceFiles::open(root, protected)?;
+    // The key is made on the first change that may encrypt a note. It is never
+    // replaced while encrypted notes exist: a new key could not open them.
+    let mut seal = Seal::load(keys, &request.name, false)?;
+    if seal.is_none()
+        && matches!(request.op, FilesAction::Write | FilesAction::Rename)
+        && !explorer.has_sealed()?
+    {
+        seal = Seal::load(keys, &request.name, true)?;
+    }
+    let explorer = explorer.with_seal(seal);
     let path = request.path.as_str();
     let outcome = match request.op {
         FilesAction::List => explorer.list(path).map(|listing| {
@@ -416,12 +432,12 @@ fn file_reply(
         FilesAction::Write => match request.text.as_deref() {
             Some(text) => explorer
                 .write(path, text, request.revision.as_deref())
-                .map(|doc| json!({"path":doc.path,"revision":doc.revision})),
+                .map(|doc| json!({"path":doc.path,"revision":doc.revision,"sealed":doc.sealed})),
             None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
         FilesAction::Mkdir => explorer.mkdir(path).map(|()| json!({"path":path})),
         FilesAction::Rename => match request.to.as_deref() {
-            Some(to) => explorer.rename(path, to).map(|()| json!({"path":to})),
+            Some(to) => explorer.rename(path, to).map(|moved| json!({"path":moved})),
             None => return Ok(error(StatusCode::BAD_REQUEST, "Invalid Files request.")),
         },
         FilesAction::Trash => explorer.trash(path).map(|id| json!({"id":id})),
@@ -434,6 +450,7 @@ fn file_reply(
     };
     Ok(match outcome {
         Ok(value) => data(StatusCode::OK, value),
+        Err(e) if e.is::<Locked>() => error(StatusCode::LOCKED, &e.to_string()),
         Err(e) if e.is::<Conflict>() => error(
             StatusCode::CONFLICT,
             "That entry changed or already exists. Reload and try again.",
