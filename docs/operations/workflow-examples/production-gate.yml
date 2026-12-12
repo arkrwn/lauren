@@ -113,6 +113,7 @@ jobs:
           node tests/durable_tasks_browser.cjs "$binary"
           python3 tests/access_portal.py "$binary"
           python3 tests/portal_cli.py "$binary"
+          python3 tests/portal_terminal_stream.py "$binary"
           python3 tests/a2a_local.py "$binary"
           python3 tests/lauren_maintenance.py
       - name: Package and check the workflow's Linux binary
