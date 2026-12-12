@@ -260,6 +260,8 @@ function stopPreview() {
   $("qr").removeAttribute("src");
   $("qr").hidden = true;
 }
+// A note the File Explorer asked Notes to open next.
+let ownerNotePending = null;
 function showPanel(view) {
   if (view !== "chat") stopInspectorWhatsApp();
   if (view !== "chat") window.laurenChatWorkspace?.close();
@@ -362,7 +364,10 @@ function showPanel(view) {
   } else clearAccountSecrets();
   if (view === "users-groups") void loadTeamSettings();
   if (view === "tasks" && selected) showTaskView(taskView);
-  if (view === "notes" && selected && ownerAccounts) ownerNotes?.open(selected);
+  if (view === "notes" && selected && ownerAccounts) {
+    ownerNotes?.open(selected, ownerNotePending);
+    ownerNotePending = null;
+  }
   if (view === "files" && selected && ownerAccounts) ownerFiles?.open(selected);
   if (view === "terminal" && selected && ownerAccounts) void ownerTerminal?.check();
   if (view === "chat" && selected) {
@@ -3024,9 +3029,14 @@ const notesRequest=body=>api("workspace/notes",body);
 const filesRequest=body=>api("workspace/files",body);
 const ownerNotes=window.laurenWorkspaceVault?.mount($("owner-notes"),{files:filesRequest,notes:notesRequest});
 const memberNotes=window.laurenWorkspaceVault?.mount($("member-notes"),{files:filesRequest,notes:notesRequest});
-const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest);
+const ownerFiles=window.laurenWorkspaceFiles?.mount($("owner-files"),filesRequest,{openNote:path=>{ownerNotePending=path;navigate("notes");}});
 const ownerTerminal=window.laurenOwnerTerminal?.mount($("owner-terminal"),(op,body)=>api("workspace/terminal/"+op,body));
-const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest);
+const memberFiles=window.laurenWorkspaceFiles?.mount($("member-files"),filesRequest,{openNote:path=>{
+  const notes=$("member-notes");
+  if(notes.hidden||!memberNotes)return;
+  memberNotes.open(notes.dataset.profile,path);
+  notes.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"start"});
+}});
 const memberTasks=window.laurenMemberTasks?.mount($("member-tasks"),body=>api("workspace/tasks",body));
 async function refreshTasks() {
   clearTimeout(taskTimer);
@@ -4316,6 +4326,7 @@ function showTeamEntry(info) {
   });
   $("team-knowledge").hidden=phase!==2 || !member?.knowledge;
   $("member-notes").hidden=phase!==2 || !(member?.workspace?.includes("notes") || member?.workspace?.includes("files"));
+  $("member-notes").dataset.profile=member?.profile??"";
   if(!$("member-notes").hidden) memberNotes?.open(member.profile);
   else memberNotes?.clear();
   $("member-files").hidden=phase!==2 || !member?.workspace?.includes("files");

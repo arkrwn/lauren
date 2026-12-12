@@ -346,7 +346,7 @@
       download(fileName(loaded.title),noteMarkdown(loaded));
     });
     const exportAll=button("Export all",()=>void exportEverything());
-    const moveNote=button("Move to vault",()=>void moveToVault());
+    const moveNote=button("Move to Private folder",()=>void moveToVault());
     const close=button("Close editor",()=>{visual=false;visualUI.clear();editor.hidden=true;title.value=body.value="";formattingUI.clear();current=null;backlinks=[];editing=false;provenance.textContent="";preview.replaceChildren();links.replaceChildren();draw();});
     status.setAttribute("role","status");
     status.className="notes-status";
@@ -554,12 +554,12 @@
       }catch(error){if(mark===generation)failed(error);}
       finally {if(mark===generation)busy=save.disabled=remove.disabled=false;}
     }
-    // The vault keeps notes as plain Markdown files; this copies the saved
-    // version there first and removes the encrypted copy only after that works.
+    // This copies the saved version into the vault's Private folder, where it
+    // stays encrypted, and removes the old copy only after that works.
     async function moveToVault() {
       if(!scope||!current||!loaded||busy||typeof options.moveToVault!=="function")return;
       if(title.value!==loaded.title||body.value!==loaded.markdown){status.textContent="Save the note before moving it.";return;}
-      if(!confirm("Move this note to the vault? It will be stored as a plain Markdown file in the workspace."))return;
+      if(!confirm("Move this note to the Private folder? It stays encrypted there and opens with your other notes."))return;
       const mark=++generation,name=scope,target={...current};
       busy=save.disabled=remove.disabled=moveNote.disabled=true;
       status.textContent="Moving note…";
@@ -569,7 +569,7 @@
         if(mark!==generation)return;
         await request({name,op:"delete",...target});
         if(mark!==generation)return;
-        busy=false;close.click();status.textContent="Moved to "+path+" in the vault.";
+        busy=false;close.click();status.textContent="Moved to "+path.replace(/\.md\.enc$/i,"")+".";
         await load(mark,name);
       } catch(error) {
         if(mark!==generation)return;

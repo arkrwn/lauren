@@ -1,12 +1,29 @@
 (() => {
   "use strict";
   // Notes vault: Markdown files in the profile workspace, laid out like a
-  // desktop notes app. Files stay plain .md so other editors can open them.
+  // desktop notes app. Files stay plain .md so other editors can open them,
+  // except notes in the Private folder, which the server keeps encrypted as
+  // .md.enc files.
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=text;if(cls)node.className=cls;return node;};
   const button=(label,click,cls)=>{const b=el("button",label,cls);b.type="button";b.onclick=click;return b;};
   const join=(...parts)=>parts.filter(Boolean).join("/");
   const parent=path=>path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
-  const stem=path=>path.split("/").at(-1).replace(/\.(md|markdown)$/i,"");
+  const NOTE_EXT=/\.(md|markdown)(\.enc)?$/i;
+  const stem=path=>path.split("/").at(-1).replace(NOTE_EXT,"");
+  const PRIVATE="Private";
+  const isPrivate=path=>path===PRIVATE||path.startsWith(PRIVATE+"/");
+  const isSealed=path=>/\.md\.enc$/i.test(path);
+  const noteExt=folder=>isPrivate(folder)?".md.enc":".md";
+  const shown=path=>path.replace(/\.enc$/i,"");
+  const SVG="http://www.w3.org/2000/svg";
+  function lockIcon(cls="vault-lock"){
+    const svg=document.createElementNS(SVG,"svg");
+    svg.setAttribute("viewBox","0 0 16 16");svg.setAttribute("aria-hidden","true");svg.setAttribute("focusable","false");svg.setAttribute("class",cls);
+    const body=document.createElementNS(SVG,"rect");
+    for(const [k,v] of Object.entries({x:"3",y:"7",width:"10",height:"7.5",rx:"2"}))body.setAttribute(k,v);
+    const shackle=document.createElementNS(SVG,"path");shackle.setAttribute("d","M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2");
+    svg.append(body,shackle);return svg;
+  }
   const MAX_TABS=8, SAVE_DELAY=1000, INDEX_DELAY=2500, MAX_CHARS=200000;
   const TAG=/^[\p{L}\p{N}_\/-]{1,64}$/u;
 
@@ -76,29 +93,38 @@
     const status=el("p",null,"vault-status");status.setAttribute("role","status");
     // Sidebar
     const sideHead=el("header",null,"vault-side-head"), sideTools=el("div",null,"vault-side-tools");
-    const newNote=button("New note",()=>void createNote()), switcherOpen=button("Quick switcher",()=>openSwitcher());
+    const newNote=button("New note",()=>void createNote(),"primary"), switcherOpen=button("Quick switcher",()=>openSwitcher());
+    const newPrivate=button("",()=>void createNote("Untitled","",PRIVATE),"vault-new-private");
+    newPrivate.append(lockIcon(),el("span","Private note"));newPrivate.title="New note in the Private folder, encrypted on disk";
     switcherOpen.setAttribute("aria-keyshortcuts","Control+O");
     const search=el("input");search.type="search";search.placeholder="Search notes";search.maxLength=256;search.setAttribute("aria-label","Search notes");
     const results=el("ul",null,"vault-results"), pinnedList=el("ul",null,"vault-pinned"), tagBar=el("div",null,"vault-tags"), tree=el("ul",null,"vault-tree");
     const pinnedHead=el("h3","Pinned"), tagsHead=el("h3","Tags"), treeHead=el("h3","Notes"), truncatedNote=el("p",null,"note");
+    const lockedNote=el("p",null,"vault-locked");lockedNote.hidden=true;lockedNote.setAttribute("role","note");
     const legacyOpen=button("Private notes (encrypted)",()=>void showLegacy(),"vault-legacy-open");
     results.setAttribute("aria-label","Search results");tree.setAttribute("aria-label","Notes by folder");
     tagBar.setAttribute("role","group");tagBar.setAttribute("aria-label","Filter by tag");
-    sideTools.append(newNote,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
-    side.append(sideHead,search,results,pinnedHead,pinnedList,tagsHead,tagBar,treeHead,truncatedNote,tree,legacyOpen);
+    sideTools.append(newNote,newPrivate,switcherOpen);sideHead.append(el("h2","Notes"),sideTools);
+    side.append(sideHead,search,results,pinnedHead,pinnedList,tagsHead,tagBar,treeHead,truncatedNote,lockedNote,tree,legacyOpen);
     // Center: tabs, note header, properties, editor
     const tabs=el("div",null,"vault-tabs");tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","Open notes");
     const noteView=el("div",null,"vault-note"), empty=el("div",null,"vault-empty");
     const titleInput=el("input",null,"vault-title");titleInput.setAttribute("aria-label","Note title");titleInput.maxLength=120;
     const pathLine=el("small",null,"vault-path"), modes=el("div",null,"vault-modes"), noteActions=el("div",null,"vault-actions");
+    const sealBadge=el("span",null,"vault-seal");sealBadge.append(lockIcon(),el("span","Encrypted on disk"));
+    sealBadge.title="Agents, terminals and other apps only see ciphertext. Lauren opens it here.";
+    const plainWarning=el("div",null,"vault-plain-warning");plainWarning.setAttribute("role","note");
+    const encryptNow=button("Encrypt now",()=>void encryptActive(),"primary");
+    plainWarning.append(el("p","This note is in Private but is still plain text on disk."),encryptNow);
     modes.setAttribute("role","group");modes.setAttribute("aria-label","Editing mode");
     const sourceMode=button("Source",()=>setMode("source")), visualMode=button("Visual",()=>setMode("visual")), previewMode=button("Preview",()=>setMode("preview"));
     previewMode.setAttribute("aria-keyshortcuts","Control+E");
     modes.append(sourceMode,visualMode,previewMode);
     const copyPath=button("Copy path",()=>{const tab=active();if(tab)navigator.clipboard?.writeText(tab.path).then(()=>say("Path copied."),()=>say("Copy is not available in this browser."));});
+    const pathRow=el("div",null,"vault-path-row");pathRow.append(sealBadge,pathLine);
     const moveNote=button("Move",()=>moveForm()), trashNote=button("Move to trash",()=>void trashActive());
     noteActions.append(copyPath,moveNote,trashNote);
-    const head=el("header",null,"vault-note-head"), titles=el("div");titles.append(titleInput,pathLine);head.append(titles,modes,noteActions);
+    const head=el("header",null,"vault-note-head"), titles=el("div");titles.append(titleInput,pathRow);head.append(titles,modes,noteActions);
     const props=el("div",null,"vault-props"), tagsLabel=el("label","Tags "), tagsInput=el("input"), pinLabel=el("label"), pinBox=el("input");
     tagsInput.placeholder="work, ideas";tagsInput.autocomplete="off";tagsInput.spellcheck=false;tagsInput.maxLength=600;tagsLabel.append(tagsInput);
     pinBox.type="checkbox";pinLabel.append(pinBox," Pinned");props.append(tagsLabel,pinLabel);
@@ -110,7 +136,7 @@
     const formattingUI=editing?.formatting?editing.formatting(body):null;
     const visualUI=editing?.visualFormatting?editing.visualFormatting(body,message=>{if(message)say(message);else changed();}):null;
     const formForm=el("form",null,"workspace-form vault-move");formForm.hidden=true;
-    noteView.append(head,props,conflict,formForm);
+    noteView.append(head,plainWarning,props,conflict,formForm);
     if(formattingUI)noteView.append(formattingUI.toolbar,formattingUI.link);
     noteView.append(body,suggest);
     if(visualUI)noteView.append(visualUI.toolbar,visualUI.root);
@@ -131,37 +157,50 @@
 
     let scope="",epoch=0,writable=false,vaultOn=false,legacyOn=false,legacyUI=null,notes=[],tagCounts=[];
     let open=[],current=-1,mode="source",saveTimer=null,indexTimer=null,searchTimer=null,collapsed=new Set(),folderTarget="",suggestion=null;
+    let shownPath=null,pendingPath=null,locked=0;
     const active=()=>open[current]??null;
-    const say=message=>{status.textContent=message||"";};
+    const say=message=>{
+      status.textContent=message||"";
+      status.classList.remove("is-fresh");
+      if(message){void status.offsetWidth;status.classList.add("is-fresh");}
+    };
     const dirty=tab=>compose(tab)!==tab.saved;
 
     function clear(){
       epoch++;clearTimeout(saveTimer);clearTimeout(indexTimer);clearTimeout(searchTimer);
       scope="";writable=vaultOn=legacyOn=false;notes=[];tagCounts=[];open=[];current=-1;folderTarget="";collapsed=new Set();
+      shownPath=null;locked=0;
       search.value="";say("");legacyUI?.clear();legacyUI=null;legacyHost.replaceChildren();legacyHost.hidden=true;
       formattingUI?.clear();visualUI?.clear();closeSuggest();
       if(switcher.open)switcher.close();
       draw();
     }
-    async function boot(name){
-      clear();scope=name;const token=epoch;say("Loading notes…");
+    async function boot(name,path=null){
+      clear();scope=name;pendingPath=path;const token=epoch;say("Loading notes…");frame.setAttribute("aria-busy","true");
       const [listing,legacy]=await Promise.allSettled([requests.files({name,op:"list",path:""}),
         requests.notes?requests.notes({name,op:"search",query:""}):Promise.reject(Error("Private notes unavailable."))]);
       if(token!==epoch)return;
       vaultOn=listing.status==="fulfilled";legacyOn=legacy.status==="fulfilled";
       writable=vaultOn&&listing.value.writable===true;
       if(legacyOn)legacyOpen.textContent=`Private notes (encrypted, ${legacy.value.total??legacy.value.notes.length})`;
+      frame.removeAttribute("aria-busy");
       if(!vaultOn&&!legacyOn){say((listing.reason??legacy.reason).message);draw();return;}
       say("");
       if(vaultOn)await loadIndex(token);
+      if(token!==epoch)return;
       draw();
-      if(!vaultOn&&legacyOn)await showLegacy();
+      const wanted=pendingPath;pendingPath=null;
+      if(wanted&&vaultOn)await openNote(wanted);
+      else if(!vaultOn&&legacyOn)await showLegacy();
     }
     async function loadIndex(token=epoch){
       try{
         const vault=await requests.files({name:scope,op:"vault"});
         if(token!==epoch)return;
         notes=vault.notes;tagCounts=vault.tags;truncatedNote.textContent=vault.truncated?"Showing part of a large vault. Search still covers the notes shown.":"";
+        locked=vault.locked??0;
+        lockedNote.hidden=!locked;
+        lockedNote.textContent=locked===1?"1 private note can't be opened with this server's key.":`${locked} private notes can't be opened with this server's key.`;
         drawSide();drawContext();
       }catch(error){if(token===epoch)fail(error);}
     }
@@ -174,12 +213,15 @@
     // Sidebar
     function noteButton(info){
       const b=button("",()=>void openNote(info.path),"vault-note-link");
-      b.append(el("span",info.title||stem(info.path)));
+      const name=el("span",null,"vault-note-name");name.append(el("span",info.title||stem(info.path)));
+      if(isSealed(info.path)){name.append(lockIcon(),el("span"," (encrypted)","sr-only"));}
+      else if(isPrivate(info.path)){const dot=el("span",null,"vault-plain-dot");dot.title="Not encrypted yet";name.append(dot,el("span"," (not encrypted yet)","sr-only"));}
+      b.append(name);
       if(current>=0&&active()?.path===info.path)b.setAttribute("aria-current","page");
       b.title=info.path;return b;
     }
     function drawSide(){
-      newNote.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
+      newNote.hidden=newPrivate.hidden=!writable;switcherOpen.hidden=search.hidden=!vaultOn;
       legacyOpen.hidden=!legacyOn;legacyOpen.setAttribute("aria-pressed",String(!legacyHost.hidden));
       const pinned=notes.filter(n=>n.pinned);
       pinnedHead.hidden=pinnedList.hidden=!pinned.length;
@@ -202,7 +244,9 @@
       const build=(node,prefix)=>[
         ...[...node.folders].sort(([a],[b])=>a.localeCompare(b)).map(([name,child])=>{
           const path=join(prefix,name), li=el("li"), ul=el("ul"), shut=collapsed.has(path);
-          const toggle=button(name,()=>{folderTarget=path;if(collapsed.has(path))collapsed.delete(path);else collapsed.add(path);drawSide();},"vault-folder");
+          const toggle=button("",()=>{folderTarget=path;if(collapsed.has(path))collapsed.delete(path);else collapsed.add(path);drawSide();},"vault-folder");
+          toggle.append(el("span",name,"vault-folder-name"));
+          if(path===PRIVATE){toggle.classList.add("vault-folder-private");toggle.append(lockIcon());toggle.title="Notes here are encrypted on disk";}
           toggle.setAttribute("aria-expanded",String(!shut));
           if(folderTarget===path)toggle.setAttribute("aria-current","true");
           ul.hidden=shut;ul.append(...build(child,path));li.append(toggle,ul);return li;
@@ -210,7 +254,7 @@
         ...node.notes.sort((a,b)=>stem(a.path).localeCompare(stem(b.path))).map(n=>{const li=el("li");li.append(noteButton(n));return li;}),
       ];
       tree.replaceChildren(...build(root,""));
-      if(vaultOn&&!notes.length)tree.append(el("li",writable?"No notes yet. Start one with New note.":"No notes yet.","note"));
+      if(vaultOn&&!notes.length)tree.append(el("li",writable?"No notes yet. Start one with New note, or a Private note to keep it encrypted.":"No notes yet.","note"));
     }
     async function runSearch(){
       const text=search.value.trim(), token=epoch;
@@ -235,7 +279,11 @@
     // Tabs and editor
     function drawTabs(){
       tabs.replaceChildren(...open.map((tab,index)=>{
-        const wrap=el("div",null,"vault-tab"), pick=button(stem(tab.path)+(dirty(tab)?" •":""),()=>activate(index));
+        const wrap=el("div",null,"vault-tab"), pick=button("",()=>activate(index));
+        if(isSealed(tab.path))pick.append(lockIcon());
+        pick.append(el("span",stem(tab.path)));
+        if(dirty(tab))pick.append(el("span",null,"vault-tab-dirty"),el("span"," (unsaved)","sr-only"));
+        if(tab.fresh){wrap.classList.add("is-new");tab.fresh=false;}
         pick.setAttribute("role","tab");pick.setAttribute("aria-selected",String(index===current));pick.title=tab.path;
         const close=button("×",()=>void closeTab(index),"quiet vault-tab-close");close.setAttribute("aria-label","Close "+stem(tab.path));
         wrap.append(pick,close);return wrap;
@@ -247,11 +295,17 @@
       const tab=active(), showLegacy=!legacyHost.hidden;
       noteView.hidden=!tab||showLegacy;context.hidden=!tab||showLegacy;
       empty.hidden=Boolean(tab)||showLegacy||!scope;
-      empty.replaceChildren(el("h3",notes.length?"Open a note":"Your notes live here"),
-        el("p",!vaultOn?"":writable?"Notes are Markdown files in this workspace. Open one from the list, press Ctrl+O, or start a new note.":"Open a note from the list or press Ctrl+O."));
-      if(!tab)return;
+      const art=el("div",null,"vault-empty-art");art.setAttribute("aria-hidden","true");art.append(el("span"),el("span"),el("span"));
+      empty.replaceChildren(art,el("h3",notes.length?"Open a note":"Your notes live here"),
+        el("p",!vaultOn?"":writable?"Notes are Markdown files in this workspace. Open one from the list, press Ctrl+O, or start a new note. Notes in the Private folder stay encrypted on disk.":"Open a note from the list or press Ctrl+O."));
+      if(!tab){shownPath=null;return;}
+      if(shownPath!==tab.path){
+        shownPath=tab.path;noteView.classList.remove("is-entering");void noteView.offsetWidth;noteView.classList.add("is-entering");
+      }
       titleInput.value=stem(tab.path);titleInput.readOnly=!writable;
-      pathLine.textContent=tab.path;
+      pathLine.textContent=shown(tab.path);
+      sealBadge.hidden=!isSealed(tab.path);
+      plainWarning.hidden=!(writable&&isPrivate(tab.path)&&!isSealed(tab.path)&&/\.(md|markdown)$/i.test(tab.path));
       const p=readProps(tab.front);tagsInput.value=p.tags.join(", ");pinBox.checked=p.pinned;
       tagsInput.disabled=pinBox.disabled=!writable;moveNote.hidden=trashNote.hidden=!writable;
       visualMode.hidden=!writable||!visualUI;sourceMode.hidden=!writable;
@@ -313,10 +367,10 @@
       const info=notes.find(n=>n.path===from);
       const known=info?.links.find(l=>l.target.toLowerCase()===target.toLowerCase());
       if(known?.resolved)return known.resolved;
-      const want=target.toLowerCase().replace(/\.(md|markdown)$/,"");
-      const matches=notes.filter(n=>{const p=n.path.toLowerCase().replace(/\.(md|markdown)$/,"");return p===want||p.split("/").at(-1)===want;});
+      const want=target.toLowerCase().replace(NOTE_EXT,"");
+      const matches=notes.filter(n=>{const p=n.path.toLowerCase().replace(NOTE_EXT,"");return p===want||p.split("/").at(-1)===want;});
       matches.sort((a,b)=>{
-        const exact=x=>x.path.toLowerCase().replace(/\.(md|markdown)$/,"")===want?0:1, near=x=>parent(x.path)===parent(from)?0:1;
+        const exact=x=>x.path.toLowerCase().replace(NOTE_EXT,"")===want?0:1, near=x=>parent(x.path)===parent(from)?0:1;
         return exact(a)-exact(b)||near(a)-near(b)||a.path.length-b.path.length||a.path.localeCompare(b.path);
       });
       return matches[0]?.path??null;
@@ -333,10 +387,10 @@
           try{await requests.files({name:scope,op:"mkdir",path:parts.slice(0,i).join("/")});}
           catch(error){if(error.status!==409)throw error;}
         }
-        const path=parts.join("/")+".md";
+        const path=parts.join("/")+noteExt(parts.slice(0,-1).join("/"));
         await requests.files({name:scope,op:"write",path,text:""});
         if(token!==epoch)return;
-        await loadIndex(token);await openNote(path);say("Created "+path+".");
+        await loadIndex(token);await openNote(path);say("Created "+shown(path)+".");
       }catch(error){if(token===epoch)fail(error);}
     }
     async function openNote(path){
@@ -349,7 +403,7 @@
         const reply=await requests.files({name:scope,op:"preview",path});
         if(token!==epoch)return;
         const parts=splitNote(reply.text);
-        const tab={path:reply.path,front:parts.front,body:parts.body,revision:reply.revision,saved:reply.text,conflict:false,saving:false,again:false};
+        const tab={path:reply.path,front:parts.front,body:parts.body,revision:reply.revision,saved:reply.text,conflict:false,saving:false,again:false,fresh:true};
         tab.saved=compose(tab)===reply.text?reply.text:compose(tab);
         if(open.length>=MAX_TABS){
           const spare=open.findIndex((t,i)=>i!==current&&!dirty(t));
@@ -405,7 +459,9 @@
     }
     function drawSaveState(){
       const tab=active();if(!tab)return;
-      saveState.textContent=!writable?"Read only":tab.conflict?"Not saved":tab.saving?"Saving…":dirty(tab)?"Unsaved changes":"Saved";
+      const state=!writable?"readonly":tab.conflict?"conflict":tab.saving?"saving":dirty(tab)?"dirty":"saved";
+      saveState.dataset.state=state;
+      saveState.textContent={readonly:"Read only",conflict:"Not saved",saving:isSealed(tab.path)?"Encrypting and saving…":"Saving…",dirty:"Unsaved changes",saved:isSealed(tab.path)?"Saved, encrypted":"Saved"}[state];
     }
     function drawConflict(){
       const tab=active();conflict.hidden=!tab?.conflict;if(!tab?.conflict)return;
@@ -440,24 +496,39 @@
       const tab=active(), name=safeName(titleInput.value);
       if(!tab||!writable)return;
       if(!name){titleInput.value=stem(tab.path);return;}
-      const ext=/\.markdown$/i.test(tab.path)?".markdown":".md";
+      const ext=isSealed(tab.path)?".md.enc":/\.markdown$/i.test(tab.path)?".markdown":".md";
       void movePath(tab,join(parent(tab.path),name+ext));
     };
     async function movePath(tab,to){
-      if(to===tab.path)return;
+      if(to===tab.path||(isSealed(tab.path)&&shown(to)===shown(tab.path)))return;
       await save(tab);
       const token=epoch;
       try{
-        await requests.files({name:scope,op:"rename",path:tab.path,to});
+        const was=tab.path, reply=await requests.files({name:scope,op:"rename",path:tab.path,to});
         if(token!==epoch)return;
-        tab.path=to;say("Moved to "+to+".");await loadIndex(token);draw();
+        const moved=reply.path??to;
+        const preview=await requests.files({name:scope,op:"preview",path:moved});
+        if(token!==epoch)return;
+        tab.path=moved;tab.revision=preview.revision;
+        say(isSealed(moved)&&!isSealed(was)?"Encrypted and moved to "+shown(moved)+".":
+          isSealed(was)&&!isSealed(moved)?"Moved to "+moved+". It is now plain text on disk.":"Moved to "+shown(moved)+".");
+        await loadIndex(token);draw();
       }catch(error){if(token!==epoch)return;titleInput.value=stem(tab.path);fail(error);}
     }
     function moveForm(){
       const tab=active();if(!tab)return;
-      const input=el("input"), label=el("label","New path from the workspace root ");input.value=tab.path;input.maxLength=1024;label.append(input);
+      const input=el("input"), label=el("label","New path from the workspace root ");input.value=shown(tab.path);input.maxLength=1024;label.append(input);
       const go=el("button","Move","primary");go.type="submit";
-      formForm.replaceChildren(label,go,button("Cancel",()=>{formForm.hidden=true;}));
+      const hint=el("p",null,"vault-move-hint");hint.setAttribute("aria-live","polite");
+      const update=()=>{
+        const to=input.value.trim(), into=isPrivate(to)&&!isPrivate(tab.path), out=!isPrivate(to)&&isSealed(tab.path);
+        hint.dataset.tone=out?"warn":into?"ok":"";
+        hint.textContent=out?"Moving it out of Private saves it as plain text that agents and other apps can read.":
+          into?"It will be encrypted on disk. No plain copy is kept.":"";
+        hint.hidden=!hint.textContent;go.textContent=out?"Move and decrypt":into?"Move and encrypt":"Move";
+      };
+      input.oninput=update;update();
+      formForm.replaceChildren(label,hint,go,button("Cancel",()=>{formForm.hidden=true;}));
       formForm.onsubmit=event=>{event.preventDefault();formForm.hidden=true;const to=input.value.trim();if(to)void movePath(tab,to);};
       formForm.hidden=false;input.focus();input.select();
     }
@@ -470,7 +541,7 @@
         if(token!==epoch)return;
         open.splice(current,1);current=open.length?Math.min(current,open.length-1):-1;
         await loadIndex(token);draw();
-        say(stem(tab.path)+" moved to trash.");
+        say(stem(tab.path)+" moved to trash."+(isSealed(tab.path)?" It stays encrypted there.":""));
         const undo=button("Undo",async()=>{
           undo.remove();
           try{const back=await requests.files({name:scope,op:"restore",id:reply.id});await loadIndex();await openNote(back.path);say("Restored "+back.path+".");}
@@ -479,12 +550,27 @@
         status.append(" ",undo);
       }catch(error){if(token===epoch)fail(error);}
     }
-    async function createNote(name="Untitled",text=""){
+    async function encryptActive(){
+      const tab=active();if(!tab||!writable||isSealed(tab.path))return;
+      encryptNow.disabled=true;
+      try{await movePath(tab,tab.path.replace(/\.(md|markdown)$/i,".md")+".enc");}
+      finally{encryptNow.disabled=false;}
+    }
+    async function ensureFolder(path){
+      const parts=path.split("/").filter(Boolean);
+      for(let i=1;i<=parts.length;i++){
+        try{await requests.files({name:scope,op:"mkdir",path:parts.slice(0,i).join("/")});}
+        catch(error){if(error.status!==409)throw error;}
+      }
+    }
+    async function createNote(name="Untitled",text="",into=null){
       if(!writable)return null;
-      const folder=folderTarget||parent(active()?.path??""), token=epoch, base=safeName(name)||"Untitled";
+      const folder=into??(folderTarget||parent(active()?.path??"")), token=epoch, base=safeName(name)||"Untitled";
       try{
+        if(into)await ensureFolder(into);
+        if(token!==epoch)return null;
         for(let i=0;i<50;i++){
-          const path=join(folder,(i?`${base} ${i+1}`:base)+".md");
+          const path=join(folder,(i?`${base} ${i+1}`:base)+noteExt(folder));
           try{await requests.files({name:scope,op:"write",path,text});}
           catch(error){if(error.status===409)continue;throw error;}
           if(token!==epoch)return null;
@@ -522,7 +608,7 @@
     function pick(index){
       const s=suggestion;if(!s)return;
       const n=s.hits[index], unique=notes.filter(x=>stem(x.path).toLowerCase()===stem(n.path).toLowerCase()).length===1;
-      const label=unique?stem(n.path):n.path.replace(/\.(md|markdown)$/i,"");
+      const label=unique?stem(n.path):n.path.replace(NOTE_EXT,"");
       const end=body.selectionStart, after=body.value.slice(end).startsWith("]]")?"":"]]";
       body.setRangeText(label+after,s.start,end,"end");
       if(!after)body.setSelectionRange(s.start+label.length+2,s.start+label.length+2);
@@ -576,13 +662,14 @@
     function drawSwitcher(){
       const words=switchInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const hits=notes.filter(n=>words.every(w=>n.path.toLowerCase().includes(w))).slice(0,12);
-      switchItems=hits.map(n=>({label:stem(n.path),hint:n.folder,run:()=>openNote(n.path)}));
+      switchItems=hits.map(n=>({label:stem(n.path),hint:n.folder,sealed:isSealed(n.path),run:()=>openNote(n.path)}));
       const typed=safeName(switchInput.value);
       if(writable&&typed&&!notes.some(n=>stem(n.path).toLowerCase()===typed.toLowerCase()))
         switchItems.push({label:"Create "+typed,hint:"",run:()=>createNote(typed)});
       switchIndex=Math.min(switchIndex,Math.max(0,switchItems.length-1));
       switchList.replaceChildren(...switchItems.map((item,i)=>{
-        const li=el("li"), b=button(item.label,()=>choose(i));
+        const li=el("li"), b=button("",()=>choose(i));
+        const name=el("span",null,"vault-note-name");name.append(el("span",item.label));if(item.sealed)name.append(lockIcon());b.append(name);
         b.setAttribute("role","option");b.setAttribute("aria-selected",String(i===switchIndex));
         if(item.hint)b.append(el("small",item.hint));
         li.append(b);return li;
@@ -618,13 +705,14 @@
       const text=(front.length?"---\n"+front.join("\n")+"\n---\n":"")+heading+content.markdown.replace(/\s*$/,"\n");
       const saved=folderTarget;folderTarget="";
       try{
+        await ensureFolder(PRIVATE);
         for(let i=0;i<50;i++){
-          const path=(i?`${name} ${i+1}`:name)+".md";
+          const path=PRIVATE+"/"+(i?`${name} ${i+1}`:name)+".md.enc";
           try{await requests.files({name:scope,op:"write",path,text});}
           catch(error){if(error.status===409)continue;throw error;}
           scheduleIndex();return path;
         }
-        throw Error("Pick another title, that one is taken in the vault.");
+        throw Error("Pick another title, that one is taken in the Private folder.");
       }finally{folderTarget=saved;}
     }
 
@@ -637,7 +725,7 @@
     });
     window.addEventListener("beforeunload",event=>{if(open.some(dirty)){event.preventDefault();}});
     clear();
-    return {open:name=>void boot(name).catch(fail),clear};
+    return {open:(name,path=null)=>void boot(name,path).catch(fail),clear};
   }
   window.laurenWorkspaceVault={mount};
 })();
