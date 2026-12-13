@@ -24,7 +24,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 cargo test --locked
-for f in src/portal/*.js; do node --check "$f"; done
+for f in src/portal/*.js src/portal/app/*.js; do node --check "$f"; done
 ```
 
 Then run the Python suites listed in `ADR.md` section 3 with

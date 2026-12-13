@@ -37,7 +37,7 @@ src/main.rs, cli_help.rs     Command routing and help
 src/portal/mod.rs            HTTPS server, request gates, routing
 src/portal/*.rs              Settings, accounts, notes, files, terminal, shares, audit
 src/portal/index.html        The whole portal markup
-src/portal/app.js            Main portal logic (Settings, Chat, Memory, Brain Map)
+src/portal/app/NN-*.js       Main portal logic, in ordered parts (see D13)
 src/portal/workspace-*.js    Notes vault, File Explorer and related UI
 src/portal/style.css         All portal styles
 src/settings_store/          Validated TOML transactions (lauren.toml)
@@ -61,7 +61,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 cargo test --locked
-for f in src/portal/*.js; do node --check "$f"; done
+for f in src/portal/*.js src/portal/app/*.js; do node --check "$f"; done
 python3 tests/owner_login.py target/debug/lauren
 python3 tests/access_portal.py target/debug/lauren
 python3 tests/portal_cli.py target/debug/lauren
@@ -162,6 +162,25 @@ mean shared words only, not verified relationships.
 **D12. No automatic CI.** Automatic CI was retired. Run the local gate in
 section 3 before every push.
 
+**D13. `app.js` is split at build time, not in the browser.** The main
+portal script lives in `src/portal/app/` as ordered parts:
+`01-core` (theme, Settings shell, routing, api helpers), `02-mcp`,
+`03-profile` (bot list, profiles, setup wizard, credentials), `04-models`
+(skills, System One, fallback), `05-channels` (Telegram, WhatsApp),
+`06-chat`, `07-tasks` (tasks, skill learning), `08-memory` (memory,
+knowledge, studio, Brain Map, references), `09-operations` (webhook,
+gateway), `10-accounts` (owner, team, account security) and
+`11-inspector` (bot inspector). `mod.rs` serves `/app.js` as
+`concat!(include_str!(...))` of the parts in name order, so the browser
+still gets one classic script with the same globals and load order.
+Separate `<script defer>` files were rejected: function hoisting would no
+longer cross files and network work could run between scripts. Rules:
+each part starts and ends on a whole top level statement, `"use strict"`
+stays only at the top of `01-core.js`, a new part needs a new line in
+the `concat!` list, and the tests that read the script
+(`tests/chat_tab_unlock.cjs`, `tests/access_browser.cjs`) join the parts
+in name order the same way.
+
 ## 6. Status
 
 ### Done (on `main`)
@@ -186,6 +205,9 @@ section 3 before every push.
     highlighted.
   - Memory tabs and Brain Map details restyled to match the Settings sub
     navigation.
+- `app.js` split into 11 parts under `src/portal/app/`, joined at build
+  time into the same `/app.js` (D13). The served script is byte for byte
+  the one from before the split.
 
 ### Not done or not verified
 
@@ -202,4 +224,3 @@ section 3 before every push.
 - Run the browser acceptance scripts against the Settings, Notes and Brain
   Map changes and fix what they find.
 - Add browser tests for Settings page logic (save, reload, revert).
-- Split `app.js` (over 5,000 lines) into modules per Settings area.

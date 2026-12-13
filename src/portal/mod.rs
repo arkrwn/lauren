@@ -852,7 +852,19 @@ impl App {
                 "/app.js" => respond(
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
-                    include_str!("app.js"),
+                    concat!(
+                        include_str!("app/01-core.js"),
+                        include_str!("app/02-mcp.js"),
+                        include_str!("app/03-profile.js"),
+                        include_str!("app/04-models.js"),
+                        include_str!("app/05-channels.js"),
+                        include_str!("app/06-chat.js"),
+                        include_str!("app/07-tasks.js"),
+                        include_str!("app/08-memory.js"),
+                        include_str!("app/09-operations.js"),
+                        include_str!("app/10-accounts.js"),
+                        include_str!("app/11-inspector.js"),
+                    ),
                 ),
                 _ => error(StatusCode::NOT_FOUND, "Not found"),
             };

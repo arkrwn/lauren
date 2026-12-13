@@ -2,7 +2,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const source = fs.readFileSync(require("node:path").join(__dirname, "../src/portal/app.js"), "utf8");
+const appDir = require("node:path").join(__dirname, "../src/portal/app");
+const source = fs.readdirSync(appDir).filter(name => name.endsWith(".js")).sort().map(name => fs.readFileSync(require("node:path").join(appDir, name), "utf8")).join("");
 const form = {elements:{prompt:{value:"first"},context:{checked:false},knowledge:{checked:false},reviewFormat:{checked:false},notes:{checked:false},notesPrivate:{checked:false}}};
 const thread = {turns:[],count:0};
 const received = [];

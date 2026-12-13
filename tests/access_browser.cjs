@@ -31,7 +31,8 @@ const {createInterface} = require("node:readline");
       if(target.origin!==url.origin) return route.abort();
       switch (target.pathname) {
         case "/": return route.fulfill({contentType:"text/html",body:fs.readFileSync(path.join(assets,"index.html"),"utf8").replace('<html lang="en">','<html lang="en" data-access-proxy="true">')});
-        case "/app.js": case "/style.css": case "/voice-ui.js": return route.fulfill({path:path.join(assets,target.pathname.slice(1))});
+        case "/app.js": return route.fulfill({contentType:"text/javascript",body:fs.readdirSync(path.join(assets,"app")).filter(name=>name.endsWith(".js")).sort().map(name=>fs.readFileSync(path.join(assets,"app",name),"utf8")).join("")});
+        case "/style.css": case "/voice-ui.js": return route.fulfill({path:path.join(assets,target.pathname.slice(1))});
       }
       if (target.pathname.startsWith("/api/")) {
         const headers=route.request().headers();
