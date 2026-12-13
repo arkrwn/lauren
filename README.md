@@ -251,21 +251,11 @@ SIEM credential or public audit endpoint. [Audit setup, schema, and TLS samples]
 
 ## Contributing
 
-Work in a small dev branch and follow the [release process](docs/RELEASE-PROCESS.md) before opening a release PR into `main`. Include the test command,
-OS and architecture, and whether you used a fixture or a live service.
-Start with the locked build and formatting checks:
-
-```bash
-cargo fmt --all --check
-cargo test --locked
-cargo build --locked
-```
-
-See [development](docs/DEVELOPMENT.md) for browser tests and packaging. A
-passing simulator does not certify real Slack, Telegram, WhatsApp, hardware
-audio, passkey-manager, or paid-provider flows. For bug reports, include
-`lauren --version`, the commit or release, and a minimal sanitized example.
-Never post credentials, private claim links, or production chat logs.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the checks to run and how
+to open a pull request, and [ADR.md](ADR.md) for how Lauren is built and
+what is still open. Everyone follows the [code of conduct](CODE_OF_CONDUCT.md).
+Changes are listed in [CHANGELOG.md](CHANGELOG.md). Report security problems
+privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

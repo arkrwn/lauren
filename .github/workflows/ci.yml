@@ -1,0 +1,97 @@
+# The local gate from ADR.md section 3, run for every pull request and every
+# push to main. It uses synthetic fixtures only and needs no secrets.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "0"
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-${{ runner.os }}-
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Unit tests
+        run: |
+          umask 077
+          cargo test --locked
+
+      - name: Portal script syntax
+        run: for f in src/portal/*.js src/portal/app/*.js; do node --check "$f"; done
+
+      - name: Portal script fixture
+        run: node tests/chat_tab_unlock.cjs
+
+      - name: Integration suites
+        run: |
+          umask 077
+          for suite in owner_login access_portal portal_cli portal_terminal_stream \
+              automatic_memory knowledge_models provider_access a2a_local; do
+            echo "::group::$suite"
+            python3 "tests/$suite.py" target/debug/lauren
+            echo "::endgroup::"
+          done
+          python3 tests/lauren_maintenance.py
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-v1
+
+      - name: Install cargo-audit
+        run: command -v cargo-audit || cargo install cargo-audit --locked
+
+      - name: Audit Cargo.lock
+        run: cargo audit

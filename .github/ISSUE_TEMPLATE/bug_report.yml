@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in Lauren does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not post credentials, tokens, claim links, chat logs or customer data.
+        Security problems go to private reporting, see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `lauren --version`, and the commit or release.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: OS, architecture, and how you installed Lauren.
+      placeholder: Ubuntu 24.04, x86_64, cargo install from main
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sanitized example that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or `lauren doctor` output
+      description: Redact anything private before pasting.
+      render: text

@@ -86,15 +86,16 @@ supported resolver can produce a clean standard lockfile. Verify the changed
 dependency graph, strict audit and owner/team browser regressions on removal.
 Do not extend the replacement to WebAuthn or other packages to pass a gate.
 
-## Verification outside GitHub Actions
+## CI and verification outside it
 
-GitHub Actions testing and Dependabot automation are not part of this
-repository's release process. Use the isolated Linux runner for manual builds
-and verification. The former workflows are preserved as
+`.github/workflows/ci.yml` runs the local test gate and `cargo audit` on
+every pull request and push to `main`. A green CI run is useful evidence but
+not release evidence on its own: it does not cover the browser, live
+channels, recovery or the isolated Linux runner checks above. Dependabot is
+not used. Older release workflows are kept as
 [examples](operations/workflow-examples/) outside `.github/workflows` so a
 push does not start them. Keep local tests and standalone RustSec, registry,
-and secret scans available. A repository without automatic checks is not a
-repository with passing checks.
+and secret scans available.
 
 For a verified RC, use the [evidence template](../.release/evidence.example.json)
 to document the exact payload commit, immutable RC tag, and checksum, and

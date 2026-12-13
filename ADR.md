@@ -47,6 +47,12 @@ src/daemon.rs, whatsapp/     Messaging gateway and channel adapters
 src/vault.rs, backup.rs      Encrypted secrets and snapshots
 docs/                        Setup, architecture, operations and roadmaps
 tests/                       Python integration suites and browser scripts
+.github/workflows/ci.yml     CI: the section 3 gate and cargo audit (D12)
+.github/ISSUE_TEMPLATE/      Bug and feature forms; security goes private
+CHANGELOG.md                 Changes per version, "Unreleased" on top
+CONTRIBUTING.md              How outside contributors set up and send PRs
+CODE_OF_CONDUCT.md           Contributor Covenant 2.1, short form
+SECURITY.md                  Private reporting and past reviews
 ```
 
 More detail: `docs/ARCHITECTURE.md`, `docs/SETUP.md`, `docs/MEMORY-KNOWLEDGE.md`,
@@ -97,6 +103,10 @@ These are standing rules. Follow them in every change.
    Never print a key in logs or responses.
 5. Do not add new runtime dependencies or a frontend build tool without the
    owner's agreement.
+6. Keep handoff easy for any person or AI at any time: every change updates
+   this file (decision or status), `AGENTS.md` when the way of working
+   changes, and `CHANGELOG.md` under "Unreleased".
+7. Tags and GitHub Releases are published only after the owner says yes.
 
 ## 5. Decisions
 
@@ -159,8 +169,17 @@ client side as SVG: a root node, three clusters (facts, assumptions,
 knowledge), 12 memory records and 24 knowledge sources per page. Dotted lines
 mean shared words only, not verified relationships.
 
-**D12. No automatic CI.** Automatic CI was retired. Run the local gate in
-section 3 before every push.
+**D12. CI runs the local gate; releases stay manual.** On 2026-12-13 the
+owner asked for CI again. `.github/workflows/ci.yml` runs the section 3
+gate (format, Clippy, build, unit tests with `umask 077`, portal script
+checks and the Python suites) and `cargo audit` on every pull request and
+push to `main`. It uses synthetic fixtures and no secrets, and has only
+read access. It does not build, tag or publish releases: that stays a
+manual step with the owner's approval (`docs/RELEASE-PROCESS.md`). Still
+run the gate locally before pushing, because CI only reports after the
+push. Browser acceptance (Playwright) is not in CI yet. The workflow uses
+GitHub's own `actions/checkout` and `actions/cache` by version tag;
+pinning them to commit hashes is a possible hardening step.
 
 **D13. `app.js` is split at build time, not in the browser.** The main
 portal script lives in `src/portal/app/` as ordered parts:
@@ -222,6 +241,9 @@ moved out. Note sharing already treats every spelling as private.
   fixed (D14). Findings and accepted trade offs are in
   `docs/SECURITY-REVIEW-2026-12.md`. The automated multi agent scanner
   could not run in that session, so this is not an independent review.
+- Open source readiness (2026-12-13): `CHANGELOG.md`, `CONTRIBUTING.md`,
+  `CODE_OF_CONDUCT.md`, issue forms that send security reports to private
+  reporting, and CI on pull requests and `main` (D12).
 
 ### Not done or not verified
 
@@ -231,7 +253,14 @@ moved out. Note sharing already treats every spelling as private.
 - macOS has build instructions but no end to end coverage.
 - Live channel acceptance (real Slack, Telegram, WhatsApp accounts) is the
   owner's manual step, see `docs/DEVELOPMENT.md`.
-- 0.0.7 is not tagged or released.
+- 0.0.7 is not tagged or released. `CHANGELOG.md` has its notes. The plan
+  is a `v0.0.7-rc.1` prerelease with a Linux x86_64 archive and
+  `SHA256SUMS`, named the way `install.sh` expects, once the owner agrees.
+  No GitHub Release exists yet for any version, so `install.sh` (default
+  `v0.0.4`) cannot download anything today; the README installs from
+  source with `cargo install`.
+- There is no Linux ARM64 or macOS archive. Building them needs those
+  machines or a cross toolchain.
 
 ### Possible next steps
 
