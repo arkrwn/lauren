@@ -2,8 +2,9 @@
 (() => {
   const form = $("speech-config"), fields = form.elements;
   const start = $("live-start"), stop = $("live-stop"), interrupt = $("live-interrupt");
-  let call = null;
+  let call = null, saved = null;
   function configure(value) {
+    saved = value || null;
     fields.enabled.checked = Boolean(value);
     for (const key of ["base_url","stt_model","tts_model","voice","api_key_env"]) {
       fields[key].value = value?.[key] || "";
@@ -176,5 +177,5 @@
   };
   stop.onclick=stopCall;
   window.addEventListener("pagehide",stopCall);
-  window.laurenVoice={configure,stop:stopCall};
+  window.laurenVoice={configure,revert:()=>configure(saved),stop:stopCall};
 })();

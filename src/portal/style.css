@@ -1546,3 +1546,30 @@ div.workspace-tree-file{color:var(--muted)}
 .vault-share-link input{flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:.85rem}
 .vault-share-list{list-style:none;margin:.4rem 0 0;padding:0;display:grid;gap:.35rem}
 .vault-share-list li{display:flex;align-items:center;justify-content:space-between;gap:.8rem;padding:.45rem .6rem;border:1px solid var(--line);border-radius:10px;font-size:.88rem}
+
+/* Settings audit: preview, Memory tabs and Brain Map polish. */
+.appearance-preview[data-size="small"]{font-size:13px}
+.appearance-preview[data-size="normal"]{font-size:15px}
+.appearance-preview[data-size="medium"]{font-size:17px}
+.appearance-preview[data-size="large"]{font-size:19px}
+.appearance-preview[data-size="x-large"]{font-size:22px}
+.appearance-preview h3{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.studio-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.studio-tabs button{min-height:38px;margin:0;padding:.4rem .5rem;border-color:transparent;background:transparent;color:var(--muted);font-size:.88rem;white-space:normal;overflow-wrap:anywhere}
+.studio-tabs button:hover{background:var(--raised);color:inherit}
+.studio-tabs button[aria-pressed="true"]{box-shadow:none;border-color:#7869bf;background:var(--raised);color:inherit}
+@media(max-width:520px){.studio-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.universe-controls{align-items:center}
+.universe-controls button:is(#universe-prev,#universe-next){margin-inline-start:auto}
+.universe-controls #universe-next{margin-inline-start:0}
+#universe-sky:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.universe-node:focus-visible circle:not(.universe-halo){stroke:#fff;stroke-width:2.5}
+.universe-edge{transition:opacity .15s ease,stroke-width .15s ease}
+#universe-sky.has-selection .universe-edge:not(.is-active){opacity:.3}
+.universe-edge.is-active{stroke:#efe6ff;stroke-width:2.4}
+.universe-edge-link.is-active{stroke:#9ff6ea}
+.universe-details{display:grid;gap:.4rem;padding:.7rem .85rem;margin-block-start:.6rem;border:1px solid var(--line);border-radius:10px;background:var(--raised)}
+.universe-details h3{margin:0;font-size:1rem}
+.universe-details p{margin:0}
+.universe-details button{justify-self:start}
+@media(prefers-reduced-motion:reduce){.universe-edge{transition:none}}

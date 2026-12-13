@@ -50,6 +50,7 @@ function syncAppearanceForm() {
   $("appearance-size").value = appearance.size;
   $("appearance-custom").value = appearance.custom;
   $("appearance-custom-field").hidden = appearance.font !== "custom";
+  previewAppearance();
 }
 function saveAppearance(value,text) {
   appearance = value;
@@ -64,9 +65,34 @@ function saveAppearance(value,text) {
 }
 applyAppearance(appearance);
 syncAppearanceForm();
+let savedSystemOne = null;
+// The preview follows the form before it is saved; the page itself changes on Save.
+function previewAppearance() {
+  const preview = document.querySelector(".appearance-preview");
+  const font = $("appearance-font").value, custom = $("appearance-custom").value.trim();
+  preview.dataset.size = $("appearance-size").value;
+  if (font === "custom" && fontName(custom))
+    preview.style.setProperty("font-family",'"' + custom + '",' + fontChoices.system);
+  else if (Object.hasOwn(fontChoices,font) && font !== "system") preview.style.setProperty("font-family",fontChoices[font]);
+  else preview.style.removeProperty("font-family");
+}
 $("appearance-font").onchange = () => {
   $("appearance-custom-field").hidden = $("appearance-font").value !== "custom";
 };
+$("appearance-form").addEventListener("input",previewAppearance);
+$("appearance-form").addEventListener("change",previewAppearance);
+// Leaving a settings page drops edits that were never saved, so the page
+// shows the saved values again the next time it opens.
+function resetSettingsDrafts(page) {
+  if (page === "appearance") {
+    syncAppearanceForm();
+    $("appearance-theme").value = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+    $("appearance-status").textContent = "";
+    previewAppearance();
+  }
+  if (page === "voice") window.laurenVoice?.revert?.();
+  if (page === "advanced") renderSystemOne(savedSystemOne);
+}
 $("appearance-form").onsubmit = event => {
   event.preventDefault();
   const font = $("appearance-font").value, size = $("appearance-size").value, custom = $("appearance-custom").value.trim();
@@ -137,17 +163,23 @@ function showSettingsNav(view) {
   for (const list of nav.querySelectorAll("[data-settings-pages]")) {
     list.hidden = list.dataset.settingsPages !== group;
     for (const button of list.querySelectorAll("[data-panel]")) {
-      if (button.dataset.panel === view) button.setAttribute("aria-current","page");
-      else button.removeAttribute("aria-current");
+      if (button.dataset.panel === view) {
+        button.setAttribute("aria-current","page");
+        if (!list.hidden) button.scrollIntoView({block:"nearest",inline:"nearest"});
+      } else button.removeAttribute("aria-current");
     }
   }
 }
 
 const settingsAliases = {
-  model:"llm routing provider fallback",vault:"credentials key secret token",memory:"brain map references",
-  account:"password login mfa totp passkey sign in",channels:"slack telegram whatsapp discord",
-  "users-groups":"team member permissions access",advanced:"skills tools automation",mcp:"tools integration",
-  appearance:"theme dark light font size", "data-control":"history backup import export privacy"
+  model:"llm routing provider fallback catalog",vault:"credentials key secret token passphrase",
+  memory:"brain map brainmap graph knowledge facts assumptions references index",
+  persona:"soul rules identity instructions",gateway:"start stop restart messaging runtime daemon",
+  webhook:"signed agent hmac port endpoint",voice:"speech live mode tts stt microphone",
+  account:"password login mfa 2fa totp passkey sign in security",channels:"slack telegram whatsapp discord",
+  "users-groups":"team member permissions access",advanced:"skills tools automation handoff peers system one decision",
+  mcp:"tools integration servers oauth",
+  appearance:"theme dark light font size text", "data-control":"history backup import export privacy temporary archive"
 };
 function renderSettingsMatches() {
   const terms=$("settings-query").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -165,6 +197,13 @@ function renderSettingsMatches() {
   $("settings-no-matches").hidden=!terms.length || !results.hidden;
 }
 $("settings-query").addEventListener("input",renderSettingsMatches);
+$("settings-query").addEventListener("keydown",event => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  $("settings-matches").querySelector("button")?.click();
+});
+// Each category reopens on the page last used inside it.
+const lastGroupPage = {};
 
 function routeFromHash() {
   const value = location.hash.slice(1);
@@ -269,6 +308,7 @@ function showPanel(view) {
   const previousWorkspace = workspacePanel;
   const previousPanel = panel;
   if (view !== "channels") stopPreview();
+  if (view !== panel) resetSettingsDrafts(panel);
   panel = view;
   if (!settingsGroup) workspacePanel = view;
   document.body.dataset.workspaceView = workspacePanel;
@@ -305,6 +345,7 @@ function showPanel(view) {
   const [workspaceGroup,workspaceTitle,workspaceDescription] = pages[workspacePanel];
   if (settingsGroup) {
     lastSettingsPage = view;
+    lastGroupPage[settingsGroup] = view;
     showSettingsNav(view);
     $("settings-page-title").textContent = title;
     $("settings-page-description").textContent = description;
@@ -351,6 +392,7 @@ function showPanel(view) {
   } else if (previousPanel === "mcp") clearMcpSettings();
   if (view === "overview" && selected) refreshOverview();
   if (view === "data-control" && selected) {
+    if (previousPanel !== "data-control") $("chat-data-status").textContent = "";
     $("chat-private-history").checked = !botChat(selected).keep;
     window.laurenArchive?.sync();
   }
@@ -1151,7 +1193,8 @@ document.addEventListener("click", event => {
   const target = event.target.closest("[data-panel]");
   if (!target || !selected) return;
   event.preventDefault();
-  navigate(target.dataset.panel, true, Boolean(target.closest("#settings-nav")), target);
+  const remembered = lastGroupPage[target.dataset.settingsGroup];
+  navigate(remembered || target.dataset.panel, true, Boolean(target.closest("#settings-nav")), target);
 });
 document.querySelector(".skip-link").onclick = event => {
   event.preventDefault();
@@ -1663,6 +1706,7 @@ action($("skill-form"),async ()=>{
   form.reset();
 });
 function renderSystemOne(settings) {
+  savedSystemOne = settings || null;
   systemOne.reset();
   $("remove-system-one").hidden = !settings;
   if (!settings) return;
@@ -2137,8 +2181,16 @@ function setTemporaryHistory(name) {
 }
 $("chat-private-history").onchange = event => {
   if (!selected) return;
-  if (event.target.checked) setTemporaryHistory(selected);
-  else { botChat(selected).keep = true; saveHistory(selected); }
+  $("chat-data-status").textContent = "";
+  if (event.target.checked) {
+    setTemporaryHistory(selected);
+    if (!botChat(selected).keep) $("chat-data-status").textContent =
+      "Temporary mode is on. This browser stops keeping chats for this profile after refresh.";
+  } else {
+    botChat(selected).keep = true;
+    saveHistory(selected);
+    $("chat-data-status").textContent = "Temporary mode is off. Chats are kept in this browser session again.";
+  }
   renderServerChat();
 };
 window.addEventListener("pagehide", () => {
@@ -3663,6 +3715,15 @@ $("knowledge-rebuild").onclick = () => updateIndexedKnowledge(true);
 $("knowledge-models").onsubmit = event => {
   event.preventDefault();
   const elements = event.currentTarget.elements;
+  for (const kind of ["embedding","reranker"]) {
+    if (!elements[kind+"_enabled"].checked) continue;
+    const port = Number(elements[kind+"_port"].value);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || !elements[kind+"_name"].value.trim()) {
+      $("knowledge-model-status").textContent = "Enter a port from 1024 to 65535 and a model name for each enabled service.";
+      elements[kind+"_port"].focus();
+      return;
+    }
+  }
   const models = Object.fromEntries(["embedding","reranker"].map(kind => [kind,
     elements[kind+"_enabled"].checked
       ? {port:Number(elements[kind+"_port"].value),name:elements[kind+"_name"].value.trim()}
@@ -3897,15 +3958,38 @@ sky.addEventListener("wheel", event => {
   const point = skyPoint(event);
   skyZoom(event.deltaY < 0 ? 1.12 : .89,point.x,point.y);
 },{passive:false});
+// One pointer pans the map. Two pointers (a pinch on a phone) zoom and pan together.
+const skyPointers = new Map();
+let skyPinch = null;
+function skyPinchState() {
+  const [a,b] = [...skyPointers.values()];
+  return {distance:Math.hypot(a.x-b.x,a.y-b.y) || 1, mid:{x:(a.x+b.x)/2, y:(a.y+b.y)/2}};
+}
 sky.onpointerdown = event => {
-  if (!event.isPrimary || event.button !== 0 || event.target.closest(".universe-node")) return;
-  skyDrag = {id:event.pointerId, point:skyPoint(event)};
+  if (event.button !== 0) return;
+  if (!skyPointers.size && event.target.closest(".universe-node")) return;
+  if (skyPointers.size >= 2) return;
+  skyPointers.set(event.pointerId, skyPoint(event));
   sky.setPointerCapture(event.pointerId);
+  if (skyPointers.size === 2) {
+    skyDrag = null;
+    skyPinch = skyPinchState();
+  } else skyDrag = {id:event.pointerId, point:skyPointers.get(event.pointerId)};
   sky.classList.add("is-panning");
 };
 sky.onpointermove = event => {
-  if (skyDrag?.id !== event.pointerId) return;
+  if (!skyPointers.has(event.pointerId)) return;
   const point = skyPoint(event);
+  skyPointers.set(event.pointerId, point);
+  if (skyPinch && skyPointers.size === 2) {
+    const next = skyPinchState();
+    skyView.x += next.mid.x-skyPinch.mid.x;
+    skyView.y += next.mid.y-skyPinch.mid.y;
+    skyZoom(next.distance/skyPinch.distance,next.mid.x,next.mid.y);
+    skyPinch = next;
+    return;
+  }
+  if (skyDrag?.id !== event.pointerId) return;
   skyView.x += point.x-skyDrag.point.x;
   skyView.y += point.y-skyDrag.point.y;
   skyDrag.point = point;
@@ -3913,11 +3997,28 @@ sky.onpointermove = event => {
 };
 for (const type of ["pointerup","pointercancel","lostpointercapture"]) {
   sky.addEventListener(type,event => {
-    if (skyDrag?.id !== event.pointerId) return;
-    skyDrag = null;
-    sky.classList.remove("is-panning");
+    if (!skyPointers.delete(event.pointerId)) return;
+    skyPinch = null;
+    const [rest] = skyPointers.entries();
+    skyDrag = rest ? {id:rest[0], point:rest[1]} : null;
+    if (!skyPointers.size) sky.classList.remove("is-panning");
   });
 }
+// Keyboard: arrows pan, plus and minus zoom, 0 resets. Works while the map or a node has focus.
+sky.addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const step = event.shiftKey ? 90 : 35;
+  const pan = {ArrowLeft:[step,0],ArrowRight:[-step,0],ArrowUp:[0,step],ArrowDown:[0,-step]}[event.key];
+  if (pan) {
+    skyView.x += pan[0];
+    skyView.y += pan[1];
+    skyTransform();
+  } else if (event.key === "+" || event.key === "=") skyZoom(1.25);
+  else if (event.key === "-" || event.key === "_") skyZoom(.8);
+  else if (event.key === "0") skyReset();
+  else return;
+  event.preventDefault();
+});
 function universeWords(text) {
   return new Set((text.toLocaleLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [])
     .filter(w => /\p{L}/u.test(w) && !universeStopWords.has(w)).slice(0,80));
@@ -3931,10 +4032,13 @@ function universeSatellites(records, group) {
     return {...item, x:group.x+radius*Math.cos(angle), y:group.y+radius*Math.sin(angle)};
   });
 }
+let skyEdges = [];
 function universeDetail(node, graphNode, links) {
   skySelection?.removeAttribute("data-selected");
   skySelection = graphNode;
   graphNode.setAttribute("data-selected","");
+  for (const edge of skyEdges) edge.el.classList.toggle("is-active", edge.a === node || edge.b === node);
+  sky.classList.add("has-selection");
   details.replaceChildren();
   const heading = document.createElement("h3");
   heading.textContent = node.label;
@@ -3981,8 +4085,12 @@ function drawUniverse(profile, groups) {
     intro:"This profile's facts, assumptions and indexed knowledge share one map."};
   const nodes = [root], lines = [], orbits = [], links = [];
   for (const [group,records] of groups) {
-    const hub = {...group, hub:true, intro:records.length+" records shown in this cluster on this page."};
-    orbits.push(svgNode("circle",{cx:hub.x,cy:hub.y,r:95,class:"universe-orbit"}));
+    const hub = {...group, hub:true, label:group.label+" ("+records.length+")",
+      intro:records.length ? records.length+" records shown in this cluster on this page."
+        : "Nothing in this cluster on this page."};
+    // Rings match where universeSatellites places nodes: 8 inside, the rest outside.
+    if (records.length) orbits.push(svgNode("circle",{cx:hub.x,cy:hub.y,r:76,class:"universe-orbit"}));
+    if (records.length > 8) orbits.push(svgNode("circle",{cx:hub.x,cy:hub.y,r:125,class:"universe-orbit"}));
     nodes.push(hub);
     lines.push([root,hub]);
     for (const node of universeSatellites(records,group)) {
@@ -4012,9 +4120,11 @@ function drawUniverse(profile, groups) {
       links.push({a:node,b:peer,words});
     }
   }
-  const line = (a,b,kind) => svgNode("line",{x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:"universe-edge"+kind});
-  skyLayer.replaceChildren(...orbits,...lines.map(([a,b])=>line(a,b,"")),
-    ...links.map(({a,b})=>line(a,b," universe-edge-link")));
+  skyEdges = [...lines.map(([a,b])=>({a,b,kind:""})),...links.map(({a,b})=>({a,b,kind:" universe-edge-link"}))];
+  for (const edge of skyEdges) {
+    edge.el = svgNode("line",{x1:edge.a.x,y1:edge.a.y,x2:edge.b.x,y2:edge.b.y,class:"universe-edge"+edge.kind});
+  }
+  skyLayer.replaceChildren(...orbits,...skyEdges.map(edge=>edge.el));
   for (const node of nodes) {
     const radius = node.kind === "root" ? 25 : node.hub ? 19 : 8;
     const el = svgNode("g",{class:"universe-node star-"+node.kind+(node.hub?" universe-hub":""),
@@ -4034,6 +4144,7 @@ function drawUniverse(profile, groups) {
     skyLayer.append(el);
   }
   skySelection = null;
+  sky.classList.remove("has-selection");
   details.textContent = "Select a node to inspect it.";
 }
 async function studioMap() {
@@ -4043,6 +4154,9 @@ async function studioMap() {
   const prev = $("universe-prev"), next = $("universe-next");
   prev.disabled = next.disabled = true;
   skyLayer.replaceChildren();
+  skyEdges = [];
+  skySelection = null;
+  sky.classList.remove("has-selection");
   details.textContent = "Select a node to inspect it.";
   status.textContent = "Charting this profile…";
   const current = () => name === selected && epoch === studioBrainEpoch && studioTab === "brain";

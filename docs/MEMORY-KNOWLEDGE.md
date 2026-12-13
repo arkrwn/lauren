@@ -23,7 +23,8 @@ within the selected profile:
   choose **Save and index**. Open a document to update or delete it. Saving,
   deleting and updating the index succeed together; a failure leaves the
   previous document and index in place. Stale edits are refused.
-- **Brain Map**: pan and zoom a single constellation of this profile’s
+- **Brain Map**: pan and zoom (drag, pinch, Ctrl and scroll, or arrow keys
+  with plus and minus) a single constellation of this profile’s
   facts, assumptions and indexed Knowledge sources, including indexed
   folder files and portal documents. Search memory text, document names or
   document contents, filter the clusters, and page through the results.
