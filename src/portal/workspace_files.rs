@@ -242,6 +242,16 @@ fn list_entry_stat(_parent: &impl AsFd, _name: &str) -> rustix::io::Result<Stat>
     Err(rustix::io::Errno::NOSYS)
 }
 
+/// Refuses a new entry under another spelling of the Private folder, which
+/// would hold notes in plain text while looking like the encrypted folder.
+fn new_entry(path: &[&str]) -> Result<()> {
+    ensure!(
+        !sealing::looks_private(path),
+        "Only the Private folder, with a capital P, is encrypted. Choose another name."
+    );
+    Ok(())
+}
+
 fn parts(value: &str) -> Result<Vec<&str>> {
     ensure!(value.len() <= MAX_PATH, "Workspace path is too long.");
     if value.is_empty() {
@@ -613,6 +623,7 @@ impl WorkspaceFiles {
         );
         ensure!(plain_text(text), "Only plain text can be saved.");
         if expected.is_none() {
+            new_entry(&path)?;
             let private = sealing::in_private(&path);
             ensure!(
                 !private || sealed || !is_markdown(leaf),
@@ -681,6 +692,7 @@ impl WorkspaceFiles {
     /// the path that was written.
     pub fn upload(&self, relative_file: &str, bytes: &[u8]) -> Result<String> {
         let path = parts(relative_file)?;
+        new_entry(&path)?;
         let (leaf, parents) = path.split_last().context("Choose a file name.")?;
         ensure!(
             bytes.len() <= MAX_FILE,
@@ -720,6 +732,7 @@ impl WorkspaceFiles {
 
     pub fn mkdir(&self, relative_dir: &str) -> Result<()> {
         let path = parts(relative_dir)?;
+        new_entry(&path)?;
         let (leaf, parents) = path.split_last().context("Choose a folder name.")?;
         let dir = self.directory(parents)?;
         match rustix::fs::mkdirat(&dir, *leaf, Mode::from_raw_mode(0o700)) {
@@ -747,6 +760,7 @@ impl WorkspaceFiles {
             source != [sealing::PRIVATE],
             "The Private folder keeps its name and place."
         );
+        new_entry(&target)?;
         let (old_leaf, old_parents) = source.split_last().context("Choose an entry.")?;
         let (new_leaf, new_parents) = target.split_last().context("Choose a new name.")?;
         let old_dir = self.directory(old_parents)?;
@@ -1391,6 +1405,23 @@ mod tests {
         }
         assert!(files.mkdir(".trash").is_err());
         assert!(files.mkdir("config").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_new_entries_under_other_spellings_of_private() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (workspace, files) = opened(&tmp)?;
+        assert!(files.mkdir("private").is_err());
+        assert!(files.mkdir("PRIVATE").is_err());
+        public_dir(&workspace.join("private"))?;
+        assert!(files.write("private/Salary.md", "x", None).is_err());
+        assert!(files.upload("private/Salary.md", b"x").is_err());
+        files.write("Plan.md", "x", None)?;
+        assert!(files.rename("Plan.md", "private/Plan.md").is_err());
+        assert!(files.rename("Plan.md", "private").is_err());
+        files.mkdir("privately")?;
+        files.rename("Plan.md", "privately/Plan.md")?;
         Ok(())
     }
 

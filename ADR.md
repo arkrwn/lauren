@@ -181,6 +181,14 @@ the `concat!` list, and the tests that read the script
 (`tests/chat_tab_unlock.cjs`, `tests/access_browser.cjs`) join the parts
 in name order the same way.
 
+**D14. Only `Private`, spelled exactly, is the encrypted folder.** Sealing
+checks the first path part against `Private` with case. Another spelling
+such as `private` is an ordinary folder, so Lauren refuses to create one
+and refuses to write, upload or move anything new into one
+(`workspace_seal::looks_private`, `workspace_files::new_entry`). A folder
+with that spelling made outside Lauren stays readable, so its files can be
+moved out. Note sharing already treats every spelling as private.
+
 ## 6. Status
 
 ### Done (on `main`)
@@ -208,6 +216,12 @@ in name order the same way.
 - `app.js` split into 11 parts under `src/portal/app/`, joined at build
   time into the same `/app.js` (D13). The served script is byte for byte
   the one from before the split.
+- Security review (2026-12-13), by hand, of the private terminal, notes and
+  secrets vaults, backup and restore, owner login with TOTP and passkeys,
+  member login, note sharing and Access JWT checks. One low issue was
+  fixed (D14). Findings and accepted trade offs are in
+  `docs/SECURITY-REVIEW-2026-12.md`. The automated multi agent scanner
+  could not run in that session, so this is not an independent review.
 
 ### Not done or not verified
 

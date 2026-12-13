@@ -27,3 +27,8 @@ block promotion. A passing scan cannot prove there are no unknown
 vulnerabilities. Do not disable or dismiss checks to make a release pass. See
 the [release process](docs/RELEASE-PROCESS.md) and the
 [Linux operations runbook](docs/OPERATIONS-RUNBOOK.md).
+
+## Reviews
+
+- [December 2026 maintainer review](docs/SECURITY-REVIEW-2026-12.md) of the
+  terminal, logins, passkeys, vaults, share links and restore.

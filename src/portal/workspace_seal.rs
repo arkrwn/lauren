@@ -51,6 +51,15 @@ pub(super) fn in_private(parts: &[&str]) -> bool {
     parts.first() == Some(&PRIVATE)
 }
 
+/// True when a split workspace path starts with another spelling of the
+/// Private folder, such as `private`. That folder is not encrypted, so new
+/// entries there are refused rather than mistaken for private notes.
+pub(super) fn looks_private(parts: &[&str]) -> bool {
+    parts
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case(PRIVATE) && *first != PRIVATE)
+}
+
 pub(super) struct Seal {
     key: aead::LessSafeKey,
     id: [u8; KEY_ID],
